@@ -30,6 +30,7 @@ Open the page, click **Click to explore**, and walk around. (If the browser bloc
 | `F` | Toggle fly mode |
 | Mouse wheel | Fly speed (in fly mode) |
 | `N` | Cycle time of day (Day → Sunset → Night) |
+| `P` | Copy a shareable link to the current view (position, height, look direction, time of day) |
 | `H` | Hide / show the controls panel |
 | `M` | Hide / show the minimap |
 | `Esc` | Release the mouse |
@@ -79,17 +80,40 @@ src/
   main.js               boot, renderer, lighting presets, HUD, URL debug params, frame loop
   terrain.js            height sampler + terrain mesh + vertex-color land cover
   buildings.js          merged wall/roof meshes, facade UVs, collision spatial hash
-  roads.js              draped ribbon meshes for roads, paths, rails (+ water streams)
-  nature.js             park/pitch overlays, water polygons, instanced trees
   player.js             first-person controller: walk, sprint, jump, fly, collision, mouse look
   minimap.js            vector top-down minimap drawn live around the player
   textures.js           procedural asphalt, facade, window emissive textures
   geo.js                point-in-polygon, polyline helpers, spatial indices
   style.css             UI styling
+  nature/               vegetation, water, surfaces and street furniture
+    index.js            barrel re-exporting every nature builder
+    greens.js           parks, pitches, gardens, cemeteries, landfills
+    water.js            water polygons + stream ribbons
+    surfaces.js         parking lots and paved squares
+    trees.js            instanced forest and OSM-point trees
+    landmarks.js        landmark ground dressing
+    grounds.js          pools, running tracks, roof-only structures, stadiums
+    transport.js        platforms, bus stops/stations, crossings, shelters, signals
+    streetFurniture.js  gas stations, memorials, fountains, fences
+    util.js             shared triangulation / distance / RNG helpers
+  roads/
+    index.js            barrel (subdivideFlat, addRibbon, bridgeDecks, buildRoads)
+    ribbons.js          draped ribbon meshes, stairs, embankment skirts
+    bridges.js          bridge deck height solver + bridge structure geometry
+    decks.js            walkable deck / road-surface queries
+    build.js            assembles the road, rail and bridge meshes
 scripts/
-  fetch-city.mjs        OSM PBF + LiDAR terrain → public/data/{city.json,terrain.bin}
+  fetch-city.mjs        pipeline orchestrator: OSM + LiDAR → public/data/
   download-pbf.mjs      parallel-chunk downloader for the OSM extract
-public/data/            generated dataset (city.json, terrain.bin)
+  road-profile.mjs      smoothed design-grade profiles for roads/rails
+  lib/
+    config.mjs          paths, bbox, projection, terrain grid constants
+    geo.mjs             simplification, area, point-in-polygon, clipping
+    osm.mjs             PBF parsing, tag filtering, parsed-extract cache
+    lidar.mjs           DMR 5.0 WCS download, NoData fill, grid sampling
+    classify.mjs        road/green/water tables, building height/roof inference
+    geometry.mjs        rings and polyline runs projected to local metres
+public/data/            generated dataset (city.json, terrain.bin, ...)
 .cache/                 cached OSM extract and LiDAR mosaic (created by the fetch script)
 ```
 
@@ -114,7 +138,7 @@ Useful for screenshots and jumping around:
 | `?t=0\|1\|2` | Time of day: Day, Sunset, Night |
 | `?nomap` | Hide the minimap |
 
-`window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees }` for console tinkering.
+`window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces, viewUrl }` for console tinkering. `viewUrl()` returns the same link that pressing `P` copies to the clipboard.
 
 ## Attribution
 

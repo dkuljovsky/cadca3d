@@ -1,0 +1,135 @@
+// Parking lots and paved squares / plazas.
+
+import * as THREE from "three";
+import { ringArea, hash01 } from "../geo.js";
+import { makeParkingTexture, makePavingTexture } from "../textures.js";
+import { triangulateRing } from "./util.js";
+
+// ------------------------------------------------------------------ parking lots & paved squares
+
+const STALL_W = 2.7;   // metres per parking bay (texture tile width)
+const PARK_TILE = 12.2; // bay 5.2 m + drive aisle 7.0 m (texture tile height)
+
+export function surfaceMesh(items, terrain, yOff, uvFn, mat, name) {
+  const pos = [], uv = [], col = [], idx = [];
+  const c = new THREE.Color();
+  let count = 0;
+  const MAX_EDGE = 6; // subdivide so surface follows terrain curvature
+
+  for (const item of items) {
+    const p = item.p || item;
+    if (Math.abs(ringArea(p)) < 20) continue;
+    const tri = triangulateRing(p);
+    if (!tri) continue;
+    const shade = 0.92 + hash01(count * 2.3 + 5) * 0.14;
+    c.setRGB(shade, shade, shade);
+
+    const verts = []; // [x,z,u,v]
+    const vmap = new Map();
+    const midCache = new Map();
+    const base = pos.length / 3;
+    const addVert = (x, z) => {
+      const key = Math.round(x * 100) + "," + Math.round(z * 100);
+      let vi = vmap.get(key);
+      if (vi !== undefined) return vi;
+      vi = verts.length / 4;
+      const [u, vv] = uvFn(x, z, item);
+      verts.push(x, z, u, vv);
+      vmap.set(key, vi);
+      pos.push(x, terrain.heightAt(x, z) + yOff, z);
+      uv.push(u, vv);
+      col.push(c.r, c.g, c.b);
+      return vi;
+    };
+    const mid = (a, b) => {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      const key = lo + ":" + hi;
+      let m = midCache.get(key);
+      if (m !== undefined) return m;
+      const ax = verts[lo * 4], az = verts[lo * 4 + 1];
+      const bx = verts[hi * 4], bz = verts[hi * 4 + 1];
+      m = addVert((ax + bx) / 2, (az + bz) / 2);
+      midCache.set(key, m);
+      return m;
+    };
+    const emit = (a, b, d, depth) => {
+      const ax = verts[a * 4], az = verts[a * 4 + 1];
+      const bx = verts[b * 4], bz = verts[b * 4 + 1];
+      const dx = verts[d * 4], dz = verts[d * 4 + 1];
+      const lab = (ax - bx) ** 2 + (az - bz) ** 2;
+      const lbc = (bx - dx) ** 2 + (bz - dz) ** 2;
+      const lca = (dx - ax) ** 2 + (dz - az) ** 2;
+      const longest = Math.max(lab, lbc, lca);
+      if (longest <= MAX_EDGE * MAX_EDGE || depth >= 6) {
+        idx.push(base + a, base + b, base + d);
+        return;
+      }
+      let a2, b2, d2;
+      if (lbc >= lab && lbc >= lca) { a2 = b; b2 = d; d2 = a; }
+      else if (lca >= lab) { a2 = d; b2 = a; d2 = b; }
+      else { a2 = a; b2 = b; d2 = d; }
+      const m = mid(a2, b2);
+      emit(a2, m, d2, depth + 1);
+      emit(m, b2, d2, depth + 1);
+    };
+
+    for (const pt of tri.contour) addVert(pt.x, pt.y);
+    for (const f of tri.faces) emit(f[0], f[1], f[2], 0);
+    count++;
+  }
+  if (!idx.length) return null;
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  mesh.name = name;
+  return mesh;
+}
+
+/** Parking lots (marked bays) and paved pedestrian squares draped on the terrain. */
+export function buildSurfaces(city, terrain, anisotropy = 8) {
+  const group = new THREE.Group();
+  group.name = "surfaces";
+
+  const surfMat = (map) => new THREE.MeshStandardMaterial({
+    map,
+    vertexColors: true,
+    roughness: 0.95,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+  });
+
+  if (city.parkings && city.parkings.length) {
+    const mesh = surfaceMesh(
+      city.parkings, terrain, 0.2,
+      (x, z, lot) => {
+        const a = lot.a || 0, ca = Math.cos(a), sa = Math.sin(a);
+        return [(x * ca + z * sa) / STALL_W, (-x * sa + z * ca) / PARK_TILE];
+      },
+      surfMat(makeParkingTexture(anisotropy)),
+      "parkings"
+    );
+    if (mesh) group.add(mesh);
+  }
+
+  if (city.paved && city.paved.length) {
+    const mesh = surfaceMesh(
+      city.paved, terrain, 0.2,
+      (x, z) => [x / 2.4, z / 2.4],
+      surfMat(makePavingTexture(anisotropy)),
+      "plazas"
+    );
+    if (mesh) group.add(mesh);
+  }
+
+  return group.children.length ? group : null;
+}

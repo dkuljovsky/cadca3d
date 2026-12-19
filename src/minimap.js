@@ -85,8 +85,10 @@ export function createMinimap(city, terrain, canvas) {
     for (let i = 1; i < n; i++) ctx.lineTo(p[i * 2], p[i * 2 + 1]);
   }
 
-  // minor roads are drawn first so major roads sit on top
-  const minorFirst = city.roads.map((r, i) => i).sort((a, b) => city.roads[b].k - city.roads[a].k);
+  // Roads are drawn minor → major so major roads sit on top. Only the ways
+  // near the player are gathered each frame, so rank them once and sort the
+  // small nearby set instead of scanning every road.
+  const roadRank = Uint8Array.from(city.roads, (r) => r.k);
   const scratch = [];
 
   function update(px, pz, yaw) {
@@ -150,11 +152,10 @@ export function createMinimap(city, terrain, canvas) {
     for (const i of scratch) { traceLine(city.rails[i].p); ctx.stroke(); }
     ctx.setLineDash([]);
 
-    // roads: iterate the nearby roads, in minor→major order
+    // roads: only the nearby ways, in minor→major order
     gather(layers.roads, px, pz, scratch);
-    const near = new Set(scratch);
-    for (const i of minorFirst) {
-      if (!near.has(i)) continue;
+    scratch.sort((a, b) => roadRank[b] - roadRank[a]);
+    for (const i of scratch) {
       const r = city.roads[i];
       const cls = classes[r.k];
       const col = ROAD_STYLE[cls.name];

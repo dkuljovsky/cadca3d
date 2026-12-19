@@ -125,6 +125,29 @@ kbd {
   color: rgba(255, 255, 255, 0.28);
 }
 
+/* ---------- toast ---------- */
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translate(-50%, 8px);
+  max-width: min(80vw, 720px);
+  padding: 9px 16px;
+  border-radius: 10px;
+  background: rgba(14, 18, 24, 0.86);
+  border: 1px solid var(--panel-line);
+  color: var(--ink);
+  font: 500 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  z-index: 20;
+}
+#toast.show { opacity: 1; transform: translate(-50%, 0); }
+
 /* ---------- minimap ---------- */
 #minimap-wrap {
   position: fixed;

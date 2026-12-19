@@ -1,0 +1,28 @@
+// Barrel for the nature feature builders. main.js imports everything from here.
+
+export { buildGreens } from "./greens.js";
+export { buildWater } from "./water.js";
+export { buildSurfaces } from "./surfaces.js";
+export { buildLandmarkGrounds } from "./landmarks.js";
+export { buildTrees, buildPointTrees } from "./trees.js";
+export {
+  buildCemeteries,
+  buildSwimmingPools,
+  buildRunningTracks,
+  buildRoofOnly,
+  buildStadiums,
+} from "./grounds.js";
+export {
+  buildBusStationAreas,
+  buildPlatforms,
+  buildCrossings,
+  buildShelters,
+  buildBusStops,
+  buildTrafficSignals,
+} from "./transport.js";
+export {
+  buildGasStations,
+  buildMemorials,
+  buildFountains,
+  buildFences,
+} from "./streetFurniture.js";

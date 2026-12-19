@@ -1,0 +1,195 @@
+// Water surfaces: polygons in carved river/pond beds and stream centre-line
+// ribbons where no road or wider water polygon already covers them.
+
+import * as THREE from "three";
+import { pointInPoly, hash01 } from "../geo.js";
+import { addRibbon, subdivideFlat } from "../roads/index.js";
+import { triangulateRing } from "./util.js";
+
+export function buildWater(city, terrain) {
+  const group = new THREE.Group();
+  group.name = "water";
+
+  // Water surfaces follow the carved channels, so the big triangles from
+  // triangulating a river outline would bridge across the banks and get pierced
+  // by terrain. Bisect long triangles until every edge is short, sampling the
+  // exact terrain surface at each vertex (midpoints are cached per edge so the
+  // mesh stays indexed and its normals stay smooth).
+  const MAX_EDGE = 10;
+  const Y_OFF = 0.38;
+  const pos = [], col = [], idx = [];
+  const c = new THREE.Color();
+  const smoothWaterH = (x, z) => {
+    const o = 14;
+    return (
+      terrain.heightAt(x, z) * 2 +
+      terrain.heightAt(x + o, z) + terrain.heightAt(x - o, z) +
+      terrain.heightAt(x, z + o) + terrain.heightAt(x, z - o) +
+      terrain.heightAt(x + o, z + o) + terrain.heightAt(x - o, z - o) +
+      terrain.heightAt(x + o, z - o) + terrain.heightAt(x - o, z + o)
+    ) / 10;
+  };
+
+  for (let wi = 0; wi < city.waters.length; wi++) {
+    const poly = city.waters[wi];
+    const tri = triangulateRing(poly);
+    if (!tri) continue;
+    const shadeBase = 0.9 + hash01(wi * 3.3) * 0.2;
+    const verts = []; // [x, z] in push order
+    const vmap = new Map();
+    const midCache = new Map();
+    const vertex = (x, z) => {
+      const key = Math.round(x * 100) + "," + Math.round(z * 100);
+      let vi = vmap.get(key);
+      if (vi !== undefined) return vi;
+      vi = verts.length / 2;
+      verts.push(x, z);
+      vmap.set(key, vi);
+      pos.push(x, smoothWaterH(x, z) + Y_OFF, z);
+      c.setHex(0x2c6d90).multiplyScalar(shadeBase * (0.93 + hash01(x * 0.021 + z * 0.017) * 0.12));
+      col.push(c.r, c.g, c.b);
+      return vi;
+    };
+    const contour = tri.contour;
+    const base = pos.length / 3; // global index of local vertex 0
+    for (const pt of contour) vertex(pt.x, pt.y);
+    const mid = (a, b) => {
+      const lo = Math.min(a, b), hi = Math.max(a, b);
+      const key = lo + ":" + hi;
+      let m = midCache.get(key);
+      if (m !== undefined) return m;
+      m = vertex((verts[lo * 2] + verts[hi * 2]) / 2, (verts[lo * 2 + 1] + verts[hi * 2 + 1]) / 2);
+      midCache.set(key, m);
+      return m;
+    };
+    const emit = (a, b, d, depth) => {
+      const ax = verts[a * 2], az = verts[a * 2 + 1];
+      const bx = verts[b * 2], bz = verts[b * 2 + 1];
+      const cx = verts[d * 2], cz = verts[d * 2 + 1];
+      const lab = (ax - bx) ** 2 + (az - bz) ** 2;
+      const lbc = (bx - cx) ** 2 + (bz - cz) ** 2;
+      const lca = (cx - ax) ** 2 + (cz - az) ** 2;
+      const longest = Math.max(lab, lbc, lca);
+      if (longest <= MAX_EDGE * MAX_EDGE || depth >= 7) {
+        idx.push(base + a, base + b, base + d);
+        return;
+      }
+      // split the longest edge at its midpoint through the opposite vertex
+      let a2, b2, d2;
+      if (lbc >= lab && lbc >= lca) { a2 = b; b2 = d; d2 = a; }
+      else if (lca >= lab) { a2 = d; b2 = a; d2 = b; }
+      else { a2 = a; b2 = b; d2 = d; }
+      const m = mid(a2, b2);
+      emit(a2, m, d2, depth + 1);
+      emit(m, b2, d2, depth + 1);
+    };
+    for (const f of tri.faces) emit(f[0], f[1], f[2], 0);
+  }
+
+  const waterMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.1,
+    metalness: 0.05,
+    transparent: true,
+    opacity: 0.72, // carved riverbed shows through → reads as clear, shallow water
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -6,
+  });
+
+  if (idx.length) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const m = new THREE.Mesh(geo, waterMat);
+    m.name = "water-polygons";
+    group.add(m);
+  }
+
+  // streams / rivers drawn as centre-line ribbons
+  if (city.waterLines && city.waterLines.length) {
+    const waterPolys = city.waters || [];
+    const midInsidePoly = (p) => {
+      const n = p.length / 2;
+      const x = p[(n >> 1) * 2], z = p[(n >> 1) * 2 + 1];
+      for (const wp of waterPolys) if (pointInPoly(x, z, wp)) return true;
+      return false;
+    };
+    const inWaterPoly = (x, z) => {
+      for (const wp of waterPolys) if (pointInPoly(x, z, wp)) return true;
+      return false;
+    };
+    // Don't draw water on top of vehicle roads (non-bridge). Bridges are fine (water passes below).
+    const roadClasses = city.meta?.roadClasses || [];
+    const PATH = new Set(["footway","path","cycleway","steps","pedestrian","track"]);
+    const roadGrid = new Map();
+    const rCell = 24;
+    const addRoadSeg = (ax,az,bx,bz,hw) => {
+      const minX=Math.min(ax,bx)-hw,maxX=Math.max(ax,bx)+hw,minZ=Math.min(az,bz)-hw,maxZ=Math.max(az,bz)+hw;
+      const i0=Math.floor(minX/rCell),i1=Math.floor(maxX/rCell),j0=Math.floor(minZ/rCell),j1=Math.floor(maxZ/rCell);
+      const seg={ax,az,bx,bz,hw};
+      for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){ const k=i+","+j; let a=roadGrid.get(k); if(!a) roadGrid.set(k,(a=[])); a.push(seg); }
+    };
+    for (const r of (city.roads || [])) {
+      const cls = roadClasses[r.k]; if (!cls || PATH.has(cls.name)) continue;
+      if (r.b > 0) continue; // bridge over water: keep water below
+      const hw = (r.w || cls.width) / 2 + 0.4;
+      const p = r.p;
+      for (let i=0;i+3<p.length;i+=2) addRoadSeg(p[i],p[i+1],p[i+2],p[i+3],hw);
+    }
+    const onRoad = (x,z) => {
+      const arr = roadGrid.get(Math.floor(x/rCell)+","+Math.floor(z/rCell));
+      if (!arr) return false;
+      for (const s of arr) {
+        const dx=s.bx-s.ax,dz=s.bz-s.az,l2=dx*dx+dz*dz;
+        let t=l2>0?((x-s.ax)*dx+(z-s.az)*dz)/l2:0; t=t<0?0:t>1?1:t;
+        const ex=s.ax+dx*t-x, ez=s.az+dz*t-z;
+        if (ex*ex+ez*ez <= s.hw*s.hw) return true;
+      }
+      return false;
+    };
+
+    const out = { pos: [], uv: [], idx: [] };
+    for (const wl of city.waterLines) {
+      // Avoid double-rendering where a wide river is already a water polygon.
+      if (wl.w >= 8 && midInsidePoly(wl.p)) continue;
+      const pts = subdivideFlat(wl.p, 6);
+      let run = [];
+      const flush = () => {
+        if (run.length < 4) { run = []; return; }
+        // Smooth water surface so it doesn't follow terrain bumps.
+        addRibbon(out, run, Math.max(1.3, wl.w), 0.34, 8, terrain, 0, null, 24, false);
+        run = [];
+      };
+      for (let i=0;i<pts.length;i+=2) {
+        const x=pts[i], z=pts[i+1];
+        if (onRoad(x,z) || inWaterPoly(x, z)) { flush(); }
+        else { run.push(x,z); }
+      }
+      flush();
+    }
+    if (out.idx.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(out.pos, 3));
+      geo.setAttribute("uv", new THREE.Float32BufferAttribute(out.uv, 2));
+      geo.setIndex(out.idx);
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      const lineMat = new THREE.MeshStandardMaterial({
+        color: 0x3f87a8, roughness: 0.14, metalness: 0.05,
+        transparent: true, opacity: 0.78,
+        side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
+      });
+      const m = new THREE.Mesh(geo, lineMat);
+      m.name = "water-streams";
+      group.add(m);
+    }
+  }
+
+  return group.children.length ? group : null;
+}

@@ -6,8 +6,8 @@ import { Sky } from "three/addons/objects/Sky.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createTerrain, paintTerrain, buildTerrainMesh } from "./terrain.js";
 import { buildBuildings } from "./buildings.js";
-import { buildRoads } from "./roads.js";
-import { buildGreens, buildWater, buildSurfaces, buildTrees, buildPointTrees, buildLandmarkGrounds, buildGasStations, buildTrafficSignals, buildCemeteries, buildBusStops, buildFountains, buildMemorials, buildCrossings, buildShelters, buildPlatforms, buildRoofOnly, buildBusStationAreas, buildFences, buildRunningTracks, buildSwimmingPools } from "./nature.js";
+import { buildRoads } from "./roads/index.js";
+import { buildGreens, buildWater, buildSurfaces, buildTrees, buildPointTrees, buildLandmarkGrounds, buildGasStations, buildTrafficSignals, buildCemeteries, buildBusStops, buildFountains, buildMemorials, buildCrossings, buildShelters, buildPlatforms, buildRoofOnly, buildBusStationAreas, buildFences, buildRunningTracks, buildSwimmingPools } from "./nature/index.js";
 import { Player } from "./player.js";
 import { createMinimap } from "./minimap.js";
 import { makeGrassTexture, makePavementTexture } from "./textures.js";
@@ -386,6 +386,10 @@ async function boot() {
   const badge = $("#mode-badge"), speedEl = $("#status-speed"), elevEl = $("#status-elev"),
     timeEl = $("#status-time"), statusEl = $("#status");
 
+  // Time-of-day changes move the sun, so the (otherwise move-triggered) shadow
+  // map must refresh once even if the player stands still.
+  let shadowDirty = true;
+
   function applyTime(index) {
     timeIndex = ((index % TIMES.length) + TIMES.length) % TIMES.length;
     const P = TIMES[timeIndex];
@@ -410,6 +414,7 @@ async function boot() {
 
     if (sunVec.y > 0.06) lightDir.copy(sunVec);
     else lightDir.set(-0.25, 0.6, -0.3).normalize(); // moonlight direction at night
+    shadowDirty = true;
     updateHud();
   }
 
@@ -437,6 +442,65 @@ async function boot() {
   if (params.has("t")) applyTime(parseInt(params.get("t"), 10) || 0);
   else applyTime(0);
   if (player.fly && !params.has("h")) player.pos.y += 40;
+
+  // ---------------------------------------------------------- shareable view links
+  // Rebuilds a debug URL that recreates the current view: position, height
+  // (when flying), look direction and time of day. Press P in game to copy it.
+  function viewUrl() {
+    const p = player.pos;
+    const q = new URLSearchParams();
+    q.set("x", p.x.toFixed(1));
+    q.set("z", p.z.toFixed(1));
+    if (player.fly) {
+      q.set("h", Math.max(0, p.y - terrain.heightAt(p.x, p.z)).toFixed(1));
+      q.set("fly", "1");
+    }
+    q.set("yaw", player.yaw.toFixed(3));
+    q.set("pitch", player.pitch.toFixed(3));
+    q.set("t", String(timeIndex));
+    return `${location.origin}${location.pathname}?${q.toString()}`;
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $("#toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function copyView() {
+    const url = viewUrl();
+    const short =
+      `x=${player.pos.x.toFixed(1)} z=${player.pos.z.toFixed(1)}` +
+      (player.fly ? ` h=${Math.max(0, player.pos.y - terrain.heightAt(player.pos.x, player.pos.z)).toFixed(1)}` : "");
+    const ok = () => toast("Copied " + short);
+    const fallback = () => {
+      // Clipboard API unavailable (permissions, focus, insecure context):
+      // log it and select it in a temporary field so Ctrl+C still works.
+      console.log("[view]", url);
+      const ta = document.createElement("textarea");
+      ta.value = url;
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch { copied = false; }
+      ta.remove();
+      if (copied) ok();
+      else toast("Clipboard blocked - " + short + " (logged to console)");
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(url).then(ok, fallback);
+    } else {
+      fallback();
+    }
+  }
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "KeyP" && !e.repeat) copyView();
+  });
 
   // ---------------------------------------------------------- UI
   const overlay = $("#overlay");
@@ -494,7 +558,7 @@ async function boot() {
   // ---------------------------------------------------------- loop
   let lastTime = performance.now();
   let hudTimer = 0;
-  let shadowX = NaN, shadowZ = NaN, shadowTimer = 0;
+  let shadowX = NaN, shadowZ = NaN;
 
   function frame() {
     const now = performance.now();
@@ -505,21 +569,21 @@ async function boot() {
     // sky dome follows the camera
     sky.position.copy(camera.position);
 
-    // shadow box follows the player, biased toward where they look
+    // shadow box follows the player, biased toward where they look; the map is
+    // only re-rendered when the box moves or the time of day changed
     const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
     const tx = player.pos.x + fx * 70, tz = player.pos.z + fz * 70;
     const sdx = tx - shadowX, sdz = tz - shadowZ;
-    shadowTimer -= dt;
-    if (!Number.isFinite(shadowX) || (sdx * sdx + sdz * sdz) > 25 || shadowTimer <= 0) {
+    if (shadowDirty || !Number.isFinite(shadowX) || (sdx * sdx + sdz * sdz) > 25) {
       sunLight.target.position.set(tx, player.pos.y, tz);
       sunLight.position.set(tx + lightDir.x * 420, player.pos.y + lightDir.y * 420, tz + lightDir.z * 420);
       sunLight.target.updateMatrixWorld();
       renderer.shadowMap.needsUpdate = true;
       shadowX = tx; shadowZ = tz;
-      shadowTimer = 0.25;
+      shadowDirty = false;
     }
 
-    minimap.update(player.pos.x, player.pos.z, player.yaw);
+    if (!mmWrap.classList.contains("hidden")) minimap.update(player.pos.x, player.pos.z, player.yaw);
 
     renderer.render(scene, camera);
 
@@ -543,7 +607,7 @@ async function boot() {
   setTimeout(() => $("#loading").remove(), 700);
 
   // expose for debugging / console tinkering
-  window.__city = { city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces };
+  window.__city = { city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces, viewUrl };
   const treeCount = trees ? trees.userData.count : 0;
   console.log(
     `[city] ${city.meta.name}: ${bld.stats.buildings} buildings, ${city.roads.length} road ways, ` +

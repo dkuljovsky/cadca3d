@@ -1,0 +1,486 @@
+// OSM source: tag tables that decide what to keep, the PBF reader that keeps
+// only ways/relations touching the city bbox, and the parsed-extract cache.
+
+import fs from "node:fs";
+import path from "node:path";
+import parseOSM from "osm-pbf-parser";
+import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
+import { pointInPolyFlat } from "./geo.mjs";
+
+const CACHE_V = 25;
+
+export const LANDUSE_GREEN = {
+  forest: "forest",
+  grass: "grass",
+  village_green: "grass",
+  recreation_ground: "grass",
+  meadow: "meadow",
+  cemetery: "cemetery",
+  orchard: "orchard",
+  vineyard: "orchard",
+  allotments: "orchard",
+  farmland: "farmland",
+  grassland: "grass",
+  flowerbed: "garden",
+  greenfield: "grass",
+  landfill: "landfill",
+};
+export const LEISURE_GREEN = {
+  park: "park",
+  garden: "garden",
+  pitch: "pitch",
+  playground: "park",
+  common: "grass",
+  dog_park: "park",
+  stadium: "stadium",
+  sports_centre: "stadium",
+};
+// Built-up land uses: paved / hard-surfaced town ground (OSM landuse as the
+// reference for where streets, yards and parking sit between buildings).
+export const URBAN_LANDUSE = new Set([
+  "residential",
+  "commercial",
+  "retail",
+  "industrial",
+  "railway",
+  "construction",
+  "education",
+  "religious",
+  "military",
+  "garages",
+  "brownfield",
+  "institutional",
+]);
+
+function wantsWay(t) {
+  if (t.building && t.building !== "no") return true;
+  if (t.highway) return true;
+  if (
+    t.amenity === "parking" ||
+    t.amenity === "hospital" ||
+    t.amenity === "clinic" ||
+    t.amenity === "university" ||
+    t.amenity === "school" ||
+    t.amenity === "bus_station"
+  )
+    return true;
+  if (
+    t.natural === "water" ||
+    t.natural === "wood" ||
+    t.natural === "scrub" ||
+    t.natural === "heath" ||
+    t.natural === "grassland" ||
+    t.natural === "tree_row"
+  )
+    return true;
+  if (t.waterway) return true;
+  if (t.landuse && (LANDUSE_GREEN[t.landuse] || URBAN_LANDUSE.has(t.landuse)))
+    return true;
+  if (
+    t.leisure &&
+    (LEISURE_GREEN[t.leisure] ||
+      t.leisure === "swimming_pool" ||
+      t.leisure === "track")
+  )
+    return true;
+  if (t.railway && /^(rail|light_rail|tram)$/.test(t.railway)) return true;
+  if (
+    t.railway === "platform" ||
+    t.public_transport === "platform" ||
+    t.highway === "platform"
+  )
+    return true;
+  if (t.public_transport === "station") return true;
+  if (t.aeroway === "runway") return true;
+  if (
+    t.barrier &&
+    /^(fence|wall|hedge|retaining_wall|handrail|guard_rail|chain|cable_barrier|city_wall|ditch)$/.test(
+      t.barrier,
+    )
+  )
+    return true;
+  return false;
+}
+
+async function ensurePbf() {
+  if (fs.existsSync(PBF_FILE) && fs.statSync(PBF_FILE).size > 10e6) return;
+  log("OSM extract missing — downloading Žilina region (63 MB) …");
+  const { spawnSync } = await import("node:child_process");
+  const r = spawnSync(
+    process.execPath,
+    [path.join(SCRIPTS_DIR, "download-pbf.mjs"), PBF_URL, PBF_FILE],
+    { stdio: "inherit" },
+  );
+  if (r.status !== 0) throw new Error("PBF download failed");
+}
+
+function parsePbf() {
+  const N_MIN_LAT = BBOX.minLat - 0.05,
+    N_MAX_LAT = BBOX.maxLat + 0.05;
+  const N_MIN_LON = BBOX.minLon - 0.07,
+    N_MAX_LON = BBOX.maxLon + 0.07;
+
+  return new Promise((resolve, reject) => {
+    const nodes = new Map();
+    const rawWays = [];
+    const allWayRefs = new Map(); // id -> refs (for relation member resolution)
+    const buildingRelations = [];
+    const greenRelations = [];
+    const treeNodes = [];
+    const poiNodes = [];
+    const trafficNodes = [];
+    const busStopNodes = [];
+    const fountainNodes = [];
+    const crossingNodes = [];
+    const shelterNodes = [];
+    const memorialNodes = [];
+    const stream = fs.createReadStream(PBF_FILE).pipe(parseOSM());
+    stream.on("data", (items) => {
+      for (const it of items) {
+        if (it.type === "node") {
+          if (
+            it.lat >= N_MIN_LAT &&
+            it.lat <= N_MAX_LAT &&
+            it.lon >= N_MIN_LON &&
+            it.lon <= N_MAX_LON
+          ) {
+            nodes.set(it.id, [it.lat, it.lon]);
+            if (it.tags && it.tags.natural === "tree") {
+              treeNodes.push({ lat: it.lat, lon: it.lon });
+            }
+            if (it.tags && it.tags.amenity === "fuel") {
+              poiNodes.push({ lat: it.lat, lon: it.lon, tags: it.tags });
+            }
+            if (
+              it.tags &&
+              (it.tags.highway === "traffic_signals" ||
+                it.tags.crossing === "traffic_signals")
+            ) {
+              trafficNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                crossing: it.tags.crossing === "traffic_signals",
+                railway: it.tags.railway || null,
+              });
+            }
+            if (
+              it.tags &&
+              (it.tags.highway === "bus_stop" ||
+                (it.tags.public_transport === "platform" &&
+                  it.tags.bus === "yes"))
+            ) {
+              busStopNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                name: it.tags.name || "",
+                shelter: it.tags.shelter === "yes",
+                bench: it.tags.bench === "yes",
+              });
+            }
+            if (it.tags && it.tags.amenity === "fountain") {
+              fountainNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                name: it.tags.name || "",
+              });
+            }
+            if (
+              it.tags &&
+              (it.tags.highway === "crossing" || it.tags.crossing)
+            ) {
+              const t2 = it.tags;
+              const markings = (t2["crossing:markings"] || "").toLowerCase();
+              const ref = (t2.crossing_ref || "").toLowerCase();
+              const isZebra =
+                markings.includes("zebra") ||
+                ref === "zebra" ||
+                (t2.crossing || "").toLowerCase() === "zebra";
+              if (isZebra) crossingNodes.push({ lat: it.lat, lon: it.lon });
+            }
+            if (it.tags && it.tags.amenity === "shelter" && !it.tags.building) {
+              shelterNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                type: it.tags.shelter_type || "",
+                name: it.tags.name || "",
+              });
+            }
+            if (
+              it.tags &&
+              (it.tags.historic === "memorial" ||
+                it.tags.historic === "monument")
+            ) {
+              memorialNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                name: it.tags.name || "",
+                kind: it.tags.historic,
+                memorial: it.tags.memorial || "",
+              });
+            }
+          }
+        } else if (it.type === "way") {
+          // keep refs for any way that touches bbox (needed for relation assembly)
+          let any = false;
+          for (const ref of it.refs)
+            if (nodes.has(ref)) {
+              any = true;
+              break;
+            }
+          if (!any) continue;
+          allWayRefs.set(it.id, it.refs);
+          if (it.tags && wantsWay(it.tags)) rawWays.push(it);
+        } else if (it.type === "relation") {
+          const t = it.tags;
+          if (!t) continue;
+          // Support building multipolygons (common for hospitals/complex buildings)
+          if (
+            (t.type === "multipolygon" || t.type === "boundary") &&
+            t.building &&
+            t.building !== "no"
+          ) {
+            buildingRelations.push(it);
+          } else if (
+            (t.type === "multipolygon" || t.type === "boundary") &&
+            ((t.landuse &&
+              (LANDUSE_GREEN[t.landuse] || URBAN_LANDUSE.has(t.landuse))) ||
+              (t.leisure &&
+                (LEISURE_GREEN[t.leisure] ||
+                  t.leisure === "swimming_pool" ||
+                  t.leisure === "track")) ||
+              t.amenity === "bus_station" ||
+              t.amenity === "parking" ||
+              t.public_transport === "station" ||
+              t.natural === "water" ||
+              t.natural === "wood" ||
+              t.natural === "scrub" ||
+              t.natural === "heath" ||
+              t.natural === "grassland")
+          ) {
+            greenRelations.push(it);
+          }
+        }
+      }
+    });
+    stream.on("end", () => {
+      const elements = [];
+      const geomFromRefs = (refs) => {
+        const geometry = [];
+        for (const ref of refs) {
+          const n = nodes.get(ref);
+          if (n) geometry.push({ lat: n[0], lon: n[1] });
+          else geometry.push(null);
+        }
+        return geometry;
+      };
+
+      const emittedBuildingIds = new Set();
+      for (const w of rawWays) {
+        elements.push({
+          type: "way",
+          id: w.id,
+          tags: w.tags,
+          geometry: geomFromRefs(w.refs),
+        });
+        if (w.tags && w.tags.building && w.tags.building !== "no")
+          emittedBuildingIds.add(w.id);
+      }
+
+      // Assemble building multipolygon relations into one or more outer rings.
+      let relRings = 0;
+      const stitch = (parts) => {
+        const rings = [];
+        const remaining = parts.map((p) => p.slice());
+        while (remaining.length) {
+          let ring = remaining.shift().slice();
+          let changed = true;
+          while (changed) {
+            changed = false;
+            const head = ring[0],
+              tail = ring[ring.length - 1];
+            if (head === tail) break;
+            for (let i = 0; i < remaining.length; i++) {
+              const p = remaining[i];
+              const pHead = p[0],
+                pTail = p[p.length - 1];
+              if (pHead === tail) {
+                ring = ring.concat(p.slice(1));
+                remaining.splice(i, 1);
+                changed = true;
+                break;
+              }
+              if (pTail === tail) {
+                ring = ring.concat(p.slice(0, -1).reverse());
+                remaining.splice(i, 1);
+                changed = true;
+                break;
+              }
+              if (pTail === head) {
+                ring = p.slice(0, -1).concat(ring);
+                remaining.splice(i, 1);
+                changed = true;
+                break;
+              }
+              if (pHead === head) {
+                ring = p.slice(1).reverse().concat(ring);
+                remaining.splice(i, 1);
+                changed = true;
+                break;
+              }
+            }
+          }
+          if (ring.length >= 4) rings.push(ring);
+        }
+        return rings;
+      };
+      for (const rel of buildingRelations) {
+        const outerRefs = [];
+        const innerRefs = [];
+        let duplicate = false;
+        for (const m of rel.members || []) {
+          if (m.type !== "way") continue;
+          const memberId = m.ref ?? m.id;
+          const isInner = m.role === "inner";
+          // Only treat outer members as duplicates; an inner member can legitimately
+          // be a standalone tagged way (e.g. grass island) without invalidating the relation.
+          if (!isInner && emittedBuildingIds.has(memberId)) {
+            duplicate = true;
+            break;
+          }
+          const refs = allWayRefs.get(memberId);
+          if (!refs || refs.length < 2) continue;
+          if (isInner) innerRefs.push(refs.slice());
+          else outerRefs.push(refs.slice()); // outer or empty role
+        }
+        if (duplicate) continue;
+        const outers = stitch(outerRefs);
+        const inners = stitch(innerRefs)
+          .map((ringRefs) => geomFromRefs(ringRefs))
+          .filter((g) => g.some((p) => p));
+        for (const ringRefs of outers) {
+          const geometry = geomFromRefs(ringRefs);
+          if (!geometry.some((p) => p)) continue;
+          const el = {
+            type: "way",
+            id: rel.id,
+            tags: rel.tags,
+            geometry,
+            relation: true,
+          };
+          if (inners.length) {
+            // assign inner rings whose centroid falls inside this outer ring
+            const outerFlat = [];
+            for (const p of geometry) {
+              if (p) outerFlat.push(p.lon, p.lat);
+            }
+            const holes = [];
+            for (const innerGeom of inners) {
+              let cx = 0,
+                cy = 0,
+                n = 0;
+              for (const p of innerGeom) {
+                if (p) {
+                  cx += p.lon;
+                  cy += p.lat;
+                  n++;
+                }
+              }
+              if (n && pointInPolyFlat(cx / n, cy / n, outerFlat))
+                holes.push(innerGeom);
+            }
+            if (holes.length) el.holes = holes;
+          }
+          elements.push(el);
+          relRings++;
+        }
+      }
+
+      // Assemble landuse/leisure/water/station multipolygon relations (e.g. landfills, bus stations).
+      let greenRelRings = 0;
+      const emittedWayIds = new Set(rawWays.map((w) => w.id));
+      for (const rel of greenRelations) {
+        const tRel = rel.tags || {};
+        const allowDuplicateMembers =
+          tRel.amenity === "bus_station" || tRel.public_transport === "station";
+        const outerRefs = [];
+        let duplicate = false;
+        for (const m of rel.members || []) {
+          if (m.type !== "way") continue;
+          const memberId = m.ref ?? m.id;
+          const isInner = m.role === "inner";
+          // Only treat outer members as duplicates; an inner member can legitimately
+          // be a standalone tagged way (e.g. grass island) without invalidating the relation.
+          if (
+            !isInner &&
+            !allowDuplicateMembers &&
+            emittedWayIds.has(memberId)
+          ) {
+            duplicate = true;
+            break;
+          }
+          const refs = allWayRefs.get(memberId);
+          if (!refs || refs.length < 2) continue;
+          if (isInner) continue;
+          outerRefs.push(refs.slice());
+        }
+        if (duplicate) continue;
+        const outers = stitch(outerRefs);
+        for (const ringRefs of outers) {
+          const geometry = geomFromRefs(ringRefs);
+          if (!geometry.some((p) => p)) continue;
+          elements.push({
+            type: "way",
+            id: rel.id,
+            tags: rel.tags,
+            geometry,
+            relation: true,
+          });
+          greenRelRings++;
+        }
+      }
+
+      log(
+        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials`,
+      );
+      resolve({
+        elements,
+        treeNodes,
+        poiNodes,
+        trafficNodes,
+        busStopNodes,
+        fountainNodes,
+        crossingNodes,
+        shelterNodes,
+        memorialNodes,
+      });
+    });
+    stream.on("error", reject);
+  });
+}
+
+export async function fetchOsm() {
+  await ensurePbf();
+  const cacheFile = path.join(CACHE_DIR, "cadca-osm.json");
+  if (fs.existsSync(cacheFile)) {
+    const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+    if (
+      cached.v === CACHE_V &&
+      cached.elements &&
+      cached.elements.length > 100
+    ) {
+      log(
+        `using cached parsed extract (${cached.elements.length} ways, ${(cached.treeNodes || []).length} tree nodes)`,
+      );
+      return cached;
+    }
+    log("parsed extract is outdated (cache version) — re-reading PBF");
+  }
+  const json = await parsePbf();
+  json.v = CACHE_V;
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  fs.writeFileSync(cacheFile, JSON.stringify(json));
+  log(
+    `parsed & cached extract (${json.elements.length} ways, ${(json.treeNodes || []).length} tree nodes)`,
+  );
+  return json;
+}
