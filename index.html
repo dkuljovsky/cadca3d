@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Čadca 3D — walkable map</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23151b24'/%3E%3Cpath d='M6 24V14l6-3 5 2v3h4l5-3v11z' fill='%23ffb454'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+    <div id="crosshair"></div>
+
+    <div id="hud" class="hidden">
+      <div class="card" id="help">
+        <div class="title">Čadca <span class="dim">3D map</span></div>
+        <div class="keys">
+          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>walk</span></div>
+          <div><kbd id="kbd-look">Mouse</kbd><span>look around</span></div>
+          <div><kbd>Shift</kbd><span>sprint</span></div>
+          <div><kbd>Space</kbd><span>jump</span></div>
+          <div><kbd>F</kbd><span>fly mode</span></div>
+          <div><kbd>N</kbd><span>time of day</span></div>
+          <div><kbd>H</kbd><span>hide this panel</span></div>
+          <div><kbd>Esc</kbd><span>release mouse</span></div>
+        </div>
+      </div>
+
+      <div class="card" id="status">
+        <span id="mode-badge">WALKING</span>
+        <span id="status-speed">0.0 m/s</span>
+        <span id="status-elev">—</span>
+        <span id="status-time">Day</span>
+      </div>
+    </div>
+
+    <div id="minimap-wrap" class="hidden">
+      <canvas id="minimap" width="220" height="220"></canvas>
+      <div class="north">N</div>
+      <div class="mm-label">Čadca · Slovakia</div>
+    </div>
+
+    <div id="overlay">
+      <div class="panel">
+        <div class="eyebrow">Walkable 3D map · OpenStreetMap</div>
+        <h1>Čadca<span>3D</span></h1>
+        <p class="lede">
+          Explore the real town of Čadca in northern Slovakia on foot. Every building, street,
+          river and hill is generated from live OpenStreetMap data and real elevation.
+        </p>
+        <div class="controls-grid">
+          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Walk</span></div>
+          <div><kbd>Mouse</kbd><span>Look around</span></div>
+          <div><kbd>Shift</kbd><span>Sprint</span></div>
+          <div><kbd>Space</kbd><span>Jump</span></div>
+          <div><kbd>F</kbd><span>Fly mode</span></div>
+          <div><kbd>N</kbd><span>Day / sunset / night</span></div>
+        </div>
+        <button id="enter-btn">Click to explore</button>
+        <div class="fine">Pointer lock will capture your mouse. Press <kbd>Esc</kbd> to pause.</div>
+        <div class="credit">© OpenStreetMap contributors (ODbL) · Elevation: ÚGKK SR DMR 5.0 (CC BY 4.0)</div>
+      </div>
+    </div>
+
+    <div id="loading">
+      <div class="loader-box">
+        <div class="loader-title">Building Čadca…</div>
+        <div class="loader-sub" id="loading-detail">fetching map data</div>
+        <div class="loader-bar"><div id="loading-fill"></div></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

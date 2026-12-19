@@ -1,0 +1,122 @@
+# Čadca 3D — walkable map
+
+A first-person, walkable 3D map of **Čadca, Slovakia**, generated from real OpenStreetMap geometry and real elevation data. Built with [Three.js](https://threejs.org/) and [Vite](https://vite.dev/).
+
+- **38,386 buildings** extruded from OSM footprints, with procedural facade + window textures
+- **10,787 road ways** (roads, paths, tracks, steps), **325 rail ways**, **2,006 streams**, **53 water polygons**
+- **2,219 green areas** (forests, parks, meadows, pitches, farmland, …)
+- **~9,000 instanced trees**
+- Real terrain from **ÚGKK SR DMR 5.0 LiDAR** (~13 × 14 km, 375–907 m elevation, 1 m source resampled to 5 m)
+- Day / sunset / night lighting, animated minimap, collision against every building
+
+## Quick start
+
+```bash
+npm install
+npm run dev        # http://localhost:5173
+```
+
+Open the page, click **Click to explore**, and walk around. (If the browser blocks pointer lock — e.g. inside an embedded frame — the game starts anyway and you look around by dragging with the mouse.)
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| `W` `A` `S` `D` / arrows | Walk |
+| Mouse | Look around (drag when pointer lock is unavailable) |
+| `Shift` | Sprint |
+| `Space` | Jump (walk) / ascend (fly) |
+| `C` / `Ctrl` | Descend (fly) |
+| `F` | Toggle fly mode |
+| Mouse wheel | Fly speed (in fly mode) |
+| `N` | Cycle time of day (Day → Sunset → Night) |
+| `H` | Hide / show the controls panel |
+| `M` | Hide / show the minimap |
+| `Esc` | Release the mouse |
+
+## How the map is made
+
+All scene data is pre-baked into two static files in `public/data/`, so the app boots without any runtime API calls:
+
+- `city.json` — projected local-metre geometry for buildings, roads, rails, water, green areas, and `meta`
+- `terrain.bin` — 1024 × 1024 height grid of `Int16` values (0.1 m units, little endian), ~12.6 × 13.7 m spacing
+
+### Regenerating the data
+
+```bash
+npm run fetch      # node scripts/fetch-city.mjs
+```
+
+The script:
+
+1. Uses the cached OSM extract `.cache/zilinsky.osm.pbf` (Žilina region, from `download.openstreetmap.fr`) or downloads it via `scripts/download-pbf.mjs`.
+2. Streams the PBF with `osm-pbf-parser`, keeping only ways/relations inside the Čadca bounding box.
+3. Projects lat/lon to local metres, simplifies polygons/lines (Ramer–Douglas–Peucker), rounds coordinates for a compact file.
+4. Downloads the **DMR 5.0** digital terrain model (ÚGKK SR, CC BY 4.0) from the national INSPIRE WCS as a 5 m mosaic over the bbox + 300 m margin (cached in `.cache/dmr5-mosaic.bin`), resamples it into the 1024² local grid, converts ellipsoidal ETRS89 heights to Bpv (subtracting the quasigeoid height), fills the small NoData area beyond the Slovak border in the north-west corner by smooth interpolation from the surrounding LiDAR heights, then sculpts road/rail beds and river channels into the heights before writing `terrain.bin`.
+5. Picks the spawn point: the open street vertex nearest `SPAWN_HINT`, falling back to the densest cluster of buildings.
+
+A full run takes about a minute when the LiDAR mosaic has to be fetched (the download is a single ~38 MB WCS response) and a few seconds from cache.
+
+### Changing the city, area or spawn point
+
+Edit the constants at the top of `scripts/fetch-city.mjs`:
+
+```js
+const BBOX = { minLat: 49.3807, maxLat: 49.5016, minLon: 18.7130, maxLon: 18.8833 };
+const CITY_NAME = "Čadca";
+const SPAWN_HINT = { lat: 49.4373, lon: 18.7888 }; // set to null for auto (densest cluster)
+```
+
+The PBF source (Žilina region) is `PBF_URL` in the same file. For a city in a different region, point it at the matching extract. Update the title / labels in `index.html` if you change the city.
+
+Then run `npm run fetch` and restart (or let Vite reload) the dev server.
+
+## Project structure
+
+```
+index.html              overlay, HUD, minimap, loading markup
+src/
+  main.js               boot, renderer, lighting presets, HUD, URL debug params, frame loop
+  terrain.js            height sampler + terrain mesh + vertex-color land cover
+  buildings.js          merged wall/roof meshes, facade UVs, collision spatial hash
+  roads.js              draped ribbon meshes for roads, paths, rails (+ water streams)
+  nature.js             park/pitch overlays, water polygons, instanced trees
+  player.js             first-person controller: walk, sprint, jump, fly, collision, mouse look
+  minimap.js            vector top-down minimap drawn live around the player
+  textures.js           procedural asphalt, facade, window emissive textures
+  geo.js                point-in-polygon, polyline helpers, spatial indices
+  style.css             UI styling
+scripts/
+  fetch-city.mjs        OSM PBF + LiDAR terrain → public/data/{city.json,terrain.bin}
+  download-pbf.mjs      parallel-chunk downloader for the OSM extract
+public/data/            generated dataset (city.json, terrain.bin)
+.cache/                 cached OSM extract and LiDAR mosaic (created by the fetch script)
+```
+
+## Production build
+
+```bash
+npm run build
+npm run preview
+```
+
+## Debug URL parameters
+
+Useful for screenshots and jumping around:
+
+| Param | Meaning |
+| --- | --- |
+| `?shot=1` | Hide overlay/HUD/minimap, skip pointer lock |
+| `?x=<m>&z=<m>` | Start at local map coordinates |
+| `?h=<m>` | Start at this height above ground (aerial view) |
+| `?yaw=<rad>&pitch=<rad>` | Set initial look direction |
+| `?fly=1` | Start in fly mode |
+| `?t=0\|1\|2` | Time of day: Day, Sunset, Night |
+| `?nomap` | Hide the minimap |
+
+`window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees }` for console tinkering.
+
+## Attribution
+
+- Map data **© OpenStreetMap contributors**, available under the [Open Database License (ODbL)](https://www.openstreetmap.org/copyright).
+- Elevation: **ÚGKK SR DMR 5.0** (1st ALS cycle digital terrain model), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), via the national INSPIRE WCS (`inspirews.skgeodesy.sk`, coverage `el__EL.GridCoverage`). Modified by 5 m resampling, conversion from ETRS89 ellipsoidal heights to Bpv and local channel/bed sculpting.

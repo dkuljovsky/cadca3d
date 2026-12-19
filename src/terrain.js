@@ -1,0 +1,414 @@
+// Terrain: bilinear height sampler over the elevation grid downloaded by the
+// fetch script, plus vertex-colour painting (forests/fields baked into the ground).
+
+import * as THREE from "three";
+import { pointInPoly, polyBBox } from "./geo.js";
+import { makeGrassTexture } from "./textures.js";
+
+export function createTerrain(meta, buffer) {
+  const t = meta.terrain;
+  const raw = new Int16Array(buffer);
+  const n = t.nx * t.nz;
+  const heights = new Float32Array(n);
+  let minElev = Infinity, maxElev = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const e = t.base + raw[i] * t.scale;
+    heights[i] = e;
+    if (e < minElev) minElev = e;
+    if (e > maxElev) maxElev = e;
+  }
+  const { nx, nz, x0, z0, stepX, stepZ } = t;
+  const invX = 1 / stepX, invZ = 1 / stepZ;
+
+  // Height of the *rendered* terrain surface: the grid cell is split into the
+  // same two triangles as buildTerrainMesh (diagonal from b=(+x,0) to c=(0,+z)),
+  // so roads, paths and overlays draped with heightAt sit exactly on the mesh
+  // instead of floating or sinking where a bilinear patch bulges off the faces.
+  function heightAt(x, z) {
+    let fx = (x - x0) * invX;
+    let fz = (z - z0) * invZ;
+    if (fx < 0) fx = 0;
+    else if (fx > nx - 1.001) fx = nx - 1.001;
+    if (fz < 0) fz = 0;
+    else if (fz > nz - 1.001) fz = nz - 1.001;
+    const ix = fx | 0, iz = fz | 0;
+    const tx = fx - ix, tz = fz - iz;
+    const i = iz * nx + ix;
+    const a = heights[i], b = heights[i + 1], c = heights[i + nx], d = heights[i + nx + 1];
+    if (tx + tz <= 1) return a + (b - a) * tx + (c - a) * tz;   // triangle a, b, c
+    return d + (c - d) * (1 - tx) + (b - d) * (1 - tz);         // triangle b, c, d
+  }
+
+  function normalAt(x, z, target) {
+    const e = 8;
+    const hl = heightAt(x - e, z), hr = heightAt(x + e, z);
+    const hd = heightAt(x, z - e), hu = heightAt(x, z + e);
+    return target.set(hl - hr, 2 * e, hd - hu).normalize();
+  }
+
+  return {
+    nx, nz, x0, z0, stepX, stepZ,
+    heights, heightAt, normalAt,
+    minElev, maxElev,
+    minX: x0, minZ: z0,
+    maxX: x0 + (nx - 1) * stepX,
+    maxZ: z0 + (nz - 1) * stepZ,
+  };
+}
+
+// Green types that get baked into the terrain vertex colours (they are big and
+// follow the hills, so a flat overlay polygon would cut through the ground).
+const BAKE = {
+  forest: { col: 0x35592f, frac: 0.94 },
+  farmland: { col: 0xb3a86a, frac: 0.8 },
+  meadow: { col: 0x809b56, frac: 0.8 },
+  scrub: { col: 0x6b7f4d, frac: 0.8 },
+};
+export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub"]);
+
+export function paintTerrain(terrain, city, opts = {}) {
+  const lcm = opts.lcm || null;
+  const { nx, nz, heights } = terrain;
+  const { x0: X0, z0: Z0, stepX: SX, stepZ: SZ } = terrain;
+  const N = nx * nz;
+  // Working-space (linear) RGB arrays: doing the per-vertex colour algebra on
+  // plain numbers avoids ~8 THREE.Color method calls per vertex.
+  const lin = (hex) => { const k = new THREE.Color(hex); return [k.r, k.g, k.b]; };
+  const LOW = lin(0x94a97a), MID = lin(0x7d9666), HIGH = lin(0x647f57), ROCK = lin(0x8f8d84);
+  const DRY = lin(0xa9a36c), LUSH = lin(0x6c9355);
+  const PAVE = lin(0xa6a299), PAVE_WORN = lin(0x928e86), BED = lin(0x5a6258);
+
+  const bakeList = [];
+  const overlayGreens = [];
+  const OVERLAY_TYPES = new Set(["park", "garden", "grass", "cemetery", "orchard", "pitch", "meadow_green", "common", "dog_park", "playground", "landfill"]);
+  for (const g of city.greens) {
+    const t = city.meta.greenTypes[g.k];
+    const b = BAKE[t];
+    if (b) bakeList.push({ p: g.p, rgb: lin(b.col), frac: b.frac });
+    else if (t === "park" || t === "garden" || t === "grass" || t === "cemetery" || t === "orchard" || t === "pitch" || t === "landfill") overlayGreens.push(g.p);
+  }
+
+  const iMin = (x) => Math.max(0, Math.ceil((x - X0) / SX));
+  const iMax = (x) => Math.min(nx - 1, Math.floor((x - X0) / SX));
+  const jMin = (z) => Math.max(0, Math.ceil((z - Z0) / SZ));
+  const jMax = (z) => Math.min(nz - 1, Math.floor((z - Z0) / SZ));
+
+  // ---- baked land-cover masks, rasterised once per polygon straight onto the
+  // grid. (Querying a spatial index + point-in-polygon for each of the 1M
+  // vertices instead costs seconds at 1024².) The first polygon in OSM/bake
+  // order that contains a vertex wins, matching the old per-vertex pass.
+  const urbanMask = new Uint8Array(N);
+  for (const p of city.urban || []) {
+    const bb = polyBBox(p);
+    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
+    for (let j = j0; j <= j1; j++) {
+      const z = Z0 + j * SZ, row = j * nx;
+      for (let i = i0; i <= i1; i++) {
+        const k = row + i;
+        if (!urbanMask[k] && pointInPoly(X0 + i * SX, z, p)) urbanMask[k] = 1;
+      }
+    }
+  }
+  const bakeMask = new Int16Array(N);
+  for (let pi = 0; pi < bakeList.length; pi++) {
+    const p = bakeList[pi].p, bb = polyBBox(p);
+    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
+    for (let j = j0; j <= j1; j++) {
+      const z = Z0 + j * SZ, row = j * nx;
+      for (let i = i0; i <= i1; i++) {
+        const k = row + i;
+        if (!bakeMask[k] && pointInPoly(X0 + i * SX, z, p)) bakeMask[k] = pi + 1;
+      }
+    }
+  }
+  // Overlay greens (parks/gardens/grass/pitches/cemetery/orchard): keep terrain from
+  // being painted as pavement under them so grass reads through.
+  const overlayMask = new Uint8Array(N);
+  for (const p of overlayGreens) {
+    const bb = polyBBox(p);
+    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
+    for (let j = j0; j <= j1; j++) {
+      const z = Z0 + j * SZ, row = j * nx;
+      for (let i = i0; i <= i1; i++) {
+        const k = row + i;
+        if (!overlayMask[k] && pointInPoly(X0 + i * SX, z, p)) overlayMask[k] = 1;
+      }
+    }
+  }
+
+  // River / pond beds: painted silty/muddy so the carved channels read as
+  // depth through the semi-transparent water surface.
+  const waterMask = new Int16Array(N);
+  const waters = city.waters || [];
+  for (let wi = 0; wi < waters.length; wi++) {
+    const p = waters[wi], bb = polyBBox(p);
+    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
+    for (let j = j0; j <= j1; j++) {
+      const z = Z0 + j * SZ, row = j * nx;
+      for (let i = i0; i <= i1; i++) {
+        const k = row + i;
+        if (!waterMask[k] && pointInPoly(X0 + i * SX, z, p)) waterMask[k] = wi + 1;
+      }
+    }
+  }
+
+  // ---- built-up paving: the land between buildings is hard-surfaced, not lawn.
+  // Reference = OSM building footprints + OSM built-up landuse polygons: every
+  // ground vertex within PAVE_R of a building is paved, but only in/near the
+  // city (urban landuse or close to town centre) so remote rural areas stay natural.
+  // Smaller mapped green areas (grass, parks, gardens, pitches) are drawn as
+  // overlay meshes on top, so real lawns stay green.
+  const PAVE_R = 40;
+  const PAVE_R_URBAN = 62;
+  const center = city.meta?.lookAt || city.meta?.spawn || [0, 0];
+  const CITY_PAVE_R2 = 3200 * 3200;
+  const bld = city.buildings || [];
+  const bldBoxes = new Array(bld.length);
+  const T_MAX_X = X0 + (nx - 1) * SX;
+  const T_MAX_Z = Z0 + (nz - 1) * SZ;
+
+  const distToBuilding = (x, z, bi, R) => {
+    const bb = bldBoxes[bi];
+    if (x < bb.minX - R || x > bb.maxX + R || z < bb.minZ - R || z > bb.maxZ + R) return Infinity;
+    const p = bld[bi].p;
+    if (pointInPoly(x, z, p)) return 0;
+    let best = Infinity;
+    for (let q = 0, r = p.length - 2; q < p.length; r = q, q += 2) {
+      const ax = p[r], az = p[r + 1], bx = p[q], bz = p[q + 1];
+      const dx = bx - ax, dz = bz - az;
+      const l2 = dx * dx + dz * dz;
+      let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = ax + dx * t - x, ez = az + dz * t - z;
+      const d2 = ex * ex + ez * ez;
+      if (d2 < best) best = d2;
+    }
+    return Math.sqrt(best);
+  };
+
+  // Rasterise the paved apron straight onto the terrain grid: for every
+  // building, test only the grid vertices inside its bbox + max pave radius.
+  // (Testing each grid vertex against all nearby buildings instead is
+  // O(vertices × buildings-in-cell) and takes several seconds at 1024².)
+  const paveMask = new Float32Array(N);
+  const near = [];
+  for (let bi = 0; bi < bld.length; bi++) {
+    const bb = polyBBox(bld[bi].p);
+    bldBoxes[bi] = bb;
+    if (bb.maxX + PAVE_R_URBAN < X0 || bb.minX - PAVE_R_URBAN > T_MAX_X) continue;
+    if (bb.maxZ + PAVE_R_URBAN < Z0 || bb.minZ - PAVE_R_URBAN > T_MAX_Z) continue;
+    near.push(bi);
+  }
+  for (let n = 0; n < near.length; n++) {
+    const bi = near[n], bb = bldBoxes[bi];
+    const i0 = iMin(bb.minX - PAVE_R_URBAN), i1 = iMax(bb.maxX + PAVE_R_URBAN);
+    const j0 = jMin(bb.minZ - PAVE_R_URBAN), j1 = jMax(bb.maxZ + PAVE_R_URBAN);
+    for (let j = j0; j <= j1; j++) {
+      const z = Z0 + j * SZ;
+      const row = j * nx;
+      for (let i = i0; i <= i1; i++) {
+        const k = row + i;
+        if (paveMask[k]) continue;
+        if (overlayMask[k]) continue;
+        const inUrban = !!urbanMask[k];
+        if (!inUrban) {
+          const dx = (X0 + i * SX) - center[0];
+          const dz = z - center[1];
+          if (dx * dx + dz * dz > CITY_PAVE_R2) continue; // remote: keep natural ground
+        }
+        const R = inUrban ? PAVE_R_URBAN : PAVE_R;
+        if (distToBuilding(X0 + i * SX, z, bi, R) <= R) paveMask[k] = 1;
+      }
+    }
+  }
+
+  // Fast deterministic integer lattice hash (0..1) for the terrain colour
+  // noise; Math.sin-based hashing ten times per vertex dominated painting.
+  const hash2 = (a, b) => {
+    let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h = Math.imul(h ^ (h >>> 16), 2246822519);
+    return ((h ^ (h >>> 13)) >>> 0) * 2.3283064365386963e-10;
+  };
+
+  // large-scale meadow variation: lush green vs dry yellow-green patches
+  const vnoise = (x, z, size, seed) => {
+    const fx = x / size, fz = z / size;
+    const ix = Math.floor(fx), iz = Math.floor(fz);
+    let tx = fx - ix, tz = fz - iz;
+    tx = tx * tx * (3 - 2 * tx); tz = tz * tz * (3 - 2 * tz);
+    const sx = ix + seed * 101, sz = iz + seed * 211;
+    const h00 = hash2(sx, sz), h10 = hash2(sx + 1, sz);
+    const h01 = hash2(sx, sz + 1), h11 = hash2(sx + 1, sz + 1);
+    const top = h00 + (h10 - h00) * tx;
+    const bot = h01 + (h11 - h01) * tx;
+    return top + (bot - top) * tz;
+  };
+
+  const colors = new Float32Array(N * 3);
+  const eMin = terrain.minElev, eMax = terrain.maxElev;
+  const span = Math.max(1, eMax - eMin);
+  const spanBase = eMin + span * 0.18, invSpan = 1 / (span * 0.72);
+
+  for (let j = 0; j < nz; j++) {
+    const z = Z0 + j * SZ;
+    for (let i = 0; i < nx; i++) {
+      const x = X0 + i * SX;
+      const k = j * nx + i;
+      const e = heights[k];
+      let t = (e - spanBase) * invSpan;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      let r, g, b;
+      if (t < 0.5) {
+        const f = t * 2;
+        r = LOW[0] + (MID[0] - LOW[0]) * f;
+        g = LOW[1] + (MID[1] - LOW[1]) * f;
+        b = LOW[2] + (MID[2] - LOW[2]) * f;
+      } else {
+        const f = (t - 0.5) * 2;
+        r = MID[0] + (HIGH[0] - MID[0]) * f;
+        g = MID[1] + (HIGH[1] - MID[1]) * f;
+        b = MID[2] + (HIGH[2] - MID[2]) * f;
+      }
+      // bare summits
+      if (t > 0.82) {
+        const f = ((t - 0.82) / 0.18) * 0.45;
+        r += (ROCK[0] - r) * f; g += (ROCK[1] - g) * f; b += (ROCK[2] - b) * f;
+      }
+
+      const n1 = hash2(i, j);
+      const n2 = hash2(i + 517, j + 263);
+      const shade = 0.9 + 0.2 * n1;
+      r *= shade; g *= shade; b *= shade;
+
+      // patchy grass: broad dry / lush / shaded swathes (ignored on rock)
+      const gA = vnoise(x, z, 260, 3);
+      const gB = vnoise(x, z, 85, 18);
+      const gu = (t - 0.72) / 0.2;
+      const grassy = 1 - (gu < 0 ? 0 : gu > 1 ? 1 : gu);
+      if (grassy > 0) {
+        let f = (gA > 0.48 ? gA - 0.48 : 0) * 0.9 * grassy;
+        r += (DRY[0] - r) * f; g += (DRY[1] - g) * f; b += (DRY[2] - b) * f;
+        f = (gA < 0.46 ? 0.46 - gA : 0) * 0.8 * grassy;
+        r += (LUSH[0] - r) * f; g += (LUSH[1] - g) * f; b += (LUSH[2] - b) * f;
+        const m = (0.9 + 0.2 * (gB - 0.5) + 0.1) * (1 - grassy) + grassy * (0.86 + 0.26 * gB);
+        r *= m; g *= m; b *= m;
+      }
+
+      // urban paving replaces the grass between buildings
+      if (paveMask[k]) {
+        const f = 0.25 + 0.5 * n2;
+        r = PAVE[0] + (PAVE_WORN[0] - PAVE[0]) * f;
+        g = PAVE[1] + (PAVE_WORN[1] - PAVE[1]) * f;
+        b = PAVE[2] + (PAVE_WORN[2] - PAVE[2]) * f;
+        const m = 0.93 + 0.12 * n1;
+        r *= m; g *= m; b *= m;
+      }
+
+      // baked green areas (forest, farmland, meadow, scrub)
+      const bi = bakeMask[k];
+      if (bi) {
+        const col = bakeList[bi - 1].rgb, f = bakeList[bi - 1].frac;
+        r += (col[0] - r) * f; g += (col[1] - g) * f; b += (col[2] - b) * f;
+        const m = 0.88 + 0.24 * n2;
+        r *= m; g *= m; b *= m;
+      }
+
+      // Land-cover raster (Copernicus/LCM): force green where the source says green.
+      // Skip urban paved fabric (roads/yards inside mapped urban areas) so the city
+      // stays readable; OSM parks/forests/water are already handled above.
+      if (lcm && !paveMask[k]) {
+        const lc = lcm[k];
+        if (lc) {
+          let lr, lg, lb, lf;
+          if (lc === 1) { lr = 0.22; lg = 0.38; lb = 0.19; lf = 0.92; }      // forest
+          else if (lc === 2) { lr = 0.46; lg = 0.62; lb = 0.30; lf = 0.88; } // grass
+          else if (lc === 3) { lr = 0.40; lg = 0.52; lb = 0.28; lf = 0.85; } // scrub
+          else { lr = 0.68; lg = 0.64; lb = 0.38; lf = 0.82; }               // farmland
+          r += (lr - r) * lf; g += (lg - g) * lf; b += (lb - b) * lf;
+          const m = 0.90 + 0.20 * n2;
+          r *= m; g *= m; b *= m;
+        }
+      }
+
+      // dark riverbed under water polygons
+      const wi = waterMask[k];
+      if (wi) {
+        r += (BED[0] - r) * 0.82; g += (BED[1] - g) * 0.82; b += (BED[2] - b) * 0.82;
+        const m = 0.85 + 0.3 * n2;
+        r *= m; g *= m; b *= m;
+      }
+
+      const o = k * 3;
+      colors[o] = r; colors[o + 1] = g; colors[o + 2] = b;
+    }
+  }
+  return { colors, pave: paveMask };
+}
+
+export function buildTerrainMesh(terrain, colors, pave = null) {
+  const { nx, nz, heights, x0, z0, stepX, stepZ } = terrain;
+  const count = nx * nz;
+  const pos = new Float32Array(count * 3);
+  const uv = new Float32Array(count * 2);
+  const UV_SCALE = 1 / 9; // detail texture tiles every 9 m
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      const x = x0 + i * stepX, z = z0 + j * stepZ;
+      pos[k * 3] = x;
+      pos[k * 3 + 1] = heights[k];
+      pos[k * 3 + 2] = z;
+      uv[k * 2] = x * UV_SCALE;
+      uv[k * 2 + 1] = z * UV_SCALE;
+    }
+  }
+  const idx = new Uint32Array((nx - 1) * (nz - 1) * 6);
+  let p = 0;
+  for (let j = 0; j < nz - 1; j++) {
+    for (let i = 0; i < nx - 1; i++) {
+      const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+      idx[p++] = a; idx[p++] = c; idx[p++] = b;
+      idx[p++] = b; idx[p++] = c; idx[p++] = d;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute("aPave", new THREE.BufferAttribute(pave || new Float32Array(count), 1));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+
+  const grassTex = makeGrassTexture(8);
+  grassTex.repeat.set(1, 1); // UVs already in world-scale units
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 1,
+    metalness: 0,
+    map: grassTex,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nattribute float aPave;\nvarying float vPave;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPave = aPave;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vPave;")
+      .replace(
+        "#include <map_fragment>",
+        `#ifdef USE_MAP
+          vec4 sampledDiffuseColor = texture2D(map, vMapUv);
+          // Reduce grass detail on paved/urban terrain, keep it on natural ground.
+          float grassMix = mix(1.0, 0.35, clamp(vPave, 0.0, 1.0));
+          sampledDiffuseColor.rgb = mix(vec3(0.82), sampledDiffuseColor.rgb, grassMix);
+          diffuseColor *= sampledDiffuseColor;
+        #endif`
+      );
+  };
+  mat.customProgramCacheKey = () => "terrain-grass-detail";
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  mesh.name = "terrain";
+  return mesh;
+}

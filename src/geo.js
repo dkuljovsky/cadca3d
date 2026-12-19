@@ -1,0 +1,68 @@
+// Small 2D-geometry helpers shared by the world builders.
+// Rings are flat arrays [x0, z0, x1, z1, ...] whose last point repeats the first.
+
+export function pointInPoly(x, z, p) {
+  let inside = false;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
+    const xi = p[i], zi = p[i + 1];
+    const xj = p[j], zj = p[j + 1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+export function ringArea(p) {
+  let a = 0;
+  const n = p.length / 2;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    a += p[j * 2] * p[i * 2 + 1] - p[i * 2] * p[j * 2 + 1];
+  }
+  return a / 2;
+}
+
+export function polyBBox(p) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < p.length; i += 2) {
+    const x = p[i], z = p[i + 1];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return { minX, maxX, minZ, maxZ };
+}
+
+// Spatial hash of polygons: cellKey -> array of polygon indices. Polygons are
+// registered in every cell their bounding box overlaps.
+export function buildPolyIndex(polys, cell = 200) {
+  const grid = new Map();
+  const boxes = new Array(polys.length);
+  for (let i = 0; i < polys.length; i++) {
+    const b = polyBBox(polys[i]);
+    boxes[i] = b;
+    const cx0 = Math.floor(b.minX / cell), cx1 = Math.floor(b.maxX / cell);
+    const cz0 = Math.floor(b.minZ / cell), cz1 = Math.floor(b.maxZ / cell);
+    for (let cz = cz0; cz <= cz1; cz++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const key = cx + "," + cz;
+        let arr = grid.get(key);
+        if (!arr) grid.set(key, (arr = []));
+        arr.push(i);
+      }
+    }
+  }
+  return {
+    cell,
+    boxes,
+    grid,
+    candidates(x, z) {
+      return grid.get(Math.floor(x / cell) + "," + Math.floor(z / cell));
+    },
+  };
+}
+
+// deterministic pseudo-random in [0,1) from a number
+export function hash01(n) {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
