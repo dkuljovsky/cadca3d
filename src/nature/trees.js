@@ -447,6 +447,8 @@ export function buildTrees(city, terrain, opts = {}) {
     chm = null,
     impostors = null,
     lcm = null,
+
+    tunnelExclusion = null,
   } = typeof opts === "number" ? { maxTrees: opts } : opts || {};
   const types = city.meta.greenTypes;
   const forests = [];
@@ -720,28 +722,35 @@ export function buildTrees(city, terrain, opts = {}) {
             // No OSM forest polygon: only keep full forest density where land cover
             // is contiguously tree-covered. Mixed/built-up areas (yards, roadside)
             // get sparse trees instead of a solid forest.
-            let treeN = 0, builtN = 0, totN = 0;
+            let treeN = 0,
+              builtN = 0,
+              totN = 0;
             for (let dz = -2; dz <= 2; dz++) {
               for (let dx = -2; dx <= 2; dx++) {
-                const v = lcmAt(x + dx * terrain.stepX * 2, z + dz * terrain.stepZ * 2);
+                const v = lcmAt(
+                  x + dx * terrain.stepX * 2,
+                  z + dz * terrain.stepZ * 2,
+                );
                 totN++;
                 if (v === 1) treeN++;
                 else if (v === 0) builtN++;
               }
             }
-            ki = (treeN >= totN * 0.72 && builtN <= totN * 0.1) ? 1 : 7;
+            ki = treeN >= totN * 0.72 && builtN <= totN * 0.1 ? 1 : 7;
           }
         } else if (lc === 3) ki = 0;
         else if (lc === 2 && inUrban(x, z)) ki = 6;
         else continue;
       } else continue;
       // Meadow polygons stay open, but explicit wood/scrub polygons still win.
-      if (inMeadow(x, z) && !(pi >= 0 && (kinds[pi] === 1 || kinds[pi] === 0))) continue;
+      if (inMeadow(x, z) && !(pi >= 0 && (kinds[pi] === 1 || kinds[pi] === 0)))
+        continue;
       if (rng() * TREE_MAX_DENSITY >= densityFor(ki)) continue;
       if (blockedByLine(x, z) || blockedByPoly(x, z) || blockedByBuilding(x, z))
         continue;
 
-      const urbanGreen = ki === 2 || ki === 3 || ki === 5 || ki === 6 || ki === 7;
+      const urbanGreen =
+        ki === 2 || ki === 3 || ki === 5 || ki === 6 || ki === 7;
       const scrub = ki === 0;
       const dTown = Math.hypot(x - centre[0], z - centre[1]);
       const far = Math.min(1, Math.max(0, (dTown - 1200) / 5200));
@@ -773,6 +782,7 @@ export function buildTrees(city, terrain, opts = {}) {
         (0.92 + far * 0.18);
       const tall =
         kind === "deciduous" ? 0.8 + rng() * 0.2 : 0.98 + rng() * 0.18;
+      if (tunnelExclusion?.(x, z, 6.0)) continue;
       lists[kind].push({
         x,
         y: terrain.heightAt(x, z),
@@ -949,6 +959,8 @@ export function buildPointTrees(city, terrain, opts = {}) {
     maxTrees = 15000,
     chm = null,
     impostors = null,
+
+    tunnelExclusion = null,
   } = typeof opts === "number" ? { maxTrees: opts } : opts || {};
   // OSM forest polygons: point trees inside forest stay dense, others are thinned.
   const types = city.meta.greenTypes || [];
@@ -1052,6 +1064,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
           ? 7 + rng() * 5
           : 8 + rng() * 5;
     const spring = kind === "deciduous" && rng() > 0.72;
+    if (tunnelExclusion?.(x, z, 6.0)) continue;
     lists[kind].push({
       x,
       y: terrain.heightAt(x, z),

@@ -21,12 +21,13 @@ const LOCK_SETTLE_MS = 250;
 const MAX_LOOK_STEP = 100;
 
 export class Player {
-  constructor({ camera, dom, terrain, collision, spawn, lookAt, bridgeAt = null }) {
+  constructor({ camera, dom, terrain, collision, spawn, lookAt, bridgeAt = null, tunnelAt = null }) {
     this.camera = camera;
     this.dom = dom;
     this.terrain = terrain;
     this.collision = collision;
     this.bridgeAt = bridgeAt;
+    this.tunnelAt = tunnelAt;
 
     this.pos = new THREE.Vector3(spawn[0], terrain.heightAt(spawn[0], spawn[1]), spawn[1]);
     // face the town core from the spawn point, then refine to the most open view
@@ -44,6 +45,7 @@ export class Player {
     this.dragging = false;
     this._lockedAt = 0;
     this.fly = false;
+    this.noclip = false;
     this.flySpeed = 45;
     this.vy = 0;
     this.onGround = true;
@@ -63,7 +65,8 @@ export class Player {
       if (c === "Escape" && this.fallbackActive) { this._setFallback(false); return; }
       if ((this.locked || this.fallbackActive) && ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(c)) e.preventDefault();
       this.keys.add(c);
-      if (c === "KeyF") this.toggleFly();
+      if (c === "KeyF") { this.toggleFly(); if (!this.fly) this.noclip = false; }
+      if (c === "KeyG") this.toggleNoclip();
       else if (this.onAction) this.onAction(c);
     };
     this._onKeyUp = (e) => this.keys.delete(e.code);
@@ -163,6 +166,13 @@ export class Player {
     if (this.onLockChange) this.onLockChange(on);
   }
 
+  toggleNoclip() {
+    this.noclip = !this.noclip;
+    if (this.noclip && !this.fly) {
+      this.fly = true;
+    }
+  }
+
   toggleFly() {
     this.fly = !this.fly;
     if (this.fly) {
@@ -190,6 +200,10 @@ export class Player {
     }
     const roof = this.buildingTopAt(x, z, yRef);
     if (roof > by) by = roof;
+    if (this.tunnelAt) {
+      const tu = this.tunnelAt(x, z, yRef, 24.0);
+      if (tu) return tu.roadY;
+    }
     return by;
   }
 
@@ -263,11 +277,16 @@ export class Player {
       this.pos.x += vx * dt;
       this.pos.y += vy * dt;
       this.pos.z += vz * dt;
-      const gy = Math.max(
-        this.terrain.heightAt(this.pos.x, this.pos.z) + 0.6,
-        this.bridgeAt ? this.bridgeAt(this.pos.x, this.pos.z, this.pos.y + 0.6) + 0.02 : -Infinity
-      );
-      if (this.pos.y < gy) this.pos.y = gy;
+      if (!this.noclip) {
+        const tuFly = this.tunnelAt ? this.tunnelAt(this.pos.x, this.pos.z, this.pos.y + 0.6, 16.0) : null;
+        const gy = tuFly
+          ? tuFly.roadY + 0.6
+          : Math.max(
+              this.terrain.heightAt(this.pos.x, this.pos.z) + 0.6,
+              this.bridgeAt ? this.bridgeAt(this.pos.x, this.pos.z, this.pos.y + 0.6) + 0.02 : -Infinity
+            );
+        if (this.pos.y < gy) this.pos.y = gy;
+      }
       if (this.pos.y > 2500) this.pos.y = 2500;
       this.speed = len > 0 ? this.flySpeed * (sprint ? 3 : 1) : 0;
       this.bob *= Math.max(0, 1 - dt * 6);

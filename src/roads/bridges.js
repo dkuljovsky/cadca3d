@@ -72,6 +72,13 @@ const segIntersect = (ax, az, bx, bz, cx, cz, dx, dz) => {
 const RAMP_LEN = 130; // roads
 const RAMP_LEN_RAIL = 260; // railways climb gently
 const RAMP_LEN_MIN = 60;
+/**
+ * Without a pull, the taut string runs dead straight from the bridge head to the far end of the
+ * ramp and bridges any valley in between with a 15 m tall embankment. A weak spring towards the
+ * ground makes the approach road follow the hillside; it only matters where the road would
+ * otherwise float far above the terrain (the terrain lower bound still wins).
+ */
+const RAMP_PULL = 0.12;
 
 /**
  * Computes deck heights for every bridge way (original point order).
@@ -125,6 +132,8 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   }
 
   // ---- variables (growable); bridge deck vertices, endpoints shared per node
+  const pullW = [], // optional weak spring towards a target height (ground-following approach ramps)
+    pullT = [];
   const nbr = [],
     yArr = [],
     anchoredArr = [],
@@ -134,6 +143,8 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
     yArr.push(y0);
     anchoredArr.push(0);
     lbArr.push(-Infinity);
+    pullW.push(0);
+    pullT.push(0);
     return nbr.length - 1;
   };
   const link = (a, b, h) => {
@@ -383,6 +394,8 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
         }
       }
       const v = newVar(gy);
+      pullW[v] = RAMP_PULL;
+      pullT[v] = gy;
       ids[k] = v;
       link(prev, v, h);
       prev = v;
@@ -541,8 +554,8 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   let yLow = null;
   const relax = (v, w) => {
     const nb = nbr[v];
-    let sw = 0,
-      sy = 0;
+    let sw = pullW[v],
+      sy = pullW[v] * pullT[v];
     for (let q = 0; q < nb.length; q += 2) {
       sw += nb[q + 1];
       sy += nb[q + 1] * y[nb[q]];
@@ -615,6 +628,38 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
     if (a.some((q) => q.from === from)) return;
     a.push({ from, y: yv, cut });
   };
+  // Dual carriageways (a few metres apart) are solved as independent strings and can settle at
+  // quite different heights on a hillside, so their embankments cut through each other. Blend
+  // the heights of ramp vertices that lie next to a vertex of another ramp.
+  const rampPts = [];
+  for (const [i, r] of rampWays) {
+    const p = items[i].p;
+    for (let k = 0; k < r.ids.length; k++) {
+      const v = r.ids[k];
+      if (v >= 0 && pullW[v] > 0) rampPts.push({ w: i, v, x: p[k * 2], z: p[k * 2 + 1] });
+    }
+  }
+  const RC = 10, rampGrid = new Map();
+  for (const q of rampPts) {
+    const key = Math.floor(q.x / RC) + "," + Math.floor(q.z / RC);
+    let a = rampGrid.get(key);
+    if (!a) rampGrid.set(key, (a = []));
+    a.push(q);
+  }
+  const blended = new Map();
+  for (const q of rampPts) {
+    let sum = y[q.v], n = 1;
+    const cx = Math.floor(q.x / RC), cz = Math.floor(q.z / RC);
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dx = -1; dx <= 1; dx++)
+        for (const o of rampGrid.get(cx + dx + "," + (cz + dz)) || []) {
+          if (o.w === q.w || Math.hypot(o.x - q.x, o.z - q.z) > 9) continue;
+          sum += y[o.v];
+          n++;
+        }
+    blended.set(q.v, sum / n);
+  }
+  for (const [v, yb] of blended) y[v] = yb;
   for (const [i, r] of rampWays) {
     const yy = new Float64Array(r.ids.length);
     for (let k = 0; k < yy.length; k++)

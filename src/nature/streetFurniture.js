@@ -218,6 +218,7 @@ export function buildFences(city, terrain, opts = {}) {
   const items = city.fences || [];
   if (!items.length) return null;
   const roadAt = opts.roadAt || null;
+  const tunnelExclusion = opts.tunnelExclusion || null;
   const fenceY = (x, z) => {
     const gy = terrain.heightAt(x, z);
     if (!roadAt) return gy;
@@ -358,6 +359,10 @@ export function buildFences(city, terrain, opts = {}) {
       ax=pushed[0]; az=pushed[1]; bx=pushed[2]; bz=pushed[3];
       const dx=bx-ax, dz=bz-az; const len=Math.hypot(dx,dz);
       if (len < 0.2) continue;
+      if (tunnelExclusion) {
+        const mx = (ax + bx) * 0.5, mz = (az + bz) * 0.5;
+        if (tunnelExclusion(ax, az, 2) || tunnelExclusion(bx, bz, 2) || tunnelExclusion(mx, mz, 2)) continue;
+      }
       const ux=dx/len, uz=dz/len;
       const y0 = fenceY(ax,az);
       const y1 = fenceY(bx,bz);

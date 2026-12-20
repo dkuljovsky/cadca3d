@@ -1,4 +1,4 @@
-// Assembles the road, path, rail, bridge and embankment meshes for the city.
+// Assembles the road, path, rail, bridge, embankment, and tunnel meshes for the city.
 
 import * as THREE from "three";
 import { makeRoadTexture, makeRoadBump, makePathTexture, makePathBump, makeBallastMaps } from "../textures.js";
@@ -6,6 +6,7 @@ import { PATH_CLASSES, MAJOR_CLASSES, subdivideFlat, addSteps, addRibbon, ribbon
 import { computeElevatedLevels } from "./corridor.js";
 import { bridgeDecks, addBridgeStructure } from "./bridges.js";
 import { addDeckSegments, makeRoadSurfaceAt } from "./decks.js";
+import { buildTunnels } from "./tunnels.js";
 
 // ------------------------------------------------------------------ assembly
 
@@ -405,6 +406,9 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     group.add(skirtMesh);
   }
 
+  const tunnels = buildTunnels(city, terrain, classes);
+  group.add(tunnels.group);
+
   const surfaceAt = makeRoadSurfaceAt(deckSegs, groundSegs);
   return {
     group,
@@ -412,11 +416,15 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     pathMat,
     bridgeAt: surfaceAt,
     roadAt: surfaceAt,
+    tunnelAt: tunnels.queryTunnelAt,
+    tunnelExclusion: tunnels.isNearTunnel,
+    tunnels,
     stats: {
       roadTriangles: vehicle.idx.length / 3,
       pathTriangles: paths.idx.length / 3,
       bridgeWays: decks.size,
       bridgeTriangles: concrete.idx.length / 3,
+      tunnelRecords: tunnels.records.length,
     },
   };
 }

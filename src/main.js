@@ -453,16 +453,16 @@ async function boot() {
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
-        "#include <common>\nattribute float aPave;\nvarying float vPave;",
+        "#include <common>\nattribute float aPave;\nvarying float vPave;\nvarying vec3 vWorldPos;",
       )
       .replace(
         "#include <begin_vertex>",
-        "#include <begin_vertex>\nvPave = aPave;",
+        "#include <begin_vertex>\nvPave = aPave;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
-        "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nvarying float vPave;",
+        "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nvarying float vPave;\nvarying vec3 vWorldPos;",
       )
       .replace(
         "#include <map_fragment>",
@@ -492,7 +492,8 @@ async function boot() {
   const bld = buildBuildings(city, terrain, maxAniso);
   for (const m of bld.wallMeshes || (bld.wallMesh ? [bld.wallMesh] : []))
     scene.add(m);
-  for (const m of bld.roofMeshes || (bld.roofMesh ? [bld.roofMesh] : [])) scene.add(m);
+  for (const m of bld.roofMeshes || (bld.roofMesh ? [bld.roofMesh] : []))
+    scene.add(m);
   if (bld.detailMesh) scene.add(bld.detailMesh);
   const detailChunks = bld.detailChunkMeshes || [];
   for (const m of detailChunks) scene.add(m);
@@ -502,11 +503,103 @@ async function boot() {
   await nextFrame();
   const roads = buildRoads(city, terrain, maxAniso);
   scene.add(roads.group);
+  // Cut out terrain mesh inside tunnel corridors so portals & bores are never blocked by ground
+  if (roads.tunnels?.records?.length) {
+    const segs = [];
+    for (const rec of roads.tunnels.records) {
+      for (let i = 0; i < rec.pts.length - 1; i++) {
+        segs.push({
+          ax: rec.pts[i][0],
+          az: rec.pts[i][1],
+          bx: rec.pts[i + 1][0],
+          bz: rec.pts[i + 1][1],
+          yA: rec.roadY[i],
+          yB: rec.roadY[i + 1],
+          halfW: rec.halfW,
+          ceil: rec.clearance,
+        });
+      }
+    }
+    const maxSegs = Math.min(segs.length, 256);
+    const data = new Float32Array(maxSegs * 8);
+    for (let i = 0; i < maxSegs; i++) {
+      const s = segs[i];
+      // Pixel 0: (ax, az, yA, halfW)
+      data[i * 8 + 0] = s.ax;
+      data[i * 8 + 1] = s.az;
+      data[i * 8 + 2] = s.yA;
+      data[i * 8 + 3] = s.halfW;
+      // Pixel 1: (bx, bz, yB, ceil)
+      data[i * 8 + 4] = s.bx;
+      data[i * 8 + 5] = s.bz;
+      data[i * 8 + 6] = s.yB;
+      data[i * 8 + 7] = s.ceil;
+    }
+    const segTex = new THREE.DataTexture(
+      data,
+      2,
+      maxSegs,
+      THREE.RGBAFormat,
+      THREE.FloatType,
+    );
+    segTex.minFilter = THREE.NearestFilter;
+    segTex.magFilter = THREE.NearestFilter;
+    segTex.needsUpdate = true;
+    terrainMat.onBeforeCompile = (shader) => {
+      shader.uniforms.grassMap = { value: grassTex };
+      shader.uniforms.paveMap = { value: paveTex };
+      shader.uniforms.uTunnelTex = { value: segTex };
+      shader.uniforms.uTunnelCount = { value: maxSegs };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nattribute float aPave;\nvarying float vPave;\nvarying vec3 vWorldPos;",
+        )
+        .replace(
+          "#include <begin_vertex>",
+          "#include <begin_vertex>\nvPave = aPave;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nuniform sampler2D uTunnelTex;\nuniform int uTunnelCount;\nvarying float vPave;\nvarying vec3 vWorldPos;",
+        )
+        .replace(
+          "#include <map_fragment>",
+          `for (int i = 0; i < 256; i++) {
+             if (i >= uTunnelCount) break;
+             float row = (float(i) + 0.5) / float(uTunnelCount);
+             vec4 pA = texture2D(uTunnelTex, vec2(0.25, row));
+             vec4 pB = texture2D(uTunnelTex, vec2(0.75, row));
+             vec2 a = pA.xy;
+             vec2 b = pB.xy;
+             vec2 ab = b - a;
+             float l2 = max(dot(ab, ab), 1e-4);
+             float t = clamp(dot(vWorldPos.xz - a, ab) / l2, 0.0, 1.0);
+             vec2 proj = a + ab * t;
+             float d = length(vWorldPos.xz - proj);
+             float roadY = mix(pA.z, pB.z, t);
+             float halfW = pA.w;
+             float ceilH = pB.w;
+             float nx = clamp(d / max(halfW, 0.001), 0.0, 1.0);
+              float archH = mix(ceilH * 0.45, ceilH, sqrt(max(0.0, 1.0 - nx * nx)));
+              if (d < halfW && vWorldPos.y > roadY - 1.2 && vWorldPos.y < roadY + archH) discard;
+           }
+           vec4 gCol = texture2D(grassMap, vMapUv);
+           vec4 pCol = texture2D(paveMap, vMapUv * 0.5);
+           diffuseColor.rgb *= mix(gCol.rgb, pCol.rgb, clamp(vPave, 0.0, 1.0));`,
+        );
+    };
+    terrainMat.customProgramCacheKey = () => "cadca-terrain-tunnel-cutout-v2";
+    terrainMat.needsUpdate = true;
+  }
+
   const grass = createGrass({
     terrain,
     colors: terrainColors,
     pave: paveMask,
     roadAt: roads.roadAt,
+    tunnelExclusion: roads.tunnelExclusion,
     collision: bld.collision,
     anisotropy: maxAniso,
   });
@@ -532,6 +625,7 @@ async function boot() {
   await nextFrame();
   const trees = buildTrees(city, terrain, {
     collision: bld.collision,
+    tunnelExclusion: roads.tunnelExclusion,
     maxTrees: 120000,
     lcm,
     chm,
@@ -540,6 +634,7 @@ async function boot() {
   if (trees) scene.add(trees);
   const osmTrees = buildPointTrees(city, terrain, {
     collision: bld.collision,
+    tunnelExclusion: roads.tunnelExclusion,
     maxTrees: 12000,
     chm,
     impostors: treeImpostors,
@@ -559,7 +654,7 @@ async function boot() {
   if (memorials) scene.add(memorials);
   const crossings = buildCrossings(city, terrain, roads.roadAt);
   if (crossings) scene.add(crossings);
-  const fences = buildFences(city, terrain, { roadAt: roads.roadAt });
+  const fences = buildFences(city, terrain, { roadAt: roads.roadAt, tunnelExclusion: roads.tunnelExclusion });
   if (fences) scene.add(fences);
   const shelters = buildShelters(city, terrain);
   if (shelters) scene.add(shelters);

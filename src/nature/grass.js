@@ -76,7 +76,7 @@ function makeTuftGeometry() {
  * @param {Uint8Array|null} o.pave  paintTerrain() pave mask
  * @param {(x:number,z:number)=>number} o.roadAt  road surface lookup (-Infinity = none)
  */
-export function createGrass({ terrain, colors, pave, roadAt, collision = null, anisotropy = 8 }) {
+export function createGrass({ terrain, colors, pave, roadAt, tunnelExclusion = null, collision = null, anisotropy = 8 }) {
   const { nx, nz, x0, z0, stepX, stepZ } = terrain;
   const tex = makeTuftTexture(anisotropy);
   const uniforms = {
@@ -176,7 +176,7 @@ export function createGrass({ terrain, colors, pave, roadAt, collision = null, a
         const keep = 1 - 0.55 * (d2 / R2);
         if (hash(i, j, 3) > keep) continue;
         if (!grassyAt(x, z)) continue;
-        if (nearRoad(x, z) || nearBuilding(x, z)) continue;
+        if (nearRoad(x, z) || nearBuilding(x, z) || tunnelExclusion?.(x, z, 3.0)) continue;
         const y = terrain.heightAt(x, z) - 0.04;
         const ang = hash(i, j, 4) * Math.PI * 2, c = Math.cos(ang), s = Math.sin(ang);
         const w = 0.55 + hash(i, j, 5) * 0.4, h = 0.22 + Math.pow(hash(i, j, 6), 1.5) * 0.32;
