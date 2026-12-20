@@ -30,6 +30,7 @@ import {
   buildRunningTracks,
   buildSwimmingPools,
 } from "./nature/index.js";
+import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
 import { createMinimap } from "./minimap.js";
 import { makeGrassTexture, makePavementTexture } from "./textures.js";
@@ -146,7 +147,7 @@ const TIMES = [
     hemiGround: 0x6b5c50,
     amb: 0.16,
     ambCol: 0xffc8a6,
-    fog: 0xe3b898,
+    fog: 0x8f7268,
     fogD: 0.00031,
     emissive: 0.55,
     treeEmissive: 0.18,
@@ -439,6 +440,8 @@ async function boot() {
     city,
     { lcm },
   );
+  terrain.colors = terrainColors;
+  terrain.pave = paveMask;
   const terrainMesh = buildTerrainMesh(terrain, terrainColors, paveMask);
   // Ground material: vertex colours pick the hue, two tiled detail maps supply
   // the surface — grass blades/patches for meadows, concrete grain/joints for
@@ -626,11 +629,12 @@ async function boot() {
   const trees = buildTrees(city, terrain, {
     collision: bld.collision,
     tunnelExclusion: roads.tunnelExclusion,
-    maxTrees: 120000,
+    maxTrees: 200000,
     lcm,
     chm,
     impostors: treeImpostors,
   });
+
   if (trees) scene.add(trees);
   const osmTrees = buildPointTrees(city, terrain, {
     collision: bld.collision,
@@ -640,6 +644,8 @@ async function boot() {
     impostors: treeImpostors,
   });
   if (osmTrees) scene.add(osmTrees);
+  const forestCanopy = buildForestCanopy(city, terrain);
+  if (forestCanopy) scene.add(forestCanopy);
   const cemeteries = buildCemeteries(city, terrain);
   if (cemeteries) scene.add(cemeteries);
   const fuel = buildGasStations(city, terrain, { collision: bld.collision });
@@ -654,7 +660,10 @@ async function boot() {
   if (memorials) scene.add(memorials);
   const crossings = buildCrossings(city, terrain, roads.roadAt);
   if (crossings) scene.add(crossings);
-  const fences = buildFences(city, terrain, { roadAt: roads.roadAt, tunnelExclusion: roads.tunnelExclusion });
+  const fences = buildFences(city, terrain, {
+    roadAt: roads.roadAt,
+    tunnelExclusion: roads.tunnelExclusion,
+  });
   if (fences) scene.add(fences);
   const shelters = buildShelters(city, terrain);
   if (shelters) scene.add(shelters);
@@ -772,6 +781,7 @@ async function boot() {
     spawn: city.meta.spawn,
     lookAt: city.meta.lookAt,
     bridgeAt: roads.bridgeAt,
+    tunnelAt: roads.tunnelAt,
   });
 
   // optional URL overrides: ?x=..&z=..&h=..&yaw=..&pitch=..&fly=1&t=0|1|2
@@ -977,6 +987,7 @@ async function boot() {
 
     grass.update(camera.position, now * 0.001);
     if (trees?.userData.update) trees.userData.update(camera);
+    if (forestCanopy?.userData.update) forestCanopy.userData.update(camera);
     updateDetailChunks(camera);
     if (postfx) postfx.render(dt);
     else renderer.render(scene, camera);

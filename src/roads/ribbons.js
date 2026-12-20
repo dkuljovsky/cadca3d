@@ -501,6 +501,36 @@ export function addRibbon(
     // Embankment sides: the wall under the road edge leans outward (batter ~1:1.4) so a raised road
     // reads as an earth embankment, not a vertical concrete cliff.
     const BATTER = 1.4;
+    const sampleColor = (x, z) => {
+      const c = terrain?.colors;
+      const nxg = terrain?.nx, nzg = terrain?.nz, x0g = terrain?.x0, z0g = terrain?.z0, sx = terrain?.stepX, sz = terrain?.stepZ;
+      if (!c || !nxg) return [0.45, 0.42, 0.34];
+      const fx = (x - x0g) / sx, fz = (z - z0g) / sz;
+      if (fx < 0 || fz < 0 || fx >= nxg - 1 || fz >= nzg - 1) return [0.45, 0.42, 0.34];
+      const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz;
+      const k = iz * nxg + ix;
+      const w0 = (1 - tx) * (1 - tz), w1 = tx * (1 - tz), w2 = (1 - tx) * tz, w3 = tx * tz;
+      return [
+        c[k*3]*w0 + c[(k+1)*3]*w1 + c[(k+nxg)*3]*w2 + c[(k+nxg+1)*3]*w3,
+        c[k*3+1]*w0 + c[(k+1)*3+1]*w1 + c[(k+nxg)*3+1]*w2 + c[(k+nxg+1)*3+1]*w3,
+        c[k*3+2]*w0 + c[(k+1)*3+2]*w1 + c[(k+nxg)*3+2]*w2 + c[(k+nxg+1)*3+2]*w3,
+      ];
+    };
+    const pushSkirtQuad = (a,b,fb,fa) => {
+      const o = skirtOut.pos.length / 3;
+      skirtOut.pos.push(a[0],a[1],a[2], b[0],b[1],b[2], fb[0],fb[1],fb[2], fa[0],fa[1],fa[2]);
+      skirtOut.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+      if (skirtOut.col) {
+        // top edge slightly darker/earthy, bottom matches underlying terrain
+        const ca = sampleColor(a[0], a[2]);
+        const cb = sampleColor(b[0], b[2]);
+        const cfa = sampleColor(fa[0], fa[2]);
+        const cfb = sampleColor(fb[0], fb[2]);
+        const topK = 0.72;
+        skirtOut.col.push(ca[0]*topK, ca[1]*topK, ca[2]*topK, cb[0]*topK, cb[1]*topK, cb[2]*topK, cfb[0], cfb[1], cfb[2], cfa[0], cfa[1], cfa[2]);
+      }
+      skirtOut.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    };
     const foot = (top, other) => {
       let ox = top[0] - other[0],
         oz = top[2] - other[2];
@@ -533,23 +563,7 @@ export function addRibbon(
       if (a[1] - ga > 0.45 || b[1] - gb > 0.45) {
         const fa = foot(a, skirtR[i]),
           fb = foot(b, skirtR[i + 1]);
-        const o = skirtOut.pos.length / 3;
-        skirtOut.pos.push(
-          a[0],
-          a[1],
-          a[2],
-          b[0],
-          b[1],
-          b[2],
-          fb[0],
-          fb[1],
-          fb[2],
-          fa[0],
-          fa[1],
-          fa[2],
-        );
-        skirtOut.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
-        skirtOut.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+        pushSkirtQuad(a, b, fb, fa);
       }
       const c = skirtR[i],
         d = skirtR[i + 1];
@@ -558,23 +572,7 @@ export function addRibbon(
       if (c[1] - gc > 0.45 || d[1] - gd > 0.45) {
         const fc = foot(c, skirtL[i]),
           fd = foot(d, skirtL[i + 1]);
-        const o = skirtOut.pos.length / 3;
-        skirtOut.pos.push(
-          d[0],
-          d[1],
-          d[2],
-          c[0],
-          c[1],
-          c[2],
-          fc[0],
-          fc[1],
-          fc[2],
-          fd[0],
-          fd[1],
-          fd[2],
-        );
-        skirtOut.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
-        skirtOut.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+        pushSkirtQuad(d, c, fc, fd);
       }
     }
   }
@@ -584,6 +582,7 @@ export function ribbonGeometry(out) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(out.pos, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(out.uv, 2));
+  if (out.col && out.col.length) geo.setAttribute("color", new THREE.Float32BufferAttribute(out.col, 3));
   geo.setIndex(out.idx);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();

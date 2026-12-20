@@ -401,8 +401,8 @@ function addImpostorKind(group, prefix, kind, arr, variants) {
 // trees, a few MB of instance data. Each chunk has a cheap impostor LOD and a
 // full-detail LOD that only draws within ~100 m.
 
-const TREE_CHUNK = 250; // m, chunk size
-const TREE_LOAD_RADIUS = 700; // m, chunks generated around the camera
+const TREE_CHUNK = 320; // m, chunk size
+const TREE_LOAD_RADIUS = 2000; // m, chunks generated around the camera
 const TREE_KEEP_RADIUS = 850; // m, unload beyond this (hysteresis)
 const TREE_MAX_DENSITY = 180; // trees per hectare used to size candidate sampling
 
@@ -821,9 +821,7 @@ export function buildTrees(city, terrain, opts = {}) {
         hiMat = makeFoliageMat(kind, true, leafTex);
       }
       const lo = new THREE.InstancedMesh(loGeo, loMat, arr.length);
-      const hi = new THREE.InstancedMesh(hiGeo, hiMat, arr.length);
       lo.name = "tree-crowns-" + kind + "-" + cx + "-" + cz + "-lo";
-      hi.name = "tree-crowns-" + kind + "-" + cx + "-" + cz + "-hi";
       let mnx = Infinity,
         mny = Infinity,
         mnz = Infinity,
@@ -837,10 +835,8 @@ export function buildTrees(city, terrain, opts = {}) {
         dummy.scale.set(t.h * t.wide, t.h * t.tall, t.h * t.wide);
         dummy.updateMatrix();
         lo.setMatrixAt(i, dummy.matrix);
-        hi.setMatrixAt(i, dummy.matrix);
         color.copy(impostorTint(kind, t.hue, t.r, t.spring));
         lo.setColorAt(i, color);
-        hi.setColorAt(i, color);
         if (t.x < mnx) mnx = t.x;
         if (t.x > mxx) mxx = t.x;
         if (t.z < mnz) mnz = t.z;
@@ -848,20 +844,18 @@ export function buildTrees(city, terrain, opts = {}) {
         if (t.y < mny) mny = t.y;
         if (t.y + t.h * 1.4 > mxy) mxy = t.y + t.h * 1.4;
       }
-      for (const m of [lo, hi]) {
-        m.instanceMatrix.needsUpdate = true;
-        if (m.instanceColor) m.instanceColor.needsUpdate = true;
-        m.computeBoundingSphere();
-        m.castShadow = false;
-        m.receiveShadow = true;
-        m.frustumCulled = true;
-      }
-      group.add(lo, hi);
-      entry.meshes.push(lo, hi);
+      lo.instanceMatrix.needsUpdate = true;
+      if (lo.instanceColor) lo.instanceColor.needsUpdate = true;
+      lo.computeBoundingSphere();
+      lo.castShadow = false;
+      lo.receiveShadow = true;
+      lo.frustumCulled = true;
+      group.add(lo);
+      entry.meshes.push(lo);
       entry.count += arr.length;
       entry.lod.push({
         lo,
-        hi,
+        hi: null,
         center: new THREE.Vector3(
           (mnx + mxx) / 2,
           (mny + mxy) / 2,
@@ -928,8 +922,8 @@ export function buildTrees(city, terrain, opts = {}) {
           dy = l.center.y - py,
           dz = l.center.z - pz;
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - l.radius;
-        l.hi.visible = d < (l.hi.visible ? 140 : 100);
-        l.lo.visible = true;
+        if (l.hi) l.hi.visible = d < (l.hi.visible ? 140 : 100);
+        l.lo.visible = l.hi ? true : d < TREE_LOAD_RADIUS;
       }
     }
     group.userData.count = loadedTrees;

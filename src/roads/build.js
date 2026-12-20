@@ -16,7 +16,7 @@ export function buildRoads(city, terrain, anisotropy = 8) {
   const ballast = { pos: [], uv: [], idx: [] };
   const steel = { pos: [], uv: [], idx: [] };
   const concrete = { pos: [], idx: [] };
-  const skirt = { pos: [], uv: [], idx: [] };
+  const skirt = { pos: [], uv: [], idx: [], col: [] };
   const deckSegs = [];
   const groundSegs = [];
   const classes = city.meta.roadClasses;
@@ -394,10 +394,10 @@ export function buildRoads(city, terrain, anisotropy = 8) {
   if (skirt.idx.length) {
     const skirtGeo = ribbonGeometry(skirt);
     const skirtMat = new THREE.MeshStandardMaterial({
-      color: 0x998e7d,
+      vertexColors: skirt.col.length > 0,
+      color: 0xffffff,
       roughness: 1.0,
       metalness: 0.0,
-      emissive: 0x1e1b17,
       side: THREE.DoubleSide,
     });
     const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);

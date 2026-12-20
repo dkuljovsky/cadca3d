@@ -9,10 +9,10 @@ import * as THREE from "three";
 import { insideBuildingFootprint } from "./util.js";
 
 const CELL = 0.42; // world grid cell (m): one candidate tuft per cell
-const RADIUS = 32; // generation radius (m)
-const FADE0 = 18, FADE1 = 30; // tufts scale down to 0 between these distances
+const RADIUS = 42; // generation radius (m)
+const FADE0 = 18, FADE1 = 38; // tufts scale down to 0 between these distances
 const REBUILD = 4; // rebuild when the camera moved this far (m)
-const MAX = 26000;
+const MAX = 18000;
 
 function hash(ix, iz, s) {
   let h = (ix * 374761393 + iz * 668265263 + s * 2147483647) | 0;
@@ -173,7 +173,7 @@ export function createGrass({ terrain, colors, pave, roadAt, tunnelExclusion = n
         const dx = x - cx, dz = z - cz, d2 = dx * dx + dz * dz;
         if (d2 > R2) continue;
         // thin out with distance (stable per cell, so no flicker while moving)
-        const keep = 1 - 0.55 * (d2 / R2);
+        const keep = (1 - 0.55 * (d2 / R2)) * 0.55;
         if (hash(i, j, 3) > keep) continue;
         if (!grassyAt(x, z)) continue;
         if (nearRoad(x, z) || nearBuilding(x, z) || tunnelExclusion?.(x, z, 3.0)) continue;
