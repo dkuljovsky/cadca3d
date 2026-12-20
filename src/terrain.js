@@ -224,6 +224,16 @@ export function paintTerrain(terrain, city, opts = {}) {
     }
   }
 
+  // Land-cover raster beats the building apron: OSM misses many parks, lawns and yards, so
+  // wherever Copernicus says tree cover / grass / scrub the ground stays natural instead of
+  // being paved just because a building is nearby. (Cells classified built-up stay paved.)
+  if (lcm) {
+    for (let k = 0; k < N; k++) {
+      const lc = lcm[k];
+      if (lc >= 1 && lc <= 3) paveMask[k] = 0;
+    }
+  }
+
   // Fast deterministic integer lattice hash (0..1) for the terrain colour
   // noise; Math.sin-based hashing ten times per vertex dominated painting.
   const hash2 = (a, b) => {

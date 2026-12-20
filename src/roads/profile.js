@@ -17,11 +17,12 @@ const BRIDGE_END_MARGIN = 8; // within this of a bridge end it is an approach, n
 export function createProfiler({ sampleOrig, bridges = [] }) {
   // ---------------------------------------------------------------- node targets
   const nodeCache = new Map();
-  // Target height for a way end: a disc average of the terrain. A wider radius
-  // makes adjacent ways (and parallel carriageways) pin to nearly the same
-  // value, so their design profiles agree instead of fighting over the bed.
-  const nodeTarget = (x, z, radius = 12) => {
-    const key = Math.round(x * 10) + "," + Math.round(z * 10) + "," + radius;
+  // Target height for a way end: a disc average of the terrain. A single canonical
+  // radius is used for every road class so all ways meeting at a junction pin to the
+  // same height (the key must not depend on road class / radius).
+  const nodeTarget = (x, z, _radius = 20) => {
+    const radius = 20;
+    const key = Math.round(x * 10) + "," + Math.round(z * 10);
     let v = nodeCache.get(key);
     if (v === undefined) {
       let sum = 2 * sampleOrig(x, z),

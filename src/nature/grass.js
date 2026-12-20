@@ -6,6 +6,7 @@
 // Cost: one draw call, <= MAX tufts, rebuilt only when the camera moved > REBUILD m.
 
 import * as THREE from "three";
+import { insideBuildingFootprint } from "./util.js";
 
 const CELL = 0.42; // world grid cell (m): one candidate tuft per cell
 const RADIUS = 32; // generation radius (m)
@@ -75,7 +76,7 @@ function makeTuftGeometry() {
  * @param {Uint8Array|null} o.pave  paintTerrain() pave mask
  * @param {(x:number,z:number)=>number} o.roadAt  road surface lookup (-Infinity = none)
  */
-export function createGrass({ terrain, colors, pave, roadAt, anisotropy = 8 }) {
+export function createGrass({ terrain, colors, pave, roadAt, collision = null, anisotropy = 8 }) {
   const { nx, nz, x0, z0, stepX, stepZ } = terrain;
   const tex = makeTuftTexture(anisotropy);
   const uniforms = {
@@ -136,6 +137,22 @@ export function createGrass({ terrain, colors, pave, roadAt, anisotropy = 8 }) {
     return rgb[1] > 0.11 && rgb[1] > rgb[0] * 1.08 && rgb[1] > rgb[2] * 1.35;
   }
 
+  // no tufts through house walls / yards: skip building footprints (+1 m)
+  const bGrid = collision?.grid, bShapes = collision?.shapes, bCell = collision?.cell || 32;
+  function nearBuilding(x, z) {
+    if (!bGrid) return false;
+    const cx = Math.floor(x / bCell), cz = Math.floor(z / bCell), m = 1.0;
+    const arr = bGrid.get(cx + "," + cz);
+    if (!arr) return false;
+    for (let i = 0; i < arr.length; i++) {
+      const s = bShapes[arr[i]];
+      if (x < s.minX - m || x > s.maxX + m || z < s.minZ - m || z > s.maxZ + m) continue;
+      if (insideBuildingFootprint(x, z, s) || insideBuildingFootprint(x + m, z, s) || insideBuildingFootprint(x - m, z, s) ||
+          insideBuildingFootprint(x, z + m, s) || insideBuildingFootprint(x, z - m, s)) return true;
+    }
+    return false;
+  }
+
   function nearRoad(x, z) {
     const d = 1.1;
     return (
@@ -159,7 +176,7 @@ export function createGrass({ terrain, colors, pave, roadAt, anisotropy = 8 }) {
         const keep = 1 - 0.55 * (d2 / R2);
         if (hash(i, j, 3) > keep) continue;
         if (!grassyAt(x, z)) continue;
-        if (nearRoad(x, z)) continue;
+        if (nearRoad(x, z) || nearBuilding(x, z)) continue;
         const y = terrain.heightAt(x, z) - 0.04;
         const ang = hash(i, j, 4) * Math.PI * 2, c = Math.cos(ang), s = Math.sin(ang);
         const w = 0.55 + hash(i, j, 5) * 0.4, h = 0.22 + Math.pow(hash(i, j, 6), 1.5) * 0.32;

@@ -390,7 +390,7 @@ async function boot() {
     const r = await fetch("data/chm.bin", { cache: "no-store" });
     if (r.ok) {
       const buf = await r.arrayBuffer();
-      const { nx, nz, x0, z0, stepX, stepZ } = city.meta;
+      const { nx, nz, x0, z0, stepX, stepZ } = terrain;
       const data = new Float32Array(buf);
       if (data.length === nx * nz) {
         chm = {
@@ -424,7 +424,7 @@ async function boot() {
     const r = await fetch("data/lcm.bin", { cache: "no-store" });
     if (r.ok) {
       const buf = await r.arrayBuffer();
-      const { nx, nz } = city.meta;
+      const { nx, nz } = terrain;
       const data = new Uint8Array(buf);
       if (data.length === nx * nz) {
         lcm = data;
@@ -507,6 +507,7 @@ async function boot() {
     colors: terrainColors,
     pave: paveMask,
     roadAt: roads.roadAt,
+    collision: bld.collision,
     anisotropy: maxAniso,
   });
   scene.add(grass.mesh);
@@ -532,6 +533,7 @@ async function boot() {
   const trees = buildTrees(city, terrain, {
     collision: bld.collision,
     maxTrees: 120000,
+    lcm,
     chm,
     impostors: treeImpostors,
   });
