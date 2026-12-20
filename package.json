@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "fetch": "node scripts/fetch-city.mjs"
+    "fetch": "node scripts/fetch-city.mjs",
+    "trees": "node scripts/extract-trees.mjs"
   },
   "dependencies": {
     "three": "^0.187.0"

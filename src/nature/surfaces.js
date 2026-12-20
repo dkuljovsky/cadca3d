@@ -2,7 +2,7 @@
 
 import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
-import { makeParkingTexture, makePavingTexture } from "../textures.js";
+import { makeParkingTexture, makePavingTexture, makePavingBump } from "../textures.js";
 import { triangulateRing } from "./util.js";
 
 // ------------------------------------------------------------------ parking lots & paved squares
@@ -97,10 +97,12 @@ export function buildSurfaces(city, terrain, anisotropy = 8) {
   const group = new THREE.Group();
   group.name = "surfaces";
 
-  const surfMat = (map) => new THREE.MeshStandardMaterial({
+  const surfMat = (map, bumpMap = null) => new THREE.MeshStandardMaterial({
     map,
+    bumpMap,
+    bumpScale: bumpMap ? 0.8 : 0,
     vertexColors: true,
-    roughness: 0.95,
+    roughness: 0.93,
     metalness: 0.0,
     side: THREE.DoubleSide,
     polygonOffset: true,
@@ -125,7 +127,7 @@ export function buildSurfaces(city, terrain, anisotropy = 8) {
     const mesh = surfaceMesh(
       city.paved, terrain, 0.2,
       (x, z) => [x / 2.4, z / 2.4],
-      surfMat(makePavingTexture(anisotropy)),
+      surfMat(makePavingTexture(anisotropy), makePavingBump(anisotropy)),
       "plazas"
     );
     if (mesh) group.add(mesh);

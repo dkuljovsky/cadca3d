@@ -46,7 +46,7 @@ export function buildWater(city, terrain) {
       verts.push(x, z);
       vmap.set(key, vi);
       pos.push(x, smoothWaterH(x, z) + Y_OFF, z);
-      c.setHex(0x2c6d90).multiplyScalar(shadeBase * (0.93 + hash01(x * 0.021 + z * 0.017) * 0.12));
+      c.setHex(0x4f86a3).multiplyScalar(shadeBase * (0.94 + hash01(x * 0.021 + z * 0.017) * 0.10));
       col.push(c.r, c.g, c.b);
       return vi;
     };
@@ -180,7 +180,7 @@ export function buildWater(city, terrain) {
       geo.computeVertexNormals();
       geo.computeBoundingSphere();
       const lineMat = new THREE.MeshStandardMaterial({
-        color: 0x3f87a8, roughness: 0.14, metalness: 0.05,
+        color: 0x5e97b2, roughness: 0.16, metalness: 0.05,
         transparent: true, opacity: 0.78,
         side: THREE.DoubleSide,
         polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,

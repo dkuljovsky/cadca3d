@@ -58,11 +58,13 @@ export function createTerrain(meta, buffer) {
 
 // Green types that get baked into the terrain vertex colours (they are big and
 // follow the hills, so a flat overlay polygon would cut through the ground).
+// Soft, slightly desaturated sage/olive greens for a gentler painted look
+// (slowroads-inspired); the old values were much more saturated and dark.
 const BAKE = {
-  forest: { col: 0x35592f, frac: 0.94 },
-  farmland: { col: 0xb3a86a, frac: 0.8 },
-  meadow: { col: 0x809b56, frac: 0.8 },
-  scrub: { col: 0x6b7f4d, frac: 0.8 },
+  forest: { col: 0x4e6a50, frac: 0.92 },
+  farmland: { col: 0xbcb48e, frac: 0.78 },
+  meadow: { col: 0x95a982, frac: 0.78 },
+  scrub: { col: 0x85967a, frac: 0.78 },
 };
 export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub"]);
 
@@ -74,9 +76,9 @@ export function paintTerrain(terrain, city, opts = {}) {
   // Working-space (linear) RGB arrays: doing the per-vertex colour algebra on
   // plain numbers avoids ~8 THREE.Color method calls per vertex.
   const lin = (hex) => { const k = new THREE.Color(hex); return [k.r, k.g, k.b]; };
-  const LOW = lin(0x94a97a), MID = lin(0x7d9666), HIGH = lin(0x647f57), ROCK = lin(0x8f8d84);
-  const DRY = lin(0xa9a36c), LUSH = lin(0x6c9355);
-  const PAVE = lin(0xa6a299), PAVE_WORN = lin(0x928e86), BED = lin(0x5a6258);
+  const LOW = lin(0xa8b895), MID = lin(0x93a686), HIGH = lin(0x809276), ROCK = lin(0x9d998f);
+  const DRY = lin(0xbeb68f), LUSH = lin(0x8ba57f);
+  const PAVE = lin(0xb8b4aa), PAVE_WORN = lin(0xa7a29b), BED = lin(0x6d776e);
 
   const bakeList = [];
   const overlayGreens = [];
@@ -278,7 +280,7 @@ export function paintTerrain(terrain, city, opts = {}) {
 
       const n1 = hash2(i, j);
       const n2 = hash2(i + 517, j + 263);
-      const shade = 0.9 + 0.2 * n1;
+      const shade = 0.94 + 0.12 * n1;
       r *= shade; g *= shade; b *= shade;
 
       // patchy grass: broad dry / lush / shaded swathes (ignored on rock)
@@ -310,7 +312,7 @@ export function paintTerrain(terrain, city, opts = {}) {
       if (bi) {
         const col = bakeList[bi - 1].rgb, f = bakeList[bi - 1].frac;
         r += (col[0] - r) * f; g += (col[1] - g) * f; b += (col[2] - b) * f;
-        const m = 0.88 + 0.24 * n2;
+        const m = 0.92 + 0.16 * n2;
         r *= m; g *= m; b *= m;
       }
 
@@ -321,12 +323,12 @@ export function paintTerrain(terrain, city, opts = {}) {
         const lc = lcm[k];
         if (lc) {
           let lr, lg, lb, lf;
-          if (lc === 1) { lr = 0.22; lg = 0.38; lb = 0.19; lf = 0.92; }      // forest
-          else if (lc === 2) { lr = 0.46; lg = 0.62; lb = 0.30; lf = 0.88; } // grass
-          else if (lc === 3) { lr = 0.40; lg = 0.52; lb = 0.28; lf = 0.85; } // scrub
-          else { lr = 0.68; lg = 0.64; lb = 0.38; lf = 0.82; }               // farmland
+          if (lc === 1) { lr = 0.28; lg = 0.40; lb = 0.27; lf = 0.92; }      // forest
+          else if (lc === 2) { lr = 0.55; lg = 0.64; lb = 0.45; lf = 0.88; } // grass
+          else if (lc === 3) { lr = 0.50; lg = 0.57; lb = 0.42; lf = 0.85; } // scrub
+          else { lr = 0.70; lg = 0.64; lb = 0.48; lf = 0.82; }               // farmland
           r += (lr - r) * lf; g += (lg - g) * lf; b += (lb - b) * lf;
-          const m = 0.90 + 0.20 * n2;
+          const m = 0.93 + 0.14 * n2;
           r *= m; g *= m; b *= m;
         }
       }

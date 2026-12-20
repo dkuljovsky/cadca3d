@@ -4,18 +4,18 @@
 import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
 import { BAKED_GREEN_TYPES } from "../terrain.js";
-import { makeGrassTexture, makePavingTexture } from "../textures.js";
+import { makeGrassTexture, makePavingTexture, makePavingBump } from "../textures.js";
 import { triangulateRing } from "./util.js";
 
 const OVERLAY_GREEN = {
-  grass: 0x7fae60,
-  park: 0x76ab5c,
-  pitch: 0x5f9e54,
-  cemetery: 0xb0aca4,
-  orchard: 0x93b167,
-  garden: 0x84b363,
-  stadium: 0x8ea08a,
-  landfill: 0x8a7a63,
+  grass: 0x9bb48a,
+  park: 0x93af86,
+  pitch: 0x89a984,
+  cemetery: 0xbab6ad,
+  orchard: 0xa6b98c,
+  garden: 0x9cb58c,
+  stadium: 0xa0af9c,
+  landfill: 0x9a8d7c,
 };
 
 export function buildGreens(city, terrain, anisotropy = 8) {
@@ -47,8 +47,8 @@ export function buildGreens(city, terrain, anisotropy = 8) {
     const shadeBase = isCemetery ? cemCount : isLandfill ? lfCount : count;
     const shade = 0.92 + hash01(shadeBase * 1.9 + 11) * 0.16;
     c.setHex(hex);
-    if (isCemetery) c.setRGB(0.72, 0.70, 0.66);
-    else if (isLandfill) c.lerp(new THREE.Color(0x6f6252), 0.35);
+    if (isCemetery) c.setRGB(0.76, 0.74, 0.70);
+    else if (isLandfill) c.lerp(new THREE.Color(0x7c7062), 0.35);
     const color = [c.r * shade, c.g * shade, c.b * shade];
 
     const verts = [];
@@ -126,8 +126,10 @@ export function buildGreens(city, terrain, anisotropy = 8) {
     geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
       map: makePavingTexture(anisotropy),
+      bumpMap: makePavingBump(anisotropy),
+      bumpScale: 0.8,
       vertexColors: true,
-      roughness: 1.0,
+      roughness: 0.95,
       metalness: 0.0,
       side: THREE.DoubleSide,
       polygonOffset: true,
@@ -150,8 +152,10 @@ export function buildGreens(city, terrain, anisotropy = 8) {
     geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
       map: makePavingTexture(anisotropy),
+      bumpMap: makePavingBump(anisotropy),
+      bumpScale: 0.8,
       vertexColors: true,
-      roughness: 1.0,
+      roughness: 0.96,
       metalness: 0.0,
       side: THREE.DoubleSide,
       polygonOffset: true,

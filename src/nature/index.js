@@ -5,6 +5,7 @@ export { buildWater } from "./water.js";
 export { buildSurfaces } from "./surfaces.js";
 export { buildLandmarkGrounds } from "./landmarks.js";
 export { buildTrees, buildPointTrees } from "./trees.js";
+export { prepareTreeImpostors } from "./treeImpostors.js";
 export {
   buildCemeteries,
   buildSwimmingPools,

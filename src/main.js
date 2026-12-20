@@ -7,14 +7,41 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createTerrain, paintTerrain, buildTerrainMesh } from "./terrain.js";
 import { buildBuildings } from "./buildings.js";
 import { buildRoads } from "./roads/index.js";
-import { buildGreens, buildWater, buildSurfaces, buildTrees, buildPointTrees, buildLandmarkGrounds, buildGasStations, buildTrafficSignals, buildCemeteries, buildBusStops, buildFountains, buildMemorials, buildCrossings, buildShelters, buildPlatforms, buildRoofOnly, buildBusStationAreas, buildFences, buildRunningTracks, buildSwimmingPools } from "./nature/index.js";
+import {
+  buildGreens,
+  buildWater,
+  buildSurfaces,
+  buildTrees,
+  buildPointTrees,
+  prepareTreeImpostors,
+  buildLandmarkGrounds,
+  buildGasStations,
+  buildTrafficSignals,
+  buildCemeteries,
+  buildBusStops,
+  buildFountains,
+  buildMemorials,
+  buildCrossings,
+  buildShelters,
+  buildPlatforms,
+  buildRoofOnly,
+  buildBusStationAreas,
+  buildFences,
+  buildRunningTracks,
+  buildSwimmingPools,
+} from "./nature/index.js";
 import { Player } from "./player.js";
 import { createMinimap } from "./minimap.js";
 import { makeGrassTexture, makePavementTexture } from "./textures.js";
+import { createGrass } from "./nature/grass.js";
+import { smoothRoadBeds } from "./roads/roadbeds.js";
+import { createPostFX } from "./postfx.js";
+import { solarPosition, sunVector, CADCA } from "./sun.js";
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
 const SHOT = params.has("shot"); // debug/screenshot mode: no overlay, no pointer lock
+const POST = params.get("post") !== "0"; // ?post=0 disables the post chain
 
 const loadingFill = $("#loading-fill");
 const loadingDetail = $("#loading-detail");
@@ -22,13 +49,18 @@ function setLoading(pct, text) {
   loadingFill.style.width = pct + "%";
   if (text) loadingDetail.textContent = text;
 }
-const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+const nextFrame = () =>
+  new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
 function buildingCentroid(b) {
   const p = b?.p || [];
   const n = Math.max(1, Math.floor(p.length / 2) - 1);
-  let cx = 0, cz = 0;
-  for (let i = 0; i < n; i++) { cx += p[i * 2]; cz += p[i * 2 + 1]; }
+  let cx = 0,
+    cz = 0;
+  for (let i = 0; i < n; i++) {
+    cx += p[i * 2];
+    cz += p[i * 2 + 1];
+  }
   return [cx / n, cz / n];
 }
 
@@ -46,15 +78,21 @@ function matchesBuildingRule(b, rule) {
 
 function applyCustomOverlay(city, custom) {
   if (!custom || typeof custom !== "object") return;
-  const removals = Array.isArray(custom.removeBuildings) ? custom.removeBuildings : [];
+  const removals = Array.isArray(custom.removeBuildings)
+    ? custom.removeBuildings
+    : [];
   if (removals.length) {
-    city.buildings = (city.buildings || []).filter((b) => !removals.some((r) => matchesBuildingRule(b, r)));
+    city.buildings = (city.buildings || []).filter(
+      (b) => !removals.some((r) => matchesBuildingRule(b, r)),
+    );
   }
   if (Array.isArray(custom.buildings)) {
     for (const b of custom.buildings) {
       if (!b) continue;
       if (b.replace) {
-        city.buildings = (city.buildings || []).filter((bb) => !matchesBuildingRule(bb, b.replace));
+        city.buildings = (city.buildings || []).filter(
+          (bb) => !matchesBuildingRule(bb, b.replace),
+        );
         const copy = { ...b };
         delete copy.replace;
         city.buildings.push(copy);
@@ -72,25 +110,85 @@ function applyCustomOverlay(city, custom) {
 }
 
 // ------------------------------------------------------------ time of day
+// Sun positions are derived from real solar geometry for Čadca on a single
+// representative clear day (15 May 2026, CEST = UTC+2), so sunrise is in the
+// north-east, noon high in the south and sunset low in the west-north-west.
+// Local times (real sunrise 05:07, solar noon 12:41, sunset 20:16):
+// Day 14:00, Sunset 19:45 (golden hour, 31 min before sunset),
+// Night 23:30, Sunrise 05:38 (golden hour, 31 min after sunrise).
 
 const TIMES = [
   {
-    name: "Day", elev: 44, azim: 150, sun: 3.0, sunCol: 0xfff0d8,
-    hemi: 1.7, hemiSky: 0xbdd6f7, hemiGround: 0x8a8170,
-    amb: 0.22, ambCol: 0xbdd0ea, fog: 0xbdd0e4, fogD: 0.00021, emissive: 0,
-    exposure: 0.5, rayleigh: 1.5, turbidity: 5.5,
+    name: "Day",
+    at: "2026-05-15T12:00:00Z", // 14:00 CEST
+    sun: 2.35,
+    sunCol: 0xfff1dc,
+    hemi: 1.45,
+    hemiSky: 0xd2e2f5,
+    hemiGround: 0x9c9789,
+    amb: 0.2,
+    ambCol: 0xc9d6e8,
+    fog: 0xd3dde4,
+    fogD: 0.00024,
+    emissive: 0,
+    treeEmissive: 0.24,
+    exposure: 0.74,
+    rayleigh: 1.15,
+    turbidity: 6.4,
   },
   {
-    name: "Sunset", elev: 5, azim: 258, sun: 2.4, sunCol: 0xffa25e,
-    hemi: 0.9, hemiSky: 0xffbb8c, hemiGround: 0x554a40,
-    amb: 0.14, ambCol: 0xffc09a, fog: 0xd8a586, fogD: 0.00029, emissive: 0.55,
-    exposure: 0.6, rayleigh: 2.4, turbidity: 8,
+    name: "Sunset",
+    at: "2026-05-15T17:45:00Z", // 19:45 CEST, sun 4.5° up in the WNW
+    sun: 2.3,
+    sunCol: 0xffb07a,
+    hemi: 1.05,
+    hemiSky: 0xffc39c,
+    hemiGround: 0x6b5c50,
+    amb: 0.16,
+    ambCol: 0xffc8a6,
+    fog: 0xe3b898,
+    fogD: 0.00031,
+    emissive: 0.55,
+    treeEmissive: 0.18,
+    exposure: 0.9,
+    rayleigh: 2.2,
+    turbidity: 8,
   },
   {
-    name: "Night", elev: -14, azim: 200, sun: 0.1, sunCol: 0x9fb6ff,
-    hemi: 0.42, hemiSky: 0x3a5188, hemiGround: 0x1a2233,
-    amb: 0.3, ambCol: 0x8ea4d8, fog: 0x0a1120, fogD: 0.00032, emissive: 0.85,
-    exposure: 1.05, rayleigh: 0.9, turbidity: 2,
+    name: "Night",
+    at: "2026-05-15T21:30:00Z", // 23:30 CEST, sun 19.7° below the horizon
+    sun: 0.1,
+    sunCol: 0x9fb6ff,
+    hemi: 0.5,
+    hemiSky: 0x3a5188,
+    hemiGround: 0x1a2233,
+    amb: 0.32,
+    ambCol: 0x8ea4d8,
+    fog: 0x101827,
+    fogD: 0.00034,
+    emissive: 0.85,
+    treeEmissive: 0.04,
+    exposure: 1.0,
+    rayleigh: 0.9,
+    turbidity: 2,
+  },
+  {
+    name: "Sunrise",
+    at: "2026-05-15T03:38:00Z", // 05:38 CEST, sun 4.5° up in the ENE
+    sun: 2.15,
+    sunCol: 0xffd3ab,
+    hemi: 1.1,
+    hemiSky: 0xd9d7ec,
+    hemiGround: 0x736d66,
+    amb: 0.18,
+    ambCol: 0xd9d5ec,
+    fog: 0xdfdbe2,
+    fogD: 0.00032,
+    emissive: 0.3,
+    treeEmissive: 0.18,
+    exposure: 0.88,
+    rayleigh: 1.8,
+    turbidity: 7.5,
   },
 ];
 
@@ -100,28 +198,64 @@ function addModelCollision(collision, m, x, z, rotY, scale) {
   const type = c.type || (c.radius || c.r ? "circle" : "box");
   let pts = [];
   if (type === "circle") {
-    const r = Number(c.radius ?? c.r ?? 2) * (typeof scale === "number" ? scale : 1);
+    const r =
+      Number(c.radius ?? c.r ?? 2) * (typeof scale === "number" ? scale : 1);
     const sides = Math.max(8, Number(c.sides ?? 12));
-    for (let i = 0; i < sides; i++) { const a = (i / sides) * Math.PI * 2; pts.push(x + Math.cos(a) * r, z + Math.sin(a) * r); }
+    for (let i = 0; i < sides; i++) {
+      const a = (i / sides) * Math.PI * 2;
+      pts.push(x + Math.cos(a) * r, z + Math.sin(a) * r);
+    }
   } else {
-    const w = Number(c.w ?? c.width ?? 2) * (typeof scale === "number" ? scale : (Array.isArray(scale) ? (Number(scale[0]) || 1) : 1));
-    const d = Number(c.d ?? c.depth ?? 2) * (typeof scale === "number" ? scale : (Array.isArray(scale) ? (Number(scale[2]) || 1) : 1));
-    const hw = w / 2, hd = d / 2;
-    const cos = Math.cos(rotY), sin = Math.sin(rotY);
+    const w =
+      Number(c.w ?? c.width ?? 2) *
+      (typeof scale === "number"
+        ? scale
+        : Array.isArray(scale)
+          ? Number(scale[0]) || 1
+          : 1);
+    const d =
+      Number(c.d ?? c.depth ?? 2) *
+      (typeof scale === "number"
+        ? scale
+        : Array.isArray(scale)
+          ? Number(scale[2]) || 1
+          : 1);
+    const hw = w / 2,
+      hd = d / 2;
+    const cos = Math.cos(rotY),
+      sin = Math.sin(rotY);
     const ox = Number(c.ox ?? c.offsetX ?? 0);
     const oz = Number(c.oz ?? c.offsetZ ?? 0);
-    const corners = [[-hw + ox, -hd + oz], [hw + ox, -hd + oz], [hw + ox, hd + oz], [-hw + ox, hd + oz]];
-    for (const [px, pz] of corners) pts.push(x + px * cos - pz * sin, z + px * sin + pz * cos);
+    const corners = [
+      [-hw + ox, -hd + oz],
+      [hw + ox, -hd + oz],
+      [hw + ox, hd + oz],
+      [-hw + ox, hd + oz],
+    ];
+    for (const [px, pz] of corners)
+      pts.push(x + px * cos - pz * sin, z + px * sin + pz * cos);
   }
   if (pts.length < 6) return;
   const fp = new Float32Array(pts);
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-  for (let i = 0; i < fp.length; i += 2) { const px = fp[i], pz = fp[i + 1]; if (px < minX) minX = px; if (px > maxX) maxX = px; if (pz < minZ) minZ = pz; if (pz > maxZ) maxZ = pz; }
+  let minX = Infinity,
+    maxX = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity;
+  for (let i = 0; i < fp.length; i += 2) {
+    const px = fp[i],
+      pz = fp[i + 1];
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (pz < minZ) minZ = pz;
+    if (pz > maxZ) maxZ = pz;
+  }
   const si = collision.shapes.length;
   collision.shapes.push({ p: fp, minX, maxX, minZ, maxZ });
   const cell = collision.cell || 32;
-  const cx0 = Math.floor(minX / cell), cx1 = Math.floor(maxX / cell);
-  const cz0 = Math.floor(minZ / cell), cz1 = Math.floor(maxZ / cell);
+  const cx0 = Math.floor(minX / cell),
+    cx1 = Math.floor(maxX / cell);
+  const cz0 = Math.floor(minZ / cell),
+    cz1 = Math.floor(maxZ / cell);
   for (let cz = cz0; cz <= cz1; cz++) {
     for (let cx = cx0; cx <= cx1; cx++) {
       const key = cx + "," + cz;
@@ -154,13 +288,14 @@ async function loadCustomModels(city, terrain, scene, collision) {
       }
       obj.position.set(x, y, z);
 
-      const ry = Number(m.rot ?? m.ry ?? 0) * Math.PI / 180;
-      const rx = Number(m.rx ?? 0) * Math.PI / 180;
-      const rz = Number(m.rz ?? 0) * Math.PI / 180;
+      const ry = (Number(m.rot ?? m.ry ?? 0) * Math.PI) / 180;
+      const rx = (Number(m.rx ?? 0) * Math.PI) / 180;
+      const rz = (Number(m.rz ?? 0) * Math.PI) / 180;
       obj.rotation.set(rx, ry, rz);
 
       const s = m.scale ?? 1;
-      if (Array.isArray(s)) obj.scale.set(Number(s[0]) || 1, Number(s[1]) || 1, Number(s[2]) || 1);
+      if (Array.isArray(s))
+        obj.scale.set(Number(s[0]) || 1, Number(s[1]) || 1, Number(s[2]) || 1);
       else obj.scale.setScalar(Number(s) || 1);
 
       obj.traverse((n) => {
@@ -172,7 +307,14 @@ async function loadCustomModels(city, terrain, scene, collision) {
       obj.name = m.name || "custom-model";
       scene.add(obj);
       addModelCollision(collision, m, x, z, ry, s);
-      console.log("[custom-model] loaded", m.url, "at", x.toFixed(1), y.toFixed(1), z.toFixed(1));
+      console.log(
+        "[custom-model] loaded",
+        m.url,
+        "at",
+        x.toFixed(1),
+        y.toFixed(1),
+        z.toFixed(1),
+      );
     } catch (err) {
       console.warn("[custom-model] failed:", m.url, err);
     }
@@ -182,25 +324,51 @@ async function loadCustomModels(city, terrain, scene, collision) {
 async function boot() {
   // ---------------------------------------------------------- renderer
   const canvas = $("#scene");
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: "high-performance",
+  });
+  renderer.setPixelRatio(
+    Math.min(window.devicePixelRatio || 1, POST ? 1.5 : 2),
+  );
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.55;
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 0.74;
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0xbdd0e4, 0.00021);
+  scene.fog = new THREE.FogExp2(0xd3dde4, 0.00024);
 
-  const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.2, 20000);
+  const camera = new THREE.PerspectiveCamera(
+    70,
+    window.innerWidth / window.innerHeight,
+    0.2,
+    20000,
+  );
+
+  let postfx = null;
+  if (POST) {
+    try {
+      postfx = createPostFX(renderer, scene, camera);
+    } catch (err) {
+      console.warn("[postfx] disabled:", err);
+    }
+  }
 
   // ---------------------------------------------------------- load data
   setLoading(6, "loading map data");
   const [city, tbuf] = await Promise.all([
-    fetch("data/city.json").then((r) => { if (!r.ok) throw new Error("data/city.json: HTTP " + r.status); return r.json(); }),
-    fetch("data/terrain.bin").then((r) => { if (!r.ok) throw new Error("data/terrain.bin: HTTP " + r.status); return r.arrayBuffer(); }),
+    fetch("data/city.json").then((r) => {
+      if (!r.ok) throw new Error("data/city.json: HTTP " + r.status);
+      return r.json();
+    }),
+    fetch("data/terrain.bin").then((r) => {
+      if (!r.ok) throw new Error("data/terrain.bin: HTTP " + r.status);
+      return r.arrayBuffer();
+    }),
   ]);
   try {
     const r = await fetch("data/custom.json", { cache: "no-store" });
@@ -208,12 +376,15 @@ async function boot() {
       const custom = await r.json();
       applyCustomOverlay(city, custom);
     }
-  } catch { /* optional */ }
+  } catch {
+    /* optional */
+  }
   document.title = `${city.meta.name} 3D — walkable map`;
 
   setLoading(15, "shaping terrain");
   await nextFrame();
   const terrain = createTerrain(city.meta, tbuf);
+  smoothRoadBeds(terrain, city);
   let chm = null;
   try {
     const r = await fetch("data/chm.bin", { cache: "no-store" });
@@ -227,18 +398,27 @@ async function boot() {
             const gx = (x - x0) / stepX;
             const gz = (z - z0) / stepZ;
             if (gx < 0 || gz < 0 || gx > nx - 1 || gz > nz - 1) return 0;
-            const x0i = Math.floor(gx), z0i = Math.floor(gz);
-            const x1i = Math.min(nx - 1, x0i + 1), z1i = Math.min(nz - 1, z0i + 1);
-            const tx = gx - x0i, tz = gz - z0i;
-            const a = data[z0i * nx + x0i], b = data[z0i * nx + x1i], c = data[z1i * nx + x0i], d = data[z1i * nx + x1i];
-            const v = a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
+            const x0i = Math.floor(gx),
+              z0i = Math.floor(gz);
+            const x1i = Math.min(nx - 1, x0i + 1),
+              z1i = Math.min(nz - 1, z0i + 1);
+            const tx = gx - x0i,
+              tz = gz - z0i;
+            const a = data[z0i * nx + x0i],
+              b = data[z0i * nx + x1i],
+              c = data[z1i * nx + x0i],
+              d = data[z1i * nx + x1i];
+            const v =
+              a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
             return Number.isFinite(v) ? v : 0;
           },
         };
         console.log(`[chm] loaded ${nx}x${nz} canopy height grid`);
       }
     }
-  } catch { /* optional */ }
+  } catch {
+    /* optional */
+  }
   let lcm = null;
   try {
     const r = await fetch("data/lcm.bin", { cache: "no-store" });
@@ -246,10 +426,19 @@ async function boot() {
       const buf = await r.arrayBuffer();
       const { nx, nz } = city.meta;
       const data = new Uint8Array(buf);
-      if (data.length === nx * nz) { lcm = data; console.log(`[lcm] loaded ${nx}x${nz} land-cover grid`); }
+      if (data.length === nx * nz) {
+        lcm = data;
+        console.log(`[lcm] loaded ${nx}x${nz} land-cover grid`);
+      }
     }
-  } catch { /* optional */ }
-  const { colors: terrainColors, pave: paveMask } = paintTerrain(terrain, city, { lcm });
+  } catch {
+    /* optional */
+  }
+  const { colors: terrainColors, pave: paveMask } = paintTerrain(
+    terrain,
+    city,
+    { lcm },
+  );
   const terrainMesh = buildTerrainMesh(terrain, terrainColors, paveMask);
   // Ground material: vertex colours pick the hue, two tiled detail maps supply
   // the surface — grass blades/patches for meadows, concrete grain/joints for
@@ -262,15 +451,24 @@ async function boot() {
     shader.uniforms.grassMap = { value: grassTex };
     shader.uniforms.paveMap = { value: paveTex };
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nattribute float aPave;\nvarying float vPave;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvPave = aPave;");
+      .replace(
+        "#include <common>",
+        "#include <common>\nattribute float aPave;\nvarying float vPave;",
+      )
+      .replace(
+        "#include <begin_vertex>",
+        "#include <begin_vertex>\nvPave = aPave;",
+      );
     shader.fragmentShader = shader.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nvarying float vPave;")
+      .replace(
+        "#include <common>",
+        "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nvarying float vPave;",
+      )
       .replace(
         "#include <map_fragment>",
         `vec4 gCol = texture2D(grassMap, vMapUv);
          vec4 pCol = texture2D(paveMap, vMapUv * 0.5);
-         diffuseColor.rgb *= mix(gCol.rgb, pCol.rgb, clamp(vPave, 0.0, 1.0));`
+         diffuseColor.rgb *= mix(gCol.rgb, pCol.rgb, clamp(vPave, 0.0, 1.0));`,
       );
   };
   terrainMat.customProgramCacheKey = () => "cadca-terrain-blend";
@@ -280,23 +478,38 @@ async function boot() {
   // far ground plane so the horizon is never empty in fly mode
   const farGround = new THREE.Mesh(
     new THREE.PlaneGeometry(90000, 90000),
-    new THREE.MeshLambertMaterial({ color: 0x6f8560 })
+    new THREE.MeshLambertMaterial({ color: 0x82977b }),
   );
   farGround.rotation.x = -Math.PI / 2;
   farGround.position.y = terrain.minElev - 35;
   scene.add(farGround);
 
-  setLoading(32, `extruding ${city.buildings.length.toLocaleString("en")} buildings`);
+  setLoading(
+    32,
+    `extruding ${city.buildings.length.toLocaleString("en")} buildings`,
+  );
   await nextFrame();
   const bld = buildBuildings(city, terrain, maxAniso);
-  for (const m of bld.wallMeshes || (bld.wallMesh ? [bld.wallMesh] : [])) scene.add(m);
-  if (bld.roofMesh) scene.add(bld.roofMesh);
+  for (const m of bld.wallMeshes || (bld.wallMesh ? [bld.wallMesh] : []))
+    scene.add(m);
+  for (const m of bld.roofMeshes || (bld.roofMesh ? [bld.roofMesh] : [])) scene.add(m);
+  if (bld.detailMesh) scene.add(bld.detailMesh);
+  const detailChunks = bld.detailChunkMeshes || [];
+  for (const m of detailChunks) scene.add(m);
   if (bld.landmarkMesh) scene.add(bld.landmarkMesh);
 
   setLoading(58, "laying streets & rails");
   await nextFrame();
   const roads = buildRoads(city, terrain, maxAniso);
   scene.add(roads.group);
+  const grass = createGrass({
+    terrain,
+    colors: terrainColors,
+    pave: paveMask,
+    roadAt: roads.roadAt,
+    anisotropy: maxAniso,
+  });
+  scene.add(grass.mesh);
 
   setLoading(70, "planting parks, rivers & forests");
   await nextFrame();
@@ -306,11 +519,29 @@ async function boot() {
   if (water) scene.add(water);
   const surfaces = buildSurfaces(city, terrain, maxAniso);
   if (surfaces) scene.add(surfaces);
-  setLoading(78, "growing forests");
+  setLoading(78, "baking tree impostors");
   await nextFrame();
-  const trees = buildTrees(city, terrain, { collision: bld.collision, maxTrees: 120000, chm });
+  let treeImpostors = null;
+  try {
+    treeImpostors = await prepareTreeImpostors({ maxAnisotropy: maxAniso });
+  } catch (err) {
+    console.warn("[trees] impostor bake failed, using procedural trees:", err);
+  }
+  setLoading(80, "growing forests");
+  await nextFrame();
+  const trees = buildTrees(city, terrain, {
+    collision: bld.collision,
+    maxTrees: 120000,
+    chm,
+    impostors: treeImpostors,
+  });
   if (trees) scene.add(trees);
-  const osmTrees = buildPointTrees(city, terrain, { collision: bld.collision, maxTrees: 12000, chm });
+  const osmTrees = buildPointTrees(city, terrain, {
+    collision: bld.collision,
+    maxTrees: 12000,
+    chm,
+    impostors: treeImpostors,
+  });
   if (osmTrees) scene.add(osmTrees);
   const cemeteries = buildCemeteries(city, terrain);
   if (cemeteries) scene.add(cemeteries);
@@ -356,8 +587,8 @@ async function boot() {
   sky.scale.setScalar(8000);
   scene.add(sky);
   const skyU = sky.material.uniforms;
-  skyU.mieCoefficient.value = 0.004;
-  skyU.mieDirectionalG.value = 0.8;
+  skyU.mieCoefficient.value = 0.006;
+  skyU.mieDirectionalG.value = 0.82;
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   scene.add(hemi);
@@ -368,7 +599,12 @@ async function boot() {
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(1024, 1024);
   const sc = sunLight.shadow.camera;
-  sc.left = -150; sc.right = 150; sc.top = 150; sc.bottom = -150; sc.near = 20; sc.far = 1000;
+  sc.left = -150;
+  sc.right = 150;
+  sc.top = 150;
+  sc.bottom = -150;
+  sc.near = 20;
+  sc.far = 1000;
   sunLight.shadow.bias = -0.0005;
   sunLight.shadow.normalBias = 0.8;
   scene.add(sunLight);
@@ -383,8 +619,11 @@ async function boot() {
   let timeIndex = 0;
 
   // HUD elements (looked up early: applyTime() refreshes them)
-  const badge = $("#mode-badge"), speedEl = $("#status-speed"), elevEl = $("#status-elev"),
-    timeEl = $("#status-time"), statusEl = $("#status");
+  const badge = $("#mode-badge"),
+    speedEl = $("#status-speed"),
+    elevEl = $("#status-elev"),
+    timeEl = $("#status-time"),
+    statusEl = $("#status");
 
   // Time-of-day changes move the sun, so the (otherwise move-triggered) shadow
   // map must refresh once even if the player stands still.
@@ -393,9 +632,10 @@ async function boot() {
   function applyTime(index) {
     timeIndex = ((index % TIMES.length) + TIMES.length) % TIMES.length;
     const P = TIMES[timeIndex];
-    const phi = THREE.MathUtils.degToRad(90 - P.elev);
-    const theta = THREE.MathUtils.degToRad(P.azim);
-    sunVec.setFromSphericalCoords(1, phi, theta);
+    const sol = P.at
+      ? solarPosition(new Date(P.at), CADCA.lat, CADCA.lon)
+      : { elev: P.elev, azim: P.azim };
+    sunVector(sol.elev, sol.azim, sunVec);
     skyU.sunPosition.value.copy(sunVec);
     skyU.rayleigh.value = P.rayleigh;
     skyU.turbidity.value = P.turbidity;
@@ -409,10 +649,18 @@ async function boot() {
     ambient.intensity = P.amb;
     scene.fog.color.setHex(P.fog);
     scene.fog.density = P.fogD;
-    for (const mat of bld.wallMats || (bld.wallMat ? [bld.wallMat] : [])) mat.emissiveIntensity = P.emissive;
+    for (const mat of bld.wallMats || (bld.wallMat ? [bld.wallMat] : []))
+      mat.emissiveIntensity = P.emissive;
+    for (const list of Object.values(treeImpostors?.byKind || {}))
+      for (const v of list) {
+        if (v.loMat) v.loMat.emissiveIntensity = P.treeEmissive ?? 0.24;
+        if (v.hiMat) v.hiMat.emissiveIntensity = P.treeEmissive ?? 0.24;
+      }
     renderer.toneMappingExposure = P.exposure;
 
-    if (sunVec.y > 0.06) lightDir.copy(sunVec);
+    // Above the horizon the key light comes from the real sun; at night a
+    // fixed soft moon direction keeps the town readable.
+    if (sunVec.y > 0.005) lightDir.copy(sunVec);
     else lightDir.set(-0.25, 0.6, -0.3).normalize(); // moonlight direction at night
     shadowDirty = true;
     updateHud();
@@ -433,7 +681,9 @@ async function boot() {
   if (params.has("x")) player.pos.x = parseFloat(params.get("x"));
   if (params.has("z")) player.pos.z = parseFloat(params.get("z"));
   if (params.has("h")) {
-    player.pos.y = terrain.heightAt(player.pos.x, player.pos.z) + parseFloat(params.get("h"));
+    player.pos.y =
+      terrain.heightAt(player.pos.x, player.pos.z) +
+      parseFloat(params.get("h"));
     player.fly = true;
   }
   if (params.has("yaw")) player.yaw = parseFloat(params.get("yaw"));
@@ -475,7 +725,9 @@ async function boot() {
     const url = viewUrl();
     const short =
       `x=${player.pos.x.toFixed(1)} z=${player.pos.z.toFixed(1)}` +
-      (player.fly ? ` h=${Math.max(0, player.pos.y - terrain.heightAt(player.pos.x, player.pos.z)).toFixed(1)}` : "");
+      (player.fly
+        ? ` h=${Math.max(0, player.pos.y - terrain.heightAt(player.pos.x, player.pos.z)).toFixed(1)}`
+        : "");
     const ok = () => toast("Copied " + short);
     const fallback = () => {
       // Clipboard API unavailable (permissions, focus, insecure context):
@@ -487,7 +739,11 @@ async function boot() {
       document.body.appendChild(ta);
       ta.select();
       let copied = false;
-      try { copied = document.execCommand("copy"); } catch { copied = false; }
+      try {
+        copied = document.execCommand("copy");
+      } catch {
+        copied = false;
+      }
       ta.remove();
       if (copied) ok();
       else toast("Clipboard blocked - " + short + " (logged to console)");
@@ -548,17 +804,41 @@ async function boot() {
 
   // ---------------------------------------------------------- resize
   function onResize() {
-    const w = window.innerWidth, h = window.innerHeight;
+    const w = window.innerWidth,
+      h = window.innerHeight;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h, false);
+    if (postfx) postfx.setSize(w, h);
   }
   window.addEventListener("resize", onResize);
 
   // ---------------------------------------------------------- loop
   let lastTime = performance.now();
   let hudTimer = 0;
-  let shadowX = NaN, shadowZ = NaN;
+  let shadowX = NaN,
+    shadowZ = NaN;
+
+  // Ornamental building detail (trim, chimneys, parapets, balconies) is merged
+  // into spatial buckets; only buckets near the camera are drawn. This keeps the
+  // nearby streets rich while the distant town stays cheap.
+  const DETAIL_DISTANCE = 300;
+  function updateDetailChunks(cam) {
+    if (!detailChunks.length) return;
+    const cx = cam.position.x,
+      cy = cam.position.y,
+      cz = cam.position.z;
+    for (let i = 0; i < detailChunks.length; i++) {
+      const mesh = detailChunks[i];
+      const c = mesh.userData.center;
+      const dx = c.x - cx,
+        dy = c.y - cy,
+        dz = c.z - cz;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - mesh.userData.radius;
+      const limit = mesh.visible ? DETAIL_DISTANCE + 45 : DETAIL_DISTANCE;
+      mesh.visible = d < limit;
+    }
+  }
 
   function frame() {
     const now = performance.now();
@@ -571,21 +851,38 @@ async function boot() {
 
     // shadow box follows the player, biased toward where they look; the map is
     // only re-rendered when the box moves or the time of day changed
-    const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
-    const tx = player.pos.x + fx * 70, tz = player.pos.z + fz * 70;
-    const sdx = tx - shadowX, sdz = tz - shadowZ;
-    if (shadowDirty || !Number.isFinite(shadowX) || (sdx * sdx + sdz * sdz) > 25) {
+    const fx = -Math.sin(player.yaw),
+      fz = -Math.cos(player.yaw);
+    const tx = player.pos.x + fx * 70,
+      tz = player.pos.z + fz * 70;
+    const sdx = tx - shadowX,
+      sdz = tz - shadowZ;
+    if (
+      shadowDirty ||
+      !Number.isFinite(shadowX) ||
+      sdx * sdx + sdz * sdz > 25
+    ) {
       sunLight.target.position.set(tx, player.pos.y, tz);
-      sunLight.position.set(tx + lightDir.x * 420, player.pos.y + lightDir.y * 420, tz + lightDir.z * 420);
+      sunLight.position.set(
+        tx + lightDir.x * 420,
+        player.pos.y + lightDir.y * 420,
+        tz + lightDir.z * 420,
+      );
       sunLight.target.updateMatrixWorld();
       renderer.shadowMap.needsUpdate = true;
-      shadowX = tx; shadowZ = tz;
+      shadowX = tx;
+      shadowZ = tz;
       shadowDirty = false;
     }
 
-    if (!mmWrap.classList.contains("hidden")) minimap.update(player.pos.x, player.pos.z, player.yaw);
+    if (!mmWrap.classList.contains("hidden"))
+      minimap.update(player.pos.x, player.pos.z, player.yaw);
 
-    renderer.render(scene, camera);
+    grass.update(camera.position, now * 0.001);
+    if (trees?.userData.update) trees.userData.update(camera);
+    updateDetailChunks(camera);
+    if (postfx) postfx.render(dt);
+    else renderer.render(scene, camera);
 
     hudTimer -= dt;
     if (hudTimer <= 0) {
@@ -607,13 +904,28 @@ async function boot() {
   setTimeout(() => $("#loading").remove(), 700);
 
   // expose for debugging / console tinkering
-  window.__city = { city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces, viewUrl };
+  window.__city = {
+    city,
+    terrain,
+    player,
+    scene,
+    camera,
+    renderer,
+    applyTime,
+    bld,
+    roads,
+    trees,
+    treeImpostors,
+    surfaces,
+    postfx,
+    viewUrl,
+  };
   const treeCount = trees ? trees.userData.count : 0;
   console.log(
     `[city] ${city.meta.name}: ${bld.stats.buildings} buildings, ${city.roads.length} road ways, ` +
-    `${city.greens.length} green areas, ${city.waters.length} water polygons, ` +
-    `${city.parkings?.length || 0} parking lots, ${roads.stats.bridgeWays} bridge ways, ` +
-    `${treeCount.toLocaleString("en")} trees in ${trees ? trees.userData.chunks : 0} chunks; wall verts ${bld.stats.wallVertices}`
+      `${city.greens.length} green areas, ${city.waters.length} water polygons, ` +
+      `${city.parkings?.length || 0} parking lots, ${roads.stats.bridgeWays} bridge ways, ` +
+      `${treeCount.toLocaleString("en")} trees in ${trees ? trees.userData.chunks : 0} chunks; wall verts ${bld.stats.wallVertices}`,
   );
 }
 

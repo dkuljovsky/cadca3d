@@ -66,14 +66,49 @@ function querySegmentIndex(index, x, z, y, maxBelow) {
   return best;
 }
 
+// Ground roads overlap constantly (junctions, dual carriageways, parallel
+// footpaths). Taking the highest nearby segment makes the walk height jump in
+// steps as each segment's clamped end enters range, which feels like climbing
+// stairs. Blend all qualifying segments with a compact kernel instead: the
+// height stays continuous while the road directly under the walker dominates.
+function queryGroundHeight(index, x, z, y, maxBelow) {
+  if (!index) return -Infinity;
+  const arr = index.grid.get(
+    Math.floor(x / index.CELL) + "," + Math.floor(z / index.CELL),
+  );
+  if (!arr) return -Infinity;
+  let sum = 0, wsum = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const s = arr[i];
+    const dx = s.bx - s.ax, dz = s.bz - s.az;
+    const len2 = dx * dx + dz * dz || 1e-9;
+    let t = ((x - s.ax) * dx + (z - s.az) * dz) / len2;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const ddx = x - (s.ax + dx * t), ddz = z - (s.az + dz * t);
+    const reach = s.hw + 0.3;
+    const dist2 = ddx * ddx + ddz * ddz;
+    if (dist2 > reach * reach) continue;
+    const dy = s.ya + (s.yb - s.ya) * t;
+    if (y < dy - maxBelow) continue;
+    const q = 1 - Math.sqrt(dist2) / reach;
+    const w = q * q * (3 - 2 * q);
+    if (w <= 0) continue;
+    sum += dy * w;
+    wsum += w;
+  }
+  return wsum > 0 ? sum / wsum : -Infinity;
+}
+
 export function makeRoadSurfaceAt(bridgeSegs, groundSegs) {
   const bridgeIdx = bridgeSegs.length ? makeSegmentIndex(bridgeSegs) : null;
   const groundIdx = groundSegs.length ? makeSegmentIndex(groundSegs) : null;
-  return function roadSurfaceAt(x, z, y = Infinity) {
+  const roadSurfaceAt = function (x, z, y = Infinity) {
     // Bridges: strict threshold so you can walk under them.
     const by = querySegmentIndex(bridgeIdx, x, z, y, 0.75);
     // Ground roads: allow a modest step-up so smoothed roads are walkable.
-    const gy = querySegmentIndex(groundIdx, x, z, y, 1.6);
+    const gy = queryGroundHeight(groundIdx, x, z, y, 1.6);
     return by > gy ? by : gy;
   };
+  return roadSurfaceAt;
 }

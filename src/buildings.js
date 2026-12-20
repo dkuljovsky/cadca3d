@@ -4,7 +4,7 @@
 // Also returns a spatial hash of footprint polygons used for walking collision.
 
 import * as THREE from "three";
-import { makeFacadeSet, facadeStyleForBuilding, makeRoofTexture } from "./textures.js";
+import { makeFacadeSet, facadeStyleForBuilding, makeRoofMaps } from "./textures.js";
 import { hash01 } from "./geo.js";
 
 const BAY = 4;               // metres per window bay
@@ -13,6 +13,8 @@ const FLOORS_PER_TILE = 4;
 const FLOOR = 3.1;           // metres per floor
 const U_TILE = BAY * BAYS_PER_TILE;    // 16 m
 const COLLISION_CELL = 32;
+const DETAIL_CHUNK = 192;   // metres per spatial bucket of roof/facade detail
+const METAL_ROOF_MATS = new Set(["metal", "metal_sheet", "sheet_metal", "tin", "zinc", "copper"]);
 
 function principalAxis(p, n) {
   let best = 0, ax = 1, az = 0;
@@ -25,48 +27,134 @@ function principalAxis(p, n) {
   return [ax / len, az / len];
 }
 
-function pushGableRoof(out, cx, cz, ax, az, halfL, halfW, baseY, roofH, col, overhang = 0.6) {
-  // Gable roof oriented along axis (ax,az). Perpendicular (px,pz).
-  const px = -az, pz = ax;
-  const hl = halfL + overhang;
-  const hw = halfW + overhang;
-  const eaveY = baseY;
-  const ridgeY = baseY + roofH;
-  // corners: A= -axis -perp, B= +axis -perp, C= +axis +perp, D= -axis +perp
-  const P = (da, dp, y) => [cx + ax * da + px * dp, y, cz + az * da + pz * dp];
-  const A = P(-hl, -hw, eaveY), B = P(hl, -hw, eaveY), C = P(hl, hw, eaveY), D = P(-hl, hw, eaveY);
-  const R0 = P(-hl, 0, ridgeY), R1 = P(hl, 0, ridgeY);
+const C = (hex) => { const c = new THREE.Color(hex); return [c.r, c.g, c.b]; };
+const FASCIA_COLS = [C(0xd8d2c4), C(0xc9c1b2), C(0xb7a892)];
+const SOFFIT_COL = C(0x7c7468);
+const CHIMNEY_COLS = [C(0x9c6b58), C(0xb8b0a2), C(0x8d7666), C(0xa89a8a)];
+const CHIMNEY_CAP = C(0x6e6a64);
+const PARAPET_CAP = C(0xb9b3a7);
+const SKYLIGHT_FRAME = C(0x5c5e60);
+const SKYLIGHT_GLASS = C(0x4f6474);
+const ROOF_UNIT_COLS = [C(0xb8bcc0), C(0x9aa0a6), C(0xcfd0cc), C(0x8f9499)];
+const BALCONY_COLS = [C(0xcac4b8), C(0xd2cdc3), C(0xb9c0c4), C(0xbfb8ab)];
+const AWNING_COLS = [C(0x5d6f62), C(0x8a5a4f), C(0xb1a184), C(0x65717f), C(0x9a8c78), C(0x6f5c6b)];
 
-  const quad = (a, b, c, d) => {
-    const ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
-    const vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
-    let nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
-    const nl = Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    const o = out.pos.length/3;
-    out.pos.push(...a,...b,...c,...d);
-    for(let i=0;i<4;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,1,1,0,1);
-    out.idx.push(o,o+1,o+2,o,o+2,o+3);
-  };
-  const tri = (a,b,c) => {
-    const ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
-    const vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
-    let nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
-    const nl = Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    const o = out.pos.length/3;
-    out.pos.push(...a,...b,...c);
-    for(let i=0;i<3;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,0.5,1);
-    out.idx.push(o,o+1,o+2);
-  };
-  // two slopes
-  quad(A, B, R1, R0); // side -perp
-  quad(C, D, R0, R1); // side +perp
-  // gable ends
-  tri(B, C, R1);
-  tri(D, A, R0);
-  // soffit / underside (optional, keeps it from looking hollow from above angles)
-  quad(A, D, C, B);
+function makeBuf() { return { pos: [], nor: [], uv: [], col: [], idx: [] }; }
+
+function appendBuf(dst, src) {
+  const off = dst.pos.length / 3;
+  for (let i = 0; i < src.pos.length; i++) dst.pos.push(src.pos[i]);
+  for (let i = 0; i < src.nor.length; i++) dst.nor.push(src.nor[i]);
+  for (let i = 0; i < src.uv.length; i++) dst.uv.push(src.uv[i]);
+  for (let i = 0; i < src.col.length; i++) dst.col.push(src.col[i]);
+  for (let i = 0; i < src.idx.length; i++) dst.idx.push(src.idx[i] + off);
+}
+
+function dQuad(out, a, b, c, d, col) {
+  let ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+  let vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+  let nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
+  const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  const o = out.pos.length / 3;
+  out.pos.push(...a, ...b, ...c, ...d);
+  for (let i = 0; i < 4; i++) { out.nor.push(nx, ny, nz); out.col.push(col[0], col[1], col[2]); }
+  out.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+  out.idx.push(o, o+1, o+2, o, o+2, o+3);
+}
+
+function dTri(out, a, b, c, col) {
+  let ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+  let vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+  let nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
+  const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  const o = out.pos.length / 3;
+  out.pos.push(...a, ...b, ...c);
+  for (let i = 0; i < 3; i++) { out.nor.push(nx, ny, nz); out.col.push(col[0], col[1], col[2]); }
+  out.uv.push(0, 0, 1, 0, 0.5, 1);
+  out.idx.push(o, o+1, o+2);
+}
+
+// Flat quad with an explicit desired normal (winding is fixed automatically).
+function flatQuad(out, a, b, c, d, col, nx, ny, nz) {
+  const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  const ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+  const vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+  const cx = uy*vz-uz*vy, cy = uz*vx-ux*vz, cz = ux*vy-uy*vx;
+  if (cx*nx + cy*ny + cz*nz < 0) { const t = b; b = d; d = t; }
+  const o = out.pos.length / 3;
+  out.pos.push(...a, ...b, ...c, ...d);
+  for (let i = 0; i < 4; i++) { out.nor.push(nx, ny, nz); out.col.push(col[0], col[1], col[2]); }
+  out.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+  out.idx.push(o, o+1, o+2, o, o+2, o+3);
+}
+
+function flatTri(out, a, b, c, col, nx, ny, nz) {
+  const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  const ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+  const vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+  const cx = uy*vz-uz*vy, cy = uz*vx-ux*vz, cz = ux*vy-uy*vx;
+  if (cx*nx + cy*ny + cz*nz < 0) { const t = b; b = c; c = t; }
+  const o = out.pos.length / 3;
+  out.pos.push(...a, ...b, ...c);
+  for (let i = 0; i < 3; i++) { out.nor.push(nx, ny, nz); out.col.push(col[0], col[1], col[2]); }
+  out.uv.push(0, 0, 1, 0, 0.5, 1);
+  out.idx.push(o, o+1, o+2);
+}
+
+// Orthonormal oriented box (ex / ez are unit horizontal axes), open bottom/top optional.
+function pushDetailBox(out, cx, cz, y0, y1, exx, exz, ezx, ezz, hx, hz, col, { bottom = false, top = true } = {}) {
+  const P = (sx, sz, y) => [
+    cx + exx * sx * hx + ezx * sz * hz,
+    y,
+    cz + exz * sx * hx + ezz * sz * hz,
+  ];
+  const b00 = P(-1, -1, y0), b10 = P(1, -1, y0), b11 = P(1, 1, y0), b01 = P(-1, 1, y0);
+  const t00 = P(-1, -1, y1), t10 = P(1, -1, y1), t11 = P(1, 1, y1), t01 = P(-1, 1, y1);
+  flatQuad(out, b00, b10, t10, t00, col, -ezx, 0, -ezz);
+  flatQuad(out, b10, b11, t11, t10, col, exx, 0, exz);
+  flatQuad(out, b11, b01, t01, t11, col, ezx, 0, ezz);
+  flatQuad(out, b01, b00, t00, t01, col, -exx, 0, -exz);
+  if (top) flatQuad(out, t00, t10, t11, t01, col, 0, 1, 0);
+  if (bottom) flatQuad(out, b00, b10, b11, b01, col, 0, -1, 0);
+}
+
+// Down-facing quad helper for soffits (explicit -Y normal).
+function dQuadDown(out, a, b, c, d, col) { flatQuad(out, a, b, c, d, col, 0, -1, 0); }
+
+// Roof surface quad with supplied UVs, facing up.
+function rQuad(out, a, b, c, d, col, uv) {
+  let ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+  let vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+  let nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
+  if (ny < 0) {
+    const tb = b; b = d; d = tb;
+    const t0 = uv[0], t1 = uv[1], t2 = uv[2], t3 = uv[3];
+    uv = [t0, t1, uv[6], uv[7], uv[4], uv[5], uv[2], uv[3]];
+    nx = -nx; ny = -ny; nz = -nz;
+  }
+  const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  const o = out.pos.length / 3;
+  out.pos.push(...a, ...b, ...c, ...d);
+  for (let i = 0; i < 4; i++) { out.nor.push(nx, ny, nz); out.col.push(col[0], col[1], col[2]); }
+  out.uv.push(...uv);
+  out.idx.push(o, o+1, o+2, o, o+2, o+3);
+}
+
+function rTri(out, a, b, c, col, uv) {
+  let ux = b[0]-a[0], uy = b[1]-a[1], uz = b[2]-a[2];
+  let vx = c[0]-a[0], vy = c[1]-a[1], vz = c[2]-a[2];
+  let nx = uy*vz-uz*vy, ny = uz*vx-ux*vz, nz = ux*vy-uy*vx;
+  if (ny < 0) {
+    const tb = b; b = c; c = tb;
+    uv = [uv[0], uv[1], uv[4], uv[5], uv[2], uv[3]];
+    nx = -nx; ny = -ny; nz = -nz;
+  }
+  const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+  const o = out.pos.length / 3;
+  out.pos.push(...a, ...b, ...c);
+  for (let i = 0; i < 3; i++) { out.nor.push(nx, ny, nz); out.col.push(col[0], col[1], col[2]); }
+  out.uv.push(...uv);
+  out.idx.push(o, o+1, o+2);
 }
 
 function centroid(p, n) {
@@ -183,21 +271,10 @@ function pushCone(out, cx, y0, cz, radius, h, sides, col) {
   }
 }
 
-function addFlatRoof(out, contourPts, topY, col, overhang = 0, holePtsList = null) {
+function addFlatRoof(out, contourPts, topY, col, holePtsList = null) {
   const o = out.pos.length / 3;
-  let pts = contourPts;
-  let holes = holePtsList && holePtsList.length ? holePtsList : null;
-  // Overhang is ambiguous with holes; skip it for holed footprints.
-  if (overhang > 0.01 && !holes) {
-    let cx = 0, cz = 0;
-    for (const p of contourPts) { cx += p.x; cz += p.y; }
-    cx /= contourPts.length; cz /= contourPts.length;
-    pts = contourPts.map((p) => {
-      const dx = p.x - cx, dz = p.y - cz;
-      const len = Math.hypot(dx, dz) || 1;
-      return new THREE.Vector2(p.x + (dx / len) * overhang, p.y + (dz / len) * overhang);
-    });
-  }
+  const pts = contourPts;
+  const holes = holePtsList && holePtsList.length ? holePtsList : null;
   for (let i = 0; i < pts.length; i++) {
     out.pos.push(pts[i].x, topY, pts[i].y);
     out.nor.push(0, 1, 0);
@@ -242,131 +319,287 @@ function roofMetrics(p, n) {
   return { cx, cz, ax, az, px, pz, minA, maxA, minP, maxP, halfL, halfW, rectangularity, footprintArea };
 }
 
-function emitGable(out, p, n, baseY, roofH, col, overhang = 0.35, hipFrac = 0) {
+// Emits the roof surface into roofOut and the trim (fascia, barge boards, ridge
+// cap, soffit, gable walls) into detail. Returns the local roof frame used for
+// chimney / skylight placement.
+function emitRoofSurfaces(roofOut, detail, p, n, shape, eaveY, roofH, roofCol, wallCol, fasciaCol, overhang, dir, uvScale, gableOut = detail) {
   const m = roofMetrics(p, n);
   const hl = m.halfL + overhang;
   const hw = m.halfW + overhang;
-  const ridgeY = baseY + roofH;
-  const ridgeInset = Math.min(hl * 0.95, Math.max(0, hw * hipFrac));
-  const P = (da, dp, y) => [m.cx + m.ax * da + m.px * dp, y, m.cz + m.az * da + m.pz * dp];
-  const A = P(-hl, -hw, baseY), B = P(hl, -hw, baseY), C = P(hl, hw, baseY), D = P(-hl, hw, baseY);
-  const R0 = P(-hl + ridgeInset, 0, ridgeY), R1 = P(hl - ridgeInset, 0, ridgeY);
-  const quad = (a, b, c, d, wantDown = false) => {
-    let ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2];
-    let vx=c[0]-a[0], vy=c[1]-a[1], vz=c[2]-a[2];
-    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
-    const nl=Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    // ensure outward orientation (slopes up, soffit down)
-    let aa=a, bb=b, cc=c, dd=d;
-    if ((!wantDown && ny < -0.01) || (wantDown && ny > 0.01)) {
-      nx=-nx; ny=-ny; nz=-nz; aa=a; bb=d; cc=c; dd=b;
+  const ca = (m.minA + m.maxA) / 2, cp = (m.minP + m.maxP) / 2;
+  const ox = m.cx + m.ax * ca + m.px * cp;
+  const oz = m.cz + m.az * ca + m.pz * cp;
+  const P = (da, dp, y) => [ox + m.ax * da + m.px * dp, y, oz + m.az * da + m.pz * dp];
+  const ridgeY = eaveY + roofH;
+  const soffitCol = [SOFFIT_COL[0] * (0.85 + 0.1 * fasciaCol[0]), SOFFIT_COL[1] * (0.85 + 0.1 * fasciaCol[1]), SOFFIT_COL[2] * (0.85 + 0.1 * fasciaCol[2])];
+
+  const strip = (a, b, drop) => {
+    dQuad(detail, a, b, [b[0], b[1] - drop, b[2]], [a[0], a[1] - drop, a[2]], fasciaCol);
+  };
+  const eaveLine = (off = 0.015) => {
+    const A = P(-hl, -hw, eaveY - off), B = P(hl, -hw, eaveY - off);
+    const C = P(hl, hw, eaveY - off), D = P(-hl, hw, eaveY - off);
+    dQuadDown(detail, A, B, C, D, soffitCol);
+  };
+
+  let inset = 0;
+  if (shape === "gabled" || shape === "hipped") {
+    inset = shape === "hipped" ? Math.min(hl * 0.985, hw) : 0;
+    const slopeLen = Math.hypot(hw, roofH);
+    const hipLen = Math.hypot(inset, roofH);
+    const A = P(-hl, -hw, eaveY), B = P(hl, -hw, eaveY), C = P(hl, hw, eaveY), D = P(-hl, hw, eaveY);
+    const R0 = P(-hl + inset, 0, ridgeY), R1 = P(hl - inset, 0, ridgeY);
+    const uA = -hl / uvScale, uB = hl / uvScale;
+    const uR0 = (-hl + inset) / uvScale, uR1 = (hl - inset) / uvScale;
+    const vR = slopeLen / uvScale;
+    rQuad(roofOut, A, B, R1, R0, roofCol, [uA, 0, uB, 0, uR1, vR, uR0, vR]);
+    rQuad(roofOut, C, D, R0, R1, roofCol, [uB, 0, uA, 0, uR0, vR, uR1, vR]);
+    if (shape === "gabled") {
+      dTri(gableOut, B, C, R1, wallCol);
+      dTri(gableOut, D, A, R0, wallCol);
+    } else {
+      const vh = hipLen / uvScale;
+      const uh = hw / uvScale;
+      rTri(roofOut, B, C, R1, roofCol, [-uh, 0, uh, 0, 0, vh]);
+      rTri(roofOut, D, A, R0, roofCol, [uh, 0, -uh, 0, 0, vh]);
     }
-    const o=out.pos.length/3;
-    out.pos.push(...aa,...bb,...cc,...dd);
-    for(let i=0;i<4;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,1,1,0,1);
-    out.idx.push(o,o+1,o+2,o,o+2,o+3);
-  };
-  const tri = (a,b,c) => {
-    let ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2];
-    let vx=c[0]-a[0], vy=c[1]-a[1], vz=c[2]-a[2];
-    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
-    const nl=Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    let aa=a, bb=b, cc=c;
-    if (ny < -0.01) { nx=-nx; ny=-ny; nz=-nz; aa=a; bb=c; cc=b; }
-    const o=out.pos.length/3;
-    out.pos.push(...aa,...bb,...cc);
-    for(let i=0;i<3;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,0.5,1);
-    out.idx.push(o,o+1,o+2);
-  };
-  // side slopes
-  quad(A, B, R1, R0);
-  quad(C, D, R0, R1);
-  // gable/hip ends
-  tri(B, C, R1);
-  tri(D, A, R0);
-  // soffit (facing down)
-  quad(A, D, C, B, true);
+    // ridge cap
+    if (hl - inset > 0.18) {
+      const half = 0.17, lift = 0.075;
+      const l0 = P(-hl + inset, -half, ridgeY - 0.02), r0 = P(-hl + inset, half, ridgeY - 0.02), t0 = P(-hl + inset, 0, ridgeY + lift);
+      const l1 = P(hl - inset, -half, ridgeY - 0.02), r1 = P(hl - inset, half, ridgeY - 0.02), t1 = P(hl - inset, 0, ridgeY + lift);
+      const capCol = [roofCol[0] * 0.78, roofCol[1] * 0.78, roofCol[2] * 0.78];
+      flatQuad(detail, l0, l1, t1, t0, capCol, -m.px, 0.55, -m.pz);
+      flatQuad(detail, r0, r1, t1, t0, capCol, m.px, 0.55, m.pz);
+      flatTri(detail, l0, r0, t0, capCol, -m.ax, 0, -m.az);
+      flatTri(detail, l1, r1, t1, capCol, m.ax, 0, m.az);
+    }
+    strip(A, B, 0.17);
+    strip(B, C, 0.17);
+    strip(C, D, 0.17);
+    strip(D, A, 0.17);
+    if (shape === "gabled") {
+      const off = 0.025;
+      const Bx = P(hl + off, -hw, eaveY), Cx = P(hl + off, hw, eaveY), R1x = P(hl + off, 0, ridgeY);
+      strip(Bx, R1x, 0.15);
+      strip(Cx, R1x, 0.15);
+      const Ax = P(-hl - off, -hw, eaveY), Dx = P(-hl - off, hw, eaveY), R0x = P(-hl - off, 0, ridgeY);
+      strip(Ax, R0x, 0.15);
+      strip(Dx, R0x, 0.15);
+    }
+    eaveLine();
+  } else if (shape === "pyramidal") {
+    const apex = P(0, 0, ridgeY);
+    const A = P(-hl, -hw, eaveY), B = P(hl, -hw, eaveY), C = P(hl, hw, eaveY), D = P(-hl, hw, eaveY);
+    const vw = Math.hypot(hw, roofH) / uvScale;
+    const vl = Math.hypot(hl, roofH) / uvScale;
+    const ul = hl / uvScale, uw = hw / uvScale;
+    rTri(roofOut, A, B, apex, roofCol, [-ul, 0, ul, 0, 0, vw]);
+    rTri(roofOut, B, C, apex, roofCol, [-uw, 0, uw, 0, 0, vl]);
+    rTri(roofOut, C, D, apex, roofCol, [ul, 0, -ul, 0, 0, vw]);
+    rTri(roofOut, D, A, apex, roofCol, [uw, 0, -uw, 0, 0, vl]);
+    strip(A, B, 0.17);
+    strip(B, C, 0.17);
+    strip(C, D, 0.17);
+    strip(D, A, 0.17);
+    eaveLine();
+  } else {
+    // skillion: single slope rising toward +perp * dir
+    const A = P(-hl, -hw * dir, eaveY), B = P(hl, -hw * dir, eaveY);
+    const C = P(hl, hw * dir, ridgeY), D = P(-hl, hw * dir, ridgeY);
+    const C0 = P(hl, hw * dir, eaveY), D0 = P(-hl, hw * dir, eaveY);
+    const slopeLen = Math.hypot(2 * hw, roofH) / uvScale;
+    const ul = hl / uvScale;
+    rQuad(roofOut, A, B, C, D, roofCol, [-ul, 0, ul, 0, ul, slopeLen, -ul, slopeLen]);
+    dTri(gableOut, B, C0, C, wallCol);
+    dTri(gableOut, A, D, D0, wallCol);
+    dQuad(gableOut, D0, C0, C, D, wallCol);
+    strip(A, B, 0.17);
+    strip(B, C, 0.17);
+    strip(C, D, 0.17);
+    strip(D, A, 0.17);
+    eaveLine();
+  }
+  return { m, ox, oz, hl, hw, ridgeY, inset, P };
 }
 
-function emitPyramidalRoof(out, p, n, baseY, roofH, col, overhang = 0.3) {
-  const m = roofMetrics(p, n);
-  const hl = m.halfL + overhang;
-  const hw = m.halfW + overhang;
-  const apex = [m.cx, baseY + roofH, m.cz];
-  const P = (da, dp, y) => [m.cx + m.ax * da + m.px * dp, y, m.cz + m.az * da + m.pz * dp];
-  const A = P(-hl, -hw, baseY), B = P(hl, -hw, baseY), C = P(hl, hw, baseY), D = P(-hl, hw, baseY);
-  const tri = (a,b,c) => {
-    let ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2];
-    let vx=c[0]-a[0], vy=c[1]-a[1], vz=c[2]-a[2];
-    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
-    const nl=Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    let aa=a, bb=b, cc=c;
-    if (ny < -0.01) { nx=-nx; ny=-ny; nz=-nz; aa=a; bb=c; cc=b; }
-    const o=out.pos.length/3;
-    out.pos.push(...aa,...bb,...cc);
-    for(let i=0;i<3;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,0.5,1);
-    out.idx.push(o,o+1,o+2);
-  };
-  tri(A,B,apex); tri(B,C,apex); tri(C,D,apex); tri(D,A,apex);
-  // soffit
-  const quad = (a,b,c,d) => {
-    let ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2];
-    let vx=c[0]-a[0], vy=c[1]-a[1], vz=c[2]-a[2];
-    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
-    const nl=Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    let aa=a, bb=b, cc=c, dd=d;
-    if (ny > 0.01) { nx=-nx; ny=-ny; nz=-nz; aa=a; bb=d; cc=c; dd=b; }
-    const o=out.pos.length/3;
-    out.pos.push(...aa,...bb,...cc,...dd);
-    for(let i=0;i<4;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,1,1,0,1);
-    out.idx.push(o,o+1,o+2,o,o+2,o+3);
-  };
-  quad(A,D,C,B);
+function addChimney(detail, fr, bi, roofH, shade) {
+  const { m, hl, hw, ridgeY, inset, P } = fr;
+  const h1 = hash01(bi * 3.17 + 7.1), h2 = hash01(bi * 7.31 + 1.7), h3 = hash01(bi * 5.19 + 4.3);
+  const side = h1 < 0.5 ? -1 : 1;
+  const spanDa = Math.max(0.2, hl - inset);
+  const da = (h2 * 2 - 1) * spanDa * 0.55;
+  const dp = side * hw * (0.30 + h3 * 0.22);
+  const surfY = ridgeY - (Math.abs(dp) / hw) * roofH;
+  const top = ridgeY + 0.42 + h3 * 0.38;
+  const bottom = Math.min(surfY - 0.35, top - 0.9);
+  const [cx, , cz] = P(da, dp, 0);
+  const bodyCol = CHIMNEY_COLS[Math.floor(h1 * 4.99) % CHIMNEY_COLS.length];
+  const bc = [bodyCol[0] * shade, bodyCol[1] * shade, bodyCol[2] * shade];
+  pushDetailBox(detail, cx, cz, bottom, top, m.ax, m.az, m.px, m.pz, 0.30, 0.24, bc, { top: true });
+  pushDetailBox(detail, cx, cz, top, top + 0.15, m.ax, m.az, m.px, m.pz, 0.37, 0.31, CHIMNEY_CAP, { bottom: true, top: true });
 }
 
-function emitSkillionRoof(out, p, n, baseY, roofH, col, overhang = 0.35, dir = 1) {
-  const m = roofMetrics(p, n);
-  const hl = m.halfL + overhang;
-  const hw = m.halfW + overhang;
-  const P = (da, dp, y) => [m.cx + m.ax * da + m.px * dp, y, m.cz + m.az * da + m.pz * dp];
-  const lowY = baseY, highY = baseY + roofH;
-  const A = P(-hl, -hw * dir, lowY), B = P(hl, -hw * dir, lowY), C = P(hl, hw * dir, highY), D = P(-hl, hw * dir, highY);
-  const C0 = P(hl, hw * dir, lowY), D0 = P(-hl, hw * dir, lowY);
-  const quad = (a,b,c,d, wantDown=false) => {
-    let ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2];
-    let vx=c[0]-a[0], vy=c[1]-a[1], vz=c[2]-a[2];
-    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
-    const nl=Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    let aa=a,bb=b,cc=c,dd=d;
-    if ((!wantDown && ny < -0.01) || (wantDown && ny > 0.01)) { nx=-nx; ny=-ny; nz=-nz; aa=a; bb=d; cc=c; dd=b; }
-    const o=out.pos.length/3;
-    out.pos.push(...aa,...bb,...cc,...dd);
-    for(let i=0;i<4;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,1,1,0,1);
-    out.idx.push(o,o+1,o+2,o,o+2,o+3);
+function addSkylight(detail, fr, roofH, eaveY, bi) {
+  const { m, hl, hw, ridgeY, inset, P } = fr;
+  const side = hash01(bi * 4.7 + 2.1) < 0.5 ? -1 : 1;
+  const spanDa = Math.max(0.2, hl - inset);
+  const da0 = (hash01(bi * 6.3 + 9.2) * 2 - 1) * spanDa * 0.45;
+  const slopeLen = Math.hypot(hw, roofH);
+  const tMid = 0.36 + hash01(bi * 8.9 + 3.4) * 0.16;
+  const frame = (halfDa, halfSlope, lift, col) => {
+    const dt = halfSlope / slopeLen;
+    const t0 = tMid - dt, t1 = tMid + dt;
+    const yAt = (t) => ridgeY - t * roofH + lift;
+    const p1 = P(da0 - halfDa, side * t0 * hw, yAt(t0));
+    const p2 = P(da0 + halfDa, side * t0 * hw, yAt(t0));
+    const p3 = P(da0 + halfDa, side * t1 * hw, yAt(t1));
+    const p4 = P(da0 - halfDa, side * t1 * hw, yAt(t1));
+    const nx = m.px * side * roofH / hw, nz = m.pz * side * roofH / hw;
+    flatQuad(detail, p1, p2, p3, p4, col, nx, 1, nz);
   };
-  const tri = (a,b,c, wantDown=false) => {
-    let ux=b[0]-a[0], uy=b[1]-a[1], uz=b[2]-a[2];
-    let vx=c[0]-a[0], vy=c[1]-a[1], vz=c[2]-a[2];
-    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx;
-    const nl=Math.hypot(nx,ny,nz)||1; nx/=nl; ny/=nl; nz/=nl;
-    let aa=a,bb=b,cc=c;
-    if ((!wantDown && ny < -0.01) || (wantDown && ny > 0.01)) { nx=-nx; ny=-ny; nz=-nz; aa=a; bb=c; cc=b; }
-    const o=out.pos.length/3;
-    out.pos.push(...aa,...bb,...cc);
-    for(let i=0;i<3;i++){ out.nor.push(nx,ny,nz); out.col.push(col[0],col[1],col[2]); }
-    out.uv.push(0,0,1,0,0.5,1);
-    out.idx.push(o,o+1,o+2);
-  };
-  quad(A, B, C, D);   // sloped top
-  tri(B, C0, C);      // side wall (+axis end)
-  tri(A, D, D0);      // side wall (-axis end)
-  quad(D0, C0, C, D);  // high back wall
-  quad(A, D0, C0, B, true);  // soffit
+  frame(0.56, 0.48, 0.025, SKYLIGHT_FRAME);
+  frame(0.47, 0.39, 0.045, SKYLIGHT_GLASS);
+}
+
+function addParapet(detail, contour, yWallTop, yRoof, wallCol, height = 0.42, thickness = 0.22) {
+  const N = contour.length;
+  const edges = [];
+  for (let i = 0; i < N; i++) {
+    const a = contour[i], b = contour[(i + 1) % N];
+    const dx = b.x - a.x, dz = b.y - a.y, len = Math.hypot(dx, dz);
+    if (len < 0.4) { edges.push(null); continue; }
+    edges.push({ a, b, len, nx: dz / len, nz: -dx / len });
+  }
+  const inner = new Array(N).fill(null);
+  for (let i = 0; i < N; i++) {
+    const e0 = edges[(i + N - 1) % N], e1 = edges[i];
+    const n0x = e0 ? -e0.nx : 0, n0z = e0 ? -e0.nz : 0;
+    const n1x = e1 ? -e1.nx : 0, n1z = e1 ? -e1.nz : 0;
+    const sx = n0x + n1x, sz = n0z + n1z;
+    const sl = Math.hypot(sx, sz);
+    if (sl < 1e-4) { inner[i] = { x: contour[i].x, z: contour[i].y }; continue; }
+    const mx = sx / sl, mz = sz / sl;
+    const denom = Math.max(0.35, Math.abs(mx * n1x + mz * n1z));
+    const d = Math.min(thickness * 2.3, thickness / denom);
+    inner[i] = { x: contour[i].x + mx * d, z: contour[i].y + mz * d };
+  }
+  const yP = yRoof + height;
+  const wallShade = [wallCol[0] * 0.92, wallCol[1] * 0.92, wallCol[2] * 0.92];
+  for (let i = 0; i < N; i++) {
+    const e = edges[i];
+    if (!e) continue;
+    const ia = inner[i], ib = inner[(i + 1) % N];
+    const ax = e.a.x, az = e.a.y, bx = e.b.x, bz = e.b.y;
+    flatQuad(detail, [ax, yWallTop, az], [bx, yWallTop, bz], [bx, yP, bz], [ax, yP, az], wallShade, e.nx, 0, e.nz);
+    flatQuad(detail, [ax, yP, az], [bx, yP, bz], [ib.x, yP, ib.z], [ia.x, yP, ia.z], PARAPET_CAP, 0, 1, 0);
+    flatQuad(detail, [ia.x, yP, ia.z], [ib.x, yP, ib.z], [ib.x, yRoof, ib.z], [ia.x, yRoof, ia.z], wallShade, -e.nx, 0, -e.nz);
+  }
+}
+
+function addRooftopClutter(detail, fr, bi, area, wallCol, baseY) {
+  const { m, ox, oz, hl, hw, P } = fr;
+  if (hl < 2.2 || hw < 2.2) return;
+  let count = 0;
+  if (area >= 80) count = 1;
+  if (area >= 240) count = 2;
+  if (area >= 420) count = 3;
+  if (area >= 900) count = 4;
+  const innerL = Math.max(0.5, hl - 1.3), innerW = Math.max(0.5, hw - 1.3);
+  for (let k = 0; k < count; k++) {
+    const hA = hash01(bi * 11.3 + k * 5.71 + 0.4);
+    const hB = hash01(bi * 13.7 + k * 3.13 + 1.9);
+    const hC = hash01(bi * 17.1 + k * 7.33 + 2.6);
+    const hD = hash01(bi * 19.9 + k * 2.17 + 5.8);
+    const da = (hA * 2 - 1) * innerL * 0.8;
+    const dp = (hB * 2 - 1) * innerW * 0.8;
+    const [cx, , cz] = P(da, dp, 0);
+    if (k === 2 && area >= 620) {
+      // stair bulkhead / penthouse
+      const hx = 1.1 + hC * 0.6, hz = 1.2 + hD * 0.7, hh = 2.0 + hC * 0.6;
+      const wc = [wallCol[0] * 0.90, wallCol[1] * 0.90, wallCol[2] * 0.90];
+      pushDetailBox(detail, cx, cz, baseY, baseY + hh, m.ax, m.az, m.px, m.pz, hx, hz, wc, { top: true });
+      const roofC = [PARAPET_CAP[0] * 0.92, PARAPET_CAP[1] * 0.92, PARAPET_CAP[2] * 0.92];
+      pushDetailBox(detail, cx, cz, baseY + hh, baseY + hh + 0.12, m.ax, m.az, m.px, m.pz, hx + 0.12, hz + 0.12, roofC, { bottom: true, top: true });
+    } else if (k === 1 && hC < 0.55) {
+      // vent / flue stack
+      const col = ROOF_UNIT_COLS[1];
+      pushDetailBox(detail, cx, cz, baseY, baseY + 0.55 + hD * 0.35, m.ax, m.az, m.px, m.pz, 0.34, 0.30, col, { top: true });
+    } else {
+      // HVAC unit with a slightly raised fan housing
+      const hx = 0.75 + hC * 0.65, hz = 0.6 + hD * 0.45, hh = 0.65 + hA * 0.4;
+      const col = ROOF_UNIT_COLS[Math.floor(hC * 3.99) % 3];
+      pushDetailBox(detail, cx, cz, baseY, baseY + hh, m.ax, m.az, m.px, m.pz, hx, hz, col, { top: true });
+      const topY = baseY + hh;
+      pushDetailBox(detail, cx, cz, topY, topY + 0.16, m.ax, m.az, m.px, m.pz, hx * 0.45, hz * 0.45, ROOF_UNIT_COLS[3], { top: true });
+    }
+  }
+}
+
+function addBalconies(detail, edge, floorsShown, floorH, groundY, wallCol, shade, bi) {
+  const { ax, az, bx, bz, len, nx, nz } = edge;
+  const ex = (bx - ax) / len, ez = (bz - az) / len;
+  const nBay = Math.max(1, Math.min(5, Math.floor(len / BAY)));
+  const floorList = [];
+  for (let k = 1; k < floorsShown; k++) {
+    const y = groundY + k * floorH;
+    if (y > groundY + 0.5) floorList.push(y);
+  }
+  if (!floorList.length) return;
+  const slabCol = BALCONY_COLS[(bi + 1) % BALCONY_COLS.length];
+  const panelCol = BALCONY_COLS[Math.floor(hash01(bi * 3.9 + 1.1) * 3.99) % BALCONY_COLS.length];
+  const depth = 1.05, halfW = 1.24;
+  for (let q = 0; q < nBay; q++) {
+    const pick = hash01(bi * 5.3 + q * 2.7 + 0.9);
+    if (nBay > 1 && pick > 0.72) continue;
+    if (pick < 0.12) continue;
+    const t = (q + 0.5) * (len / nBay);
+    const wx = ax + ex * t, wz = az + ez * t;
+    for (const fy of floorList) {
+      const y0 = fy - 0.14, y1 = fy + 0.02;
+      const cx = wx + nx * (depth / 2), cz = wz + nz * (depth / 2);
+      pushDetailBox(detail, cx, cz, y0, y1, ex, ez, nx, nz, halfW, depth / 2, slabCol, { bottom: true, top: true });
+      const yTop = fy + 0.95, yBot = fy + 0.02;
+      const ox0 = wx + nx * depth, oz0 = wz + nz * depth;
+      // front panel
+      flatQuad(detail,
+        [ox0 - ex * halfW, yBot, oz0 - ez * halfW], [ox0 + ex * halfW, yBot, oz0 + ez * halfW],
+        [ox0 + ex * halfW, yTop, oz0 + ez * halfW], [ox0 - ex * halfW, yTop, oz0 - ez * halfW],
+        panelCol, nx, 0, nz);
+      // side panels
+      for (const s of [-1, 1]) {
+        const px = wx + ex * halfW * s, pz = wz + ez * halfW * s;
+        flatQuad(detail,
+          [px, yBot, pz], [px + nx * depth, yBot, pz + nz * depth],
+          [px + nx * depth, yTop, pz + nz * depth], [px, yTop, pz],
+          panelCol, ex * s, 0, ez * s);
+      }
+    }
+  }
+}
+
+function addAwnings(detail, edge, floorH, groundY, style, bi) {
+  const { ax, az, bx, bz, len, nx, nz } = edge;
+  const ex = (bx - ax) / len, ez = (bz - az) / len;
+  const nBay = Math.max(1, Math.min(5, Math.floor(len / BAY)));
+  const yMount = groundY + floorH * 0.80;
+  const proj = 0.95, drop = 0.36, valance = 0.20, halfW = 1.42;
+  for (let q = 0; q < nBay; q++) {
+    const h = hash01(bi * 6.1 + q * 3.7 + 2.2);
+    if (style === "commercial" && h < 0.28) continue;
+    const t = (q + 0.5) * (len / nBay);
+    const wx = ax + ex * t, wz = az + ez * t;
+    const col = AWNING_COLS[Math.floor(hash01(bi * 4.3 + q * 1.9) * 5.99) % AWNING_COLS.length];
+    const pL0 = [wx - ex * halfW, yMount, wz - ez * halfW];
+    const pR0 = [wx + ex * halfW, yMount, wz + ez * halfW];
+    const pL1 = [wx - ex * halfW + nx * proj, yMount - drop, wz - ez * halfW + nz * proj];
+    const pR1 = [wx + ex * halfW + nx * proj, yMount - drop, wz + ez * halfW + nz * proj];
+    const nUpX = nx * drop, nUpZ = nz * drop;
+    // sloped canvas (two-sided material)
+    flatQuad(detail, pL0, pR0, pR1, pL1, col, nUpX, proj, nUpZ);
+    // front valance
+    flatQuad(detail, pL1, pR1, [pR1[0], pR1[1] - valance, pR1[2]], [pL1[0], pL1[1] - valance, pL1[2]], col, nx, 0, nz);
+  }
 }
 
 function pickRoofShape(b, rectangularity, area) {
@@ -546,11 +779,13 @@ function addLandmarkDeco(out, lm, p, n, baseY, topY, minX, maxX, minZ, maxZ) {
 }
 
 export function buildBuildings(city, terrain, anisotropy = 8) {
-  const WALL_STYLES = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall"];
+  const WALL_STYLES = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government"];
   const walls = {};
   for (const st of WALL_STYLES) walls[st] = { pos: [], nor: [], uv: [], col: [], idx: [] };
-  const roofPos = [], roofNor = [], roofUv = [], roofCol = [], roofIdx = [];
+  const roofs = { tile: makeBuf(), metal: makeBuf(), flat: makeBuf() };
   const deco = { pos: [], nor: [], uv: [], col: [], idx: [] };
+  const detail = makeBuf();       // structural pieces, always drawn
+  const detailChunks = new Map(); // ornamental pieces, bucketed by location for distance culling
   const shapes = [];
   const grid = new Map();
   const col = new THREE.Color();
@@ -585,8 +820,14 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     const wallH = topY - baseY;
     if (wallH < 0.5) continue;
 
-    const floors = Math.max(1, Math.round(wallH / FLOOR));
-    const vTop = floors / FLOORS_PER_TILE;
+    // Facade rows are anchored to the real ground level (not the buried wall
+    // base) so doors, shopfronts and plinths sit at street level.
+    const groundY = (minH + maxH) * 0.5 + 0.03;
+    const shownFloors = Math.max(1, Math.min(FLOORS_PER_TILE, Math.round((topY - groundY) / FLOOR)));
+    const floorH = Math.max(2.0, (topY - groundY) / shownFloors);
+    const tileH = floorH * FLOORS_PER_TILE;
+    const vBase = (baseY - groundY) / tileH;
+    const vTop = shownFloors / FLOORS_PER_TILE;
 
     col.setHex(b.c);
     if (b.lm && (b.lm.t === "church" || b.lm.t === "chapel" || b.lm.t === "historic" || b.lm.t === "townhall")) {
@@ -627,6 +868,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     const W = walls[facadeStyle] || walls.default;
 
     // ---- walls
+    const wallEdges = [];
     let cum = 0;
     for (let i = 0; i < n; i++) {
       const j = (i + 1) % n;
@@ -637,11 +879,14 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       const nx = dz / len, nz = -dx / len; // outward normal for CCW ring
       const u0 = cum / U_TILE, u1 = (cum + len) / U_TILE;
       cum += len;
+      if (facadeStyle === "apartment" || facadeStyle === "retail" || facadeStyle === "commercial") {
+        wallEdges.push({ ax, az, bx, bz, len, nx, nz });
+      }
 
       const o = W.pos.length / 3;
       W.pos.push(ax, baseY, az, bx, baseY, bz, bx, topY, bz, ax, topY, az);
       W.nor.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
-      W.uv.push(u0, 0, u1, 0, u1, vTop, u0, vTop);
+      W.uv.push(u0, vBase, u1, vBase, u1, vTop, u0, vTop);
       W.col.push(cr, cg, cb, cr, cg, cb, cr, cg, cb, cr, cg, cb);
       // counter-clockwise seen from outside so the geometric normal matches (nx, nz)
       W.idx.push(o, o + 2, o + 1, o, o + 3, o + 2);
@@ -681,7 +926,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
           const o = W.pos.length / 3;
           W.pos.push(ax, baseY, az, bx, baseY, bz, bx, topY, bz, ax, topY, az);
           W.nor.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
-          W.uv.push(u0, 0, u1, 0, u1, vTop, u0, vTop);
+          W.uv.push(u0, vBase, u1, vBase, u1, vTop, u0, vTop);
           W.col.push(cr, cg, cb, cr, cg, cb, cr, cg, cb, cr, cg, cb);
           W.idx.push(o, o + 2, o + 1, o, o + 3, o + 2);
         }
@@ -706,8 +951,9 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
 
     // Roof color: explicit OSM roof:colour > roof:material > heuristic.
     const roofColArr = [cr * 0.92, cg * 0.92, cb * 0.92];
-    const roofNamed = { red:0xb85a4a,brown:0x8b6a55,green:0x6e8a63,grey:0x8f8d88,gray:0x8f8d88,blue:0x6f86a3,black:0x555555,white:0xd8d8d2,orange:0xc47a4a,darkgrey:0x666664,darkgray:0x666664,lightgrey:0xb8b8b2,lightgray:0xb8b8b2,maroon:0x7a3e34,silver:0xbfc3c7,teal:0x6f8f8a,olive:0x7d8260,navy:0x44556f};
-    const roofMatColor = { roof_tiles:0xb45f4a, tile:0xb45f4a, tiles:0xb45f4a, slate:0x5f646a, metal:0x8a8f96, metal_sheet:0x8a8f96, sheet_metal:0x8a8f96, copper:0x7d9a87, tin:0x9aa0a6, zinc:0x9aa0a6, wood:0x8a6a4f, thatch:0x9b8a5a, concrete:0x9a9994, eternit:0x8d8f8a, asbestos:0x8d8f8a, glass:0x9fb6c8, tar_paper:0x5f5f5d, asphalt_shingle:0x6a6a68, gravel:0x8a8a86, plastic:0x9aa3a8, grass:0x7a8e5d };
+    // Soft, dusty roof colours (muted terracotta/slate) instead of saturated primaries.
+    const roofNamed = { red:0xc27a6a,brown:0x9c8371,green:0x8a9d83,grey:0xa5a39e,gray:0xa5a39e,blue:0x8b9cb3,black:0x70706e,white:0xe2e0da,orange:0xcb9370,darkgrey:0x80807d,darkgray:0x80807d,lightgrey:0xc4c3bd,lightgray:0xc4c3bd,maroon:0x93695f,silver:0xc9ccd0,teal:0x88a3a0,olive:0x94987b,navy:0x66758d};
+    const roofMatColor = { roof_tiles:0xc27d6a, tile:0xc27d6a, tiles:0xc27d6a, slate:0x7b8087, metal:0x9ea3aa, metal_sheet:0x9ea3aa, sheet_metal:0x9ea3aa, copper:0x90a99a, tin:0xacb1b7, zinc:0xacb1b7, wood:0x9f8772, thatch:0xaa9c76, concrete:0xacaba6, eternit:0xa0a29d, asbestos:0xa0a29d, glass:0xafc2d2, tar_paper:0x787876, asphalt_shingle:0x80807d, gravel:0x9d9d98, plastic:0xadb5b9, grass:0x91a47b };
     const setRoofHex = (hex) => { const rc = new THREE.Color(hex); roofColArr[0]=rc.r; roofColArr[1]=rc.g; roofColArr[2]=rc.b; };
     let roofColorSet = false;
     if (b.roof && b.roof.c) {
@@ -723,45 +969,95 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     if (!roofColorSet) {
       // Heuristic by kind/shape for the common untagged case.
       const k = b.k || "default";
-      let base = 0x8f8b84; // neutral flat
+      let base = 0x9fa09d; // neutral flat
       if (shape === "gabled" || shape === "hipped" || shape === "pyramidal") {
-        const pick = [0xb45f4a, 0xa95a4a, 0x9e5a48, 0x8c6a58, 0x7f6f66, 0xb06a52][(Math.abs(((b.p?.[0]||0)*10)|0) + ((b.h*10)|0)) % 6];
+        const pick = [0xc47f6d, 0xbd7a6b, 0xb47b6b, 0xa18877, 0x998c82, 0xc28a73][(Math.abs(((b.p?.[0]||0)*10)|0) + ((b.h*10)|0)) % 6];
         base = pick;
-        if (k === "industrial" || k === "warehouse") base = 0x8f9498;
+        if (k === "industrial" || k === "warehouse") base = 0xa3a8ab;
       } else if (shape === "skillion") {
-        base = (k === "industrial" || k === "warehouse") ? 0x8b9096 : 0xa06a56;
+        base = (k === "industrial" || k === "warehouse") ? 0x9fa4a9 : 0xb48c7b;
       } else {
         // flat
-        if (k === "apartments" || k === "commercial" || k === "office" || k === "civic" || k === "hospital" || k === "school" || k === "retail" || k === "mall") base = 0x8d8e8c;
-        else if (k === "industrial" || k === "warehouse" || k === "garage") base = 0x7f8488;
-        else if (k === "shelter") base = 0x9a978d;
-        else base = 0x9a8f86;
+        if (k === "apartments" || k === "commercial" || k === "office" || k === "civic" || k === "hospital" || k === "school" || k === "retail" || k === "mall") base = 0xa7a9a8;
+        else if (k === "industrial" || k === "warehouse" || k === "garage") base = 0x999ea1;
+        else if (k === "shelter") base = 0xb0ada3;
+        else base = 0xb0a59b;
       }
-      if (b.lm && (b.lm.t === "church" || b.lm.t === "chapel")) base = 0xa25745;
-      if (b.lm && b.lm.t === "cultural") base = 0x8a8b8d;
+      if (b.lm && (b.lm.t === "church" || b.lm.t === "chapel")) base = 0xb77b68;
+      if (b.lm && b.lm.t === "cultural") base = 0xa3a4a5;
       setRoofHex(base);
     }
-    const rsShade = 0.90 + hash01(bi * 2.11) * 0.20;
+    const rsShade = 0.94 + hash01(bi * 2.11) * 0.14;
     roofColArr[0] *= rsShade; roofColArr[1] *= rsShade; roofColArr[2] *= rsShade;
 
     const roofH = roofHeightFor(shape, b, m.halfW);
-    const roofOut = { pos: roofPos, nor: roofNor, uv: roofUv, col: roofCol, idx: roofIdx };
-
     const roofLift = 0.12;
+    const bDetail = makeBuf();
     const roofOverhang = 0.35;
-    if (shape === "gabled" && roofH > 0.3) {
-      emitGable(roofOut, p, n, topY + roofLift, roofH, roofColArr, roofOverhang, 0);
-    } else if (shape === "hipped" && roofH > 0.3) {
-      // hipped: gable with ridge inset (approximation)
-      const hip = Math.min(0.95, Math.max(0.35, m.halfW / Math.max(0.1, m.halfL)));
-      emitGable(roofOut, p, n, topY + roofLift, roofH, roofColArr, roofOverhang, Math.min(0.85, hip));
-    } else if (shape === "pyramidal" && roofH > 0.3) {
-      emitPyramidalRoof(roofOut, p, n, topY + roofLift, roofH, roofColArr, roofOverhang);
-    } else if (shape === "skillion" && roofH > 0.3) {
+    const wallColArr = [cr, cg, cb];
+    const fasciaBase = FASCIA_COLS[Math.floor(hash01(bi * 7.7 + 1.3) * 2.99) % FASCIA_COLS.length];
+    const fasciaCol = [fasciaBase[0] * shade, fasciaBase[1] * shade, fasciaBase[2] * shade];
+    const roofMatName = b.roof && b.roof.m ? String(b.roof.m).toLowerCase().trim() : "";
+    const roofKind = shape === "flat"
+      ? "flat"
+      : (METAL_ROOF_MATS.has(roofMatName) || ["industrial", "warehouse", "garage"].includes(b.k || ""))
+        ? "metal" : "tile";
+    const roofOut = roofs[roofKind];
+    const flatTopY = topY + roofLift;
+    const kind = b.k || "default";
+    let fr = null;
+    if (shape !== "flat" && roofH > 0.3) {
       const dir = (hash01(bi * 9.7) < 0.5) ? 1 : -1;
-      emitSkillionRoof(roofOut, p, n, topY + roofLift, roofH, roofColArr, roofOverhang, dir);
+      const effShape = ["gabled", "hipped", "pyramidal", "skillion"].includes(shape) ? shape : "gabled";
+      const uvScale = roofKind === "metal" ? 4.0 : 2.6;
+      fr = emitRoofSurfaces(roofOut, bDetail, p, n, effShape, topY + roofLift, roofH, roofColArr, wallColArr, fasciaCol, roofOverhang, dir, uvScale, detail);
+      const pitched = fpArea >= 40 && fr.hw >= 1.9 && fr.hl >= 1.9;
+      if (pitched && effShape !== "skillion" && kind !== "garage" && kind !== "shelter" &&
+          kind !== "industrial" && kind !== "warehouse" && kind !== "retail" && kind !== "mall" &&
+          hash01(bi * 2.37 + 0.5) < 0.62) {
+        addChimney(bDetail, fr, bi, roofH, 0.9 + hash01(bi * 3.3) * 0.16);
+      }
+      if (pitched && effShape !== "skillion" && roofH >= 0.9 && !b.lm &&
+          (facadeStyle === "residential" || facadeStyle === "apartment" || facadeStyle === "default") &&
+          hash01(bi * 4.91 + 2.37) < 0.34) {
+        addSkylight(bDetail, fr, roofH, topY + roofLift, bi);
+        if (fr.hl - fr.inset > 4.5 && hash01(bi * 9.13 + 1.2) < 0.5) addSkylight(bDetail, fr, roofH, topY + roofLift, bi + 17.3);
+      }
     } else {
-      addFlatRoof(roofOut, contour, topY + roofLift, roofColArr, holeContours.length ? 0 : roofOverhang, holeContours.length ? holeContours : null);
+      addFlatRoof(roofOut, contour, flatTopY, roofColArr, holeContours.length ? holeContours : null);
+      const wantParapet = fpArea >= 60 && !b.lm && kind !== "shelter" && kind !== "church" &&
+        kind !== "chapel" && !(kind === "garage" && fpArea < 120);
+      if (wantParapet) addParapet(bDetail, contour, topY, flatTopY, wallColArr);
+      const clutterKinds = ["apartments", "commercial", "office", "civic", "hospital", "school", "retail", "mall", "industrial", "warehouse"];
+      if (!holeContours.length && fpArea >= 80 && !b.lm &&
+          (clutterKinds.includes(kind) || (kind === "default" && fpArea >= 200))) {
+        const ca = (m.minA + m.maxA) / 2, cp = (m.minP + m.maxP) / 2;
+        const fox = m.cx + m.ax * ca + m.px * cp, foz = m.cz + m.az * ca + m.pz * cp;
+        const flatFr = {
+          m, ox: fox, oz: foz, hl: m.halfL, hw: m.halfW, ridgeY: flatTopY, inset: 0,
+          P: (da, dp, y) => [fox + m.ax * da + m.px * dp, y, foz + m.az * da + m.pz * dp],
+        };
+        addRooftopClutter(bDetail, flatFr, bi, fpArea, wallColArr, flatTopY);
+      }
+    }
+
+    // ---- facade extras: apartment balconies / shop awnings on the longest street-facing wall
+    if (wallEdges.length && (facadeStyle === "apartment" || facadeStyle === "retail" || facadeStyle === "commercial")) {
+      let best = wallEdges[0];
+      for (const e of wallEdges) if (e.len > best.len) best = e;
+      if (best.len >= 5.5) {
+        if (facadeStyle === "apartment") addBalconies(bDetail, best, shownFloors, floorH, groundY, wallColArr, shade, bi);
+        else addAwnings(bDetail, best, floorH, groundY, facadeStyle, bi);
+      }
+    }
+
+    // Bucket this building's ornamental detail by location so it can be
+    // hidden as a whole once the camera is far away.
+    if (bDetail.idx.length) {
+      const key = Math.floor(m.cx / DETAIL_CHUNK) + "," + Math.floor(m.cz / DETAIL_CHUNK);
+      let buf = detailChunks.get(key);
+      if (!buf) detailChunks.set(key, (buf = makeBuf()));
+      appendBuf(buf, bDetail);
     }
 
     // ---- collision footprint
@@ -821,6 +1117,8 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     const tex = facadeSet[st] || facadeSet.default;
     const wallMat = new THREE.MeshStandardMaterial({
       map: tex.map,
+      bumpMap: tex.bumpMap,
+      bumpScale: st === "historic" ? 1.05 : st === "garage" ? 0.9 : 0.8,
       emissiveMap: tex.emissiveMap,
       emissive: new THREE.Color(0xffffff),
       emissiveIntensity: 0,
@@ -830,16 +1128,35 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       side: THREE.DoubleSide,
     });
     wallMat.onBeforeCompile = (shader) => {
+      shader.uniforms.glassMap = { value: tex.glassMap };
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vBldWorldPos;")
         .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvBldWorldPos = worldPosition.xyz;");
       shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vBldWorldPos;")
+        .replace("#include <common>", "#include <common>\nvarying vec3 vBldWorldPos;\nuniform sampler2D glassMap;")
         .replace(
           "#include <emissivemap_fragment>",
           `#include <emissivemap_fragment>
            float litHash = fract(sin(dot(floor(vBldWorldPos.xz / 10.0), vec2(12.9898, 78.233))) * 43758.5453);
-           totalEmissiveRadiance *= step(0.38, litHash);`
+           totalEmissiveRadiance *= step(0.38, litHash);
+           // Glossy window glass up close: cheap sky reflection with fresnel,
+           // faded out past ~30 m so it costs nothing at city scale.
+           float camDist = distance(cameraPosition, vBldWorldPos);
+           float nearFade = 1.0 - smoothstep(20.0, 30.0, camDist);
+           if (nearFade > 0.0) {
+             float glassMask = texture2D(glassMap, vMapUv).r;
+             if (glassMask > 0.05) {
+               vec3 Vw = normalize(cameraPosition - vBldWorldPos);
+               vec3 Nw = normalize((vec4(normalize(vNormal), 0.0) * viewMatrix).xyz);
+               if (dot(Nw, Vw) < 0.0) Nw = -Nw;
+               float fres = pow(1.0 - clamp(dot(Nw, Vw), 0.0, 1.0), 3.0);
+               vec3 R = reflect(-Vw, Nw);
+               vec3 sky = mix(vec3(0.28, 0.34, 0.42), vec3(0.72, 0.82, 0.95), clamp(R.y * 1.6 + 0.25, 0.0, 1.0));
+               vec3 gloss = sky * (0.45 + 0.55 * fres);
+               gloss += vec3(0.95, 0.88, 0.72) * pow(max(R.y, 0.0), 16.0) * 0.25;
+               diffuseColor.rgb = mix(diffuseColor.rgb, gloss, glassMask * nearFade * 0.75);
+             }
+           }`
         );
     };
     wallMat.customProgramCacheKey = () => "bld-night-lit";
@@ -855,26 +1172,79 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   const wallMesh = wallMeshes[0] || null;
   const wallMat = wallMats[0] || null;
 
+  const roofSet = makeRoofMaps(anisotropy);
+  const roofMeshes = [];
   let roofMesh = null;
-  if (roofIdx.length) {
+  let roofTriangles = 0;
+  for (const kind of ["tile", "metal", "flat"]) {
+    const R = roofs[kind];
+    if (!R.idx.length) continue;
     const roofGeo = new THREE.BufferGeometry();
-    roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(roofPos, 3));
-    roofGeo.setAttribute("normal", new THREE.Float32BufferAttribute(roofNor, 3));
-    roofGeo.setAttribute("uv", new THREE.Float32BufferAttribute(roofUv, 2));
-    roofGeo.setAttribute("color", new THREE.Float32BufferAttribute(roofCol, 3));
-    roofGeo.setIndex(roofIdx);
+    roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(R.pos, 3));
+    roofGeo.setAttribute("normal", new THREE.Float32BufferAttribute(R.nor, 3));
+    roofGeo.setAttribute("uv", new THREE.Float32BufferAttribute(R.uv, 2));
+    roofGeo.setAttribute("color", new THREE.Float32BufferAttribute(R.col, 3));
+    roofGeo.setIndex(R.idx);
     roofGeo.computeBoundingSphere();
+    const tex = roofSet[kind] || roofSet.tile;
     const roofMat = new THREE.MeshStandardMaterial({
-      map: makeRoofTexture(anisotropy),
+      map: tex.map,
+      bumpMap: tex.bumpMap,
+      bumpScale: kind === "tile" ? 1.15 : kind === "metal" ? 0.95 : 1.0,
       vertexColors: true,
-      roughness: 0.96,
-      metalness: 0.0,
+      roughness: kind === "metal" ? 0.55 : kind === "flat" ? 0.97 : 0.93,
+      metalness: kind === "metal" ? 0.22 : 0.0,
       side: THREE.DoubleSide,
     });
-    roofMesh = new THREE.Mesh(roofGeo, roofMat);
-    roofMesh.castShadow = true;
-    roofMesh.receiveShadow = true;
-    roofMesh.name = "building-roofs";
+    const mesh = new THREE.Mesh(roofGeo, roofMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.name = "building-roofs-" + kind;
+    roofMeshes.push(mesh);
+    if (!roofMesh) roofMesh = mesh;
+    roofTriangles += R.idx.length / 3;
+  }
+
+  let detailMesh = null;
+  const detailChunkMeshes = [];
+  let detailTriangles = detail.idx.length / 3;
+  if (detail.idx.length || detailChunks.size) {
+    const dMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    });
+    const makeDetailGeo = (buf) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(buf.pos, 3));
+      g.setAttribute("normal", new THREE.Float32BufferAttribute(buf.nor, 3));
+      g.setAttribute("uv", new THREE.Float32BufferAttribute(buf.uv, 2));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(buf.col, 3));
+      g.setIndex(buf.idx);
+      g.computeBoundingSphere();
+      return g;
+    };
+    if (detail.idx.length) {
+      detailMesh = new THREE.Mesh(makeDetailGeo(detail), dMat);
+      detailMesh.castShadow = true;
+      detailMesh.receiveShadow = true;
+      detailMesh.name = "building-details-structural";
+    }
+    for (const [key, buf] of detailChunks) {
+      const g = makeDetailGeo(buf);
+      const mesh = new THREE.Mesh(g, dMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.name = "building-details-" + key;
+      mesh.userData.center = g.boundingSphere.center.clone();
+      mesh.userData.radius = g.boundingSphere.radius;
+      // Static world-space geometry: skip the per-frame matrix compose.
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      detailChunkMeshes.push(mesh);
+      detailTriangles += buf.idx.length / 3;
+    }
   }
 
   let landmarkMesh = null;
@@ -903,8 +1273,18 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     wallMat,
     wallMats,
     roofMesh,
+    roofMeshes,
+    detailMesh,
+    detailChunkMeshes,
     landmarkMesh,
     collision: { shapes, grid, cell: COLLISION_CELL },
-    stats: { buildings: shapes.length, wallVertices: totalWallVerts, wallTriangles: totalWallTris, landmarks: deco.idx.length / 3 },
+    stats: {
+      buildings: shapes.length,
+      wallVertices: totalWallVerts,
+      wallTriangles: totalWallTris,
+      roofTriangles,
+      detailTriangles,
+      landmarks: deco.idx.length / 3,
+    },
   };
 }

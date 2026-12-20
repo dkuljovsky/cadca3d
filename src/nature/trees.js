@@ -166,6 +166,177 @@ export function treeColor(kind, hue, r, spring) {
   return c;
 }
 
+// ------------------------------------------------------------------ impostors
+// Baked billboard textures from real tree models (treeImpostors.js). Each
+// variant is mapped onto 2-4 crossed planes at almost the same cost as the
+// old procedural leaf cards.
+
+function makeImpostorGeometries(v) {
+  if (v.loGeo && v.hiGeo) return { lo: v.loGeo, hi: v.hiGeo };
+  const { side, baseY } = v;
+  const planes = (angles) =>
+    angles.map((a) => {
+      const g = new THREE.PlaneGeometry(side, side);
+      g.rotateY(a);
+      g.translate(0, baseY + side * 0.5, 0);
+      return g;
+    });
+  const lo = mergeGeometries(planes([0, Math.PI / 2]));
+  const hi = mergeGeometries(planes([Math.PI / 4, (3 * Math.PI) / 4]));
+  for (const g of [lo, hi]) {
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+  }
+  v.loGeo = lo;
+  v.hiGeo = hi;
+  return { lo, hi };
+}
+
+function makeImpostorMat(v, detail) {
+  const key = detail ? "hiMat" : "loMat";
+  if (v[key]) return v[key];
+  const mat = new THREE.MeshStandardMaterial({
+    map: v.texture,
+    color: 0xffffff,
+    roughness: 0.97,
+    metalness: 0,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    // Faint self-albedo fill so the shaded crossed plane doesn't go near-black;
+    // intensity is driven per time-of-day from main.js.
+    emissiveMap: v.texture,
+    emissive: new THREE.Color(0xd2d8cc),
+    emissiveIntensity: 0.24,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vTreePlaneN;\nvarying vec3 vTreeShadeN;" +
+          (detail ? "\nvarying float vTreeDist;" : ""),
+      )
+      .replace(
+        "#include <beginnormal_vertex>",
+        `#include <beginnormal_vertex>
+         // View-space plane normal (for the edge-on fade) and a shared up
+         // normal for shading, so both crossed planes light identically and
+         // no seam shows where they intersect.
+         vTreePlaneN = normalize(normalMatrix * objectNormal);
+         vTreeShadeN = normalize(normalMatrix * vec3(0.0, 1.0, 0.0));`,
+      );
+    if (detail) {
+      shader.vertexShader = shader.vertexShader.replace(
+        "#include <worldpos_vertex>",
+        "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);",
+      );
+    }
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <common>",
+      "#include <common>\nvarying vec3 vTreePlaneN;\nvarying vec3 vTreeShadeN;" +
+        (detail ? "\nvarying float vTreeDist;" : ""),
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <normal_fragment_maps>",
+      `#include <normal_fragment_maps>
+       // Hide crossed planes seen almost edge-on: they would only draw a thin
+       // vertical sliver across the crown. The other planes cover the tree.
+       float treePlaneNdv = abs(dot(normalize(vTreePlaneN), normalize(vViewPosition)));
+       if (treePlaneNdv < 0.32) discard;
+       normal = normalize(vTreeShadeN);
+       ${detail ? "if (vTreeDist > 100.0) discard;" : ""}`,
+    );
+  };
+  mat.customProgramCacheKey = () => (detail ? "tree-impostor-hi" : "tree-impostor-lo");
+  v[key] = mat;
+  return mat;
+}
+
+// Baked textures already carry the species' colour, so only apply subtle
+// multiplicative variation instead of the dark HSL colours used for the
+// greyscale procedural leaf cards.
+function impostorTint(kind, hue, r, spring) {
+  const c = new THREE.Color();
+  const v = 0.95 + hue * 0.13;
+  let rr = v,
+    gg = v,
+    bb = v;
+  if (kind === "deciduous") {
+    rr *= 0.96 + r * 0.08;
+    bb *= 0.86 + hue * 0.10;
+    if (spring) {
+      rr *= 1.06;
+      gg *= 1.02;
+      bb *= 0.84;
+    }
+  } else if (kind === "pine") {
+    rr *= 0.98;
+    gg *= 0.99;
+    bb *= 0.88;
+  } else {
+    rr *= 0.95;
+    gg *= 0.97;
+    bb *= 0.86;
+  }
+  c.setRGB(rr, gg, bb);
+  return c;
+}
+
+function addImpostorKind(group, prefix, kind, arr, variants) {
+  if (!arr.length || !variants?.length) return 0;
+  const n = variants.length;
+  const buckets = Array.from({ length: n }, () => []);
+  for (const t of arr) {
+    let idx = Math.floor(t.hue * n) % n;
+    if (idx < 0) idx = 0;
+    buckets[idx].push(t);
+  }
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  let total = 0;
+  for (let vi = 0; vi < n; vi++) {
+    const list = buckets[vi];
+    if (!list.length) continue;
+    const v = variants[vi];
+    const geos = makeImpostorGeometries(v);
+    const foliageLo = new THREE.InstancedMesh(
+      geos.lo,
+      makeImpostorMat(v, false),
+      list.length,
+    );
+    const foliageHi = new THREE.InstancedMesh(
+      geos.hi,
+      makeImpostorMat(v, true),
+      list.length,
+    );
+    foliageLo.name = `${prefix}-crowns-${kind}-${vi}-lo`;
+    foliageHi.name = `${prefix}-crowns-${kind}-${vi}-hi`;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      dummy.position.set(t.x, t.y - 0.1, t.z);
+      dummy.rotation.set(t.leanX, t.rot, t.leanZ);
+      dummy.scale.set(t.h * t.wide, t.h * t.tall, t.h * t.wide);
+      dummy.updateMatrix();
+      foliageLo.setMatrixAt(i, dummy.matrix);
+      foliageHi.setMatrixAt(i, dummy.matrix);
+      color.copy(impostorTint(kind, t.hue, t.r, t.spring));
+      foliageLo.setColorAt(i, color);
+      foliageHi.setColorAt(i, color);
+    }
+    for (const m of [foliageLo, foliageHi]) {
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      m.computeBoundingSphere();
+      m.castShadow = false;
+      m.receiveShadow = true;
+      m.frustumCulled = true;
+    }
+    group.add(foliageLo, foliageHi);
+    total += list.length;
+  }
+  return total;
+}
+
+
 /**
  * Fills forest & scrub polygons with instanced trees.
  * opts: { collision, maxTrees } — collision is the building collision grid
@@ -180,46 +351,86 @@ export function treeColor(kind, hue, r, spring) {
  * Trees near town get a much larger share of the budget; woods far from the
  * centre get fewer, larger trees so hillsides still read as closed canopy.
  */
+﻿// ------------------------------------------------------------------ streaming forest
+// Forest trees are generated per 250 m chunk around the camera instead of being
+// pre-placed over the whole 180 km2 map. That allows a real forest density
+// (~180 trees/ha) while only keeping a ~700 m radius resident: roughly 25k
+// trees, a few MB of instance data. Each chunk has a cheap impostor LOD and a
+// full-detail LOD that only draws within ~100 m.
+
+const TREE_CHUNK = 250;          // m, chunk size
+const TREE_LOAD_RADIUS = 700;    // m, chunks generated around the camera
+const TREE_KEEP_RADIUS = 850;    // m, unload beyond this (hysteresis)
+const TREE_MAX_DENSITY = 180;    // trees per hectare used to size candidate sampling
+
+function makeFoliageMat(kind, detail, leafTex) {
+  const mat = new THREE.MeshStandardMaterial({
+    map: leafTex[kind],
+    color: 0xffffff,
+    roughness: 0.98,
+    metalness: 0,
+    alphaTest: detail ? 0.45 : 0.5,
+    side: THREE.DoubleSide,
+  });
+  if (detail) {
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
+        .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
+        .replace(
+          "#include <alphatest_fragment>",
+          "#include <alphatest_fragment>\nif (vTreeDist > 100.0) discard;"
+        );
+    };
+  }
+  return mat;
+}
+
 export function buildTrees(city, terrain, opts = {}) {
-  const { collision = null, maxTrees = 180000, chm = null } =
+  const { collision = null, maxTrees = 180000, chm = null, impostors = null } =
     typeof opts === "number" ? { maxTrees: opts } : (opts || {});
   const types = city.meta.greenTypes;
   const forests = [];
-  const kinds = []; // 1=forest, 0=scrub, 2=urban green (park/garden/orchard/grass/cemetery/meadow)
+  const kinds = []; // 1=forest, 0=scrub, 2=urban green, 3=sparse yard / cemetery
+  const meadowPolys = []; // open ground: never plant generated trees here
   const church = (city.landmarks || []).find((l) => l.t === "church");
   for (const g of city.greens) {
     const t = types[g.k];
     if (t === "forest") { forests.push(g.p); kinds.push(1); }
     else if (t === "scrub") { forests.push(g.p); kinds.push(0); }
-    else if (t === "park" || t === "garden" || t === "orchard" || t === "grass" || t === "cemetery" || t === "meadow") {
-      // Main church yard: keep source green but plant fewer trees (no custom fence/props).
+    else if (t === "meadow") { meadowPolys.push(g.p); }
+    // Parks, gardens, orchards and cemeteries keep a sparse, park-like planting.
+    else if (t === "park" || t === "garden" || t === "orchard" || t === "grass" || t === "cemetery") {
       let sparseYard = false;
       if (church && (t === "park" || t === "grass" || t === "garden" || t === "cemetery")) {
         const [cx, cz] = polyCentroid(g.p);
         if (Math.hypot(cx - church.x, cz - church.z) < 60 && Math.abs(ringArea(g.p)) < 12000 && pointInPoly(church.x, church.z, g.p)) sparseYard = true;
       }
       const isCemetery = t === "cemetery";
-      forests.push(g.p); kinds.push((sparseYard || isCemetery) ? 3 : 2);
+      forests.push(g.p);
+      kinds.push((sparseYard || isCemetery) ? 3 : 2);
     }
   }
   if (!forests.length) return null;
 
   const index = buildPolyIndex(forests, 250);
+  // Separate index for meadows: OSM landuse often overlaps (a meadow inside a
+  // forest polygon), and a meadow should stay completely open regardless.
+  const meadowIndex = meadowPolys.length ? buildPolyIndex(meadowPolys, 250) : null;
+  const inMeadow = (x, z) => {
+    const cand = meadowIndex && meadowIndex.candidates(x, z);
+    if (!cand) return false;
+    for (let q = 0; q < cand.length; q++) {
+      const qi = cand[q];
+      const bb = meadowIndex.boxes[qi];
+      if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+      if (pointInPoly(x, z, meadowPolys[qi])) return true;
+    }
+    return false;
+  };
   const centre = city.meta.lookAt || [0, 0];
-  const weights = forests.map((p, i) => {
-    const b = index.boxes[i];
-    const dx = (b.minX + b.maxX) / 2 - centre[0], dz = (b.minZ + b.maxZ) / 2 - centre[1];
-    const d = Math.hypot(dx, dz);
-    const dW = 1 + 10 / (1 + (d / 2100) * (d / 2100));
-    const area = Math.abs(ringArea(p));
-    if (kinds[i] === 1) return area * dW * 1.35; // dense forest canopy
-    if (kinds[i] === 0) return area * dW * 0.55;
-    // urban greens: visible but not as dense as forest
-    const urbanDensity = kinds[i] === 3 ? 0.10 : 0.32; // main church yard: fewer trees
-    return area * dW * urbanDensity;
-  });
-  const totalWeight = weights.reduce((a, b) => a + b, 0);
-  const rng = mulberry32(20261217);
 
   const lineGrid = new Map();
   const addLine = (p, halfW) => {
@@ -243,7 +454,7 @@ export function buildTrees(city, terrain, opts = {}) {
   };
   const classes = city.meta.roadClasses;
   for (const r of city.roads) {
-    if (r.tu) continue; // tunnel is underground; surface above stays natural
+    if (r.tu) continue;
     const cls = classes[r.k];
     if (!cls) continue;
     const hw = (r.w || cls.width) / 2;
@@ -282,8 +493,8 @@ export function buildTrees(city, terrain, opts = {}) {
     if (!cand) return false;
     for (let q = 0; q < cand.length; q++) {
       const pi = cand[q];
-      const b = exclIndex.boxes[pi];
-      if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
+      const bb = exclIndex.boxes[pi];
+      if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
       if (pointInPoly(x, z, exclPolys[pi])) return true;
     }
     return false;
@@ -315,43 +526,63 @@ export function buildTrees(city, terrain, opts = {}) {
     return false;
   };
 
-  const lists = { spruce: [], pine: [], deciduous: [] };
+  // Forest stays dense; everything else is a third of the previous rate so
+  // parks and scrub read as open landscape with occasional trees.
+  const densityFor = (k) => (k === 1 ? 180 : k === 0 ? 22 : k === 3 ? 2.5 : 8);
+  const variantsByKind = impostors?.byKind || null;
+  const geos = makeTreeGeometries();
+  const leafTex = {
+    deciduous: makeLeafTexture("deciduous"),
+    spruce: makeLeafTexture("spruce"),
+    pine: makeLeafTexture("spruce"),
+  };
 
-  for (let i = 0; i < forests.length; i++) {
-    const want = Math.round((maxTrees * weights[i]) / totalWeight);
-    if (want < 1) continue;
-    const b = index.boxes[i];
-    const bw = b.maxX - b.minX, bd = b.maxZ - b.minZ;
-    const p = forests[i];
-    const scrub = kinds[i] === 0;
-    const urbanGreen = kinds[i] === 2 || kinds[i] === 3;
-    const sparseYard = kinds[i] === 3;
-    let placed = 0, tries = 0;
-    const maxTries = want * 22 + 60;
-    while (placed < want && tries < maxTries) {
-      tries++;
-      const x = b.minX + rng() * bw, z = b.minZ + rng() * bd;
-      const clump = smoothNoise(x, z, 95, 3.1) * 0.62 + smoothNoise(x, z, 31, 17.7) * 0.38;
-      // Keep forests dense (relief.sk-like closed canopy), with only small natural clearings.
-      if (!urbanGreen && clump < 0.12 && rng() > 0.45) continue;
-      if (urbanGreen && clump < (sparseYard ? 0.55 : 0.28) && rng() > (sparseYard ? 0.18 : 0.55)) continue; // sparser, park-like groups
-      if (!pointInPoly(x, z, p)) continue;
+  const group = new THREE.Group();
+  group.name = "trees";
+  const chunks = new Map();
+  let loadedTrees = 0;
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+
+  const buildChunk = (cx, cz) => {
+    const key = cx + "," + cz;
+    const seed = ((cx * 73856093) ^ (cz * 19349663) ^ 0x9e3779b9) >>> 0;
+    const rng = mulberry32(seed || 1);
+    const lists = { spruce: [], pine: [], deciduous: [] };
+    const x0 = cx * TREE_CHUNK, z0 = cz * TREE_CHUNK;
+    const tries = Math.round(TREE_MAX_DENSITY * (TREE_CHUNK / 100) * (TREE_CHUNK / 100));
+    for (let i = 0; i < tries; i++) {
+      const x = x0 + rng() * TREE_CHUNK, z = z0 + rng() * TREE_CHUNK;
+      const cand = index.candidates(x, z);
+      let pi = -1;
+      if (cand) {
+        for (let q = 0; q < cand.length; q++) {
+          const qi = cand[q];
+          const bb = index.boxes[qi];
+          if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+          if (pointInPoly(x, z, forests[qi])) { pi = qi; break; }
+        }
+      }
+      if (pi < 0) continue;
+      if (inMeadow(x, z)) continue;
+      const ki = kinds[pi];
+      if (rng() * TREE_MAX_DENSITY >= densityFor(ki)) continue;
       if (blockedByLine(x, z) || blockedByPoly(x, z) || blockedByBuilding(x, z)) continue;
 
+      const urbanGreen = ki === 2 || ki === 3;
+      const scrub = ki === 0;
       const dTown = Math.hypot(x - centre[0], z - centre[1]);
       const far = Math.min(1, Math.max(0, (dTown - 1200) / 5200));
       let kind = pickTreeKind(rng, scrub, far);
       if (urbanGreen) kind = rng() < 0.82 ? "deciduous" : (rng() < 0.5 ? "pine" : "spruce");
-      // LiDAR CHM (canopy height above ground) when available; fallback to procedural.
       const chmH = chm ? chm.sample(x, z) : 0;
       let h;
       if (chmH > 2.5) {
         const jitter = 0.82 + rng() * 0.36;
         h = Math.max(3.5, Math.min(42, chmH * jitter));
-        // CHM hints at conifers when tall/narrow? keep kind but bias very tall forests to conifers
         if (!urbanGreen && h > 18 && kind === "deciduous" && rng() < 0.35) kind = "spruce";
       } else {
-        const baseH = (scrub ? 4.8 : (kind === "deciduous" ? 8.4 : 10.5)) + clump * 6.5 + rng() * 4.0;
+        const baseH = (scrub ? 4.8 : (kind === "deciduous" ? 8.4 : 10.5)) + rng() * 6.5 + rng() * 4.0;
         h = (urbanGreen ? Math.min(baseH, 12.5) * (0.78 + rng() * 0.28) : baseH * (1 + far * 0.65)) * (kind === "deciduous" ? 0.86 : 1);
       }
       const spring = kind === "deciduous" && rng() > 0.76;
@@ -364,124 +595,127 @@ export function buildTrees(city, terrain, opts = {}) {
         leanZ: (rng() - 0.5) * 0.05,
         hue: rng(), r: rng(), spring,
       });
-      placed++;
     }
-  }
 
-  const geos = makeTreeGeometries();
-  const group = new THREE.Group();
-  group.name = "trees";
-  const dummy = new THREE.Object3D();
-  const color = new THREE.Color();
-  let treeTotal = 0;
-
-  const leafTex = {
-    deciduous: makeLeafTexture("deciduous"),
-    spruce: makeLeafTexture("spruce"),
-    pine: makeLeafTexture("spruce"),
-  };
-
-  const addKind = (kind, geoLo, geoHi, trunkGeo, trunkScale) => {
-    const arr = lists[kind];
-    if (!arr.length) return;
-
-    const makeFoliageMat = (detail) => {
-      const mat = new THREE.MeshStandardMaterial({
-        map: leafTex[kind],
-        color: 0xffffff,
-        roughness: 0.98,
-        metalness: 0,
-        alphaTest: detail ? 0.45 : 0.5,
-        side: THREE.DoubleSide,
-      });
-      if (detail) {
-        mat.onBeforeCompile = (shader) => {
-          shader.vertexShader = shader.vertexShader
-            .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
-            .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);");
-          shader.fragmentShader = shader.fragmentShader
-            .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
-            .replace(
-              "#include <alphatest_fragment>",
-              "#include <alphatest_fragment>\nif (vTreeDist > 260.0) discard;"
-            );
-        };
+    const entry = { cx, cz, meshes: [], lod: [], count: 0 };
+    for (const kind of ["spruce", "pine", "deciduous"]) {
+      const arr = lists[kind];
+      if (!arr.length) continue;
+      let loGeo, hiGeo, loMat, hiMat;
+      const variants = variantsByKind?.[kind];
+      if (variants?.length) {
+        const pick = hash01(cx * 91.7 + cz * 311.3 + kind.length * 17.1);
+        const v = variants[Math.floor(pick * variants.length) % variants.length];
+        const g = makeImpostorGeometries(v);
+        loGeo = g.lo; hiGeo = g.hi;
+        loMat = makeImpostorMat(v, false);
+        hiMat = makeImpostorMat(v, true);
+      } else {
+        loGeo = geos.lo[kind]; hiGeo = geos.hi[kind];
+        loMat = makeFoliageMat(kind, false, leafTex);
+        hiMat = makeFoliageMat(kind, true, leafTex);
       }
-      return mat;
-    };
-
-    const trunkMat = new THREE.MeshStandardMaterial({
-      color: kind === "deciduous" ? 0x5a4635 : 0x4a3a2a,
-      roughness: 1,
-    });
-    // LOD-lite: hide trunk details at distance to save fill/overdraw.
-    trunkMat.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader
-        .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
-        .replace(
-          "#include <worldpos_vertex>",
-          "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);"
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
-        .replace(
-          "#include <dithering_fragment>",
-          "#include <dithering_fragment>\nif (vTreeDist > 220.0) discard;"
-        );
-    };
-
-    const foliageLo = new THREE.InstancedMesh(geoLo, makeFoliageMat(false), arr.length);
-    const foliageHi = new THREE.InstancedMesh(geoHi, makeFoliageMat(true), arr.length);
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, arr.length);
-    foliageLo.name = `tree-crowns-${kind}-lo`;
-    foliageHi.name = `tree-crowns-${kind}-hi`;
-    trunks.name = `tree-trunks-${kind}`;
-
-    for (let i = 0; i < arr.length; i++) {
-      const t = arr[i];
-      dummy.position.set(t.x, t.y - 0.1, t.z);
-      dummy.rotation.set(t.leanX, t.rot, t.leanZ);
-      dummy.scale.set(t.h * t.wide, t.h * t.tall, t.h * t.wide);
-      dummy.updateMatrix();
-      foliageLo.setMatrixAt(i, dummy.matrix);
-      foliageHi.setMatrixAt(i, dummy.matrix);
-      const c = treeColor(kind, t.hue, t.r, t.spring);
-      foliageLo.setColorAt(i, c);
-      foliageHi.setColorAt(i, c);
-
-      dummy.position.set(t.x, t.y - 0.05, t.z);
-      dummy.rotation.set(t.leanX * 0.5, t.rot, t.leanZ * 0.5);
-      dummy.scale.set(t.h * trunkScale, t.h * (kind === "deciduous" ? 0.95 : 1), t.h * trunkScale);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(i, dummy.matrix);
-      color.setRGB(0.23 + t.r * 0.06, 0.17 + t.r * 0.04, 0.12 + t.r * 0.03);
-      trunks.setColorAt(i, color);
+      const lo = new THREE.InstancedMesh(loGeo, loMat, arr.length);
+      const hi = new THREE.InstancedMesh(hiGeo, hiMat, arr.length);
+      lo.name = "tree-crowns-" + kind + "-" + cx + "-" + cz + "-lo";
+      hi.name = "tree-crowns-" + kind + "-" + cx + "-" + cz + "-hi";
+      let mnx = Infinity, mny = Infinity, mnz = Infinity, mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
+      for (let i = 0; i < arr.length; i++) {
+        const t = arr[i];
+        dummy.position.set(t.x, t.y - 0.1, t.z);
+        dummy.rotation.set(t.leanX, t.rot, t.leanZ);
+        dummy.scale.set(t.h * t.wide, t.h * t.tall, t.h * t.wide);
+        dummy.updateMatrix();
+        lo.setMatrixAt(i, dummy.matrix);
+        hi.setMatrixAt(i, dummy.matrix);
+        color.copy(impostorTint(kind, t.hue, t.r, t.spring));
+        lo.setColorAt(i, color);
+        hi.setColorAt(i, color);
+        if (t.x < mnx) mnx = t.x; if (t.x > mxx) mxx = t.x;
+        if (t.z < mnz) mnz = t.z; if (t.z > mxz) mxz = t.z;
+        if (t.y < mny) mny = t.y; if (t.y + t.h * 1.4 > mxy) mxy = t.y + t.h * 1.4;
+      }
+      for (const m of [lo, hi]) {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        m.computeBoundingSphere();
+        m.castShadow = false;
+        m.receiveShadow = true;
+        m.frustumCulled = true;
+      }
+      group.add(lo, hi);
+      entry.meshes.push(lo, hi);
+      entry.count += arr.length;
+      entry.lod.push({
+        lo, hi,
+        center: new THREE.Vector3((mnx + mxx) / 2, (mny + mxy) / 2, (mnz + mxz) / 2),
+        radius: 0.5 * Math.hypot(mxx - mnx, mxy - mny, mxz - mnz) + 2,
+      });
     }
-
-    for (const m of [foliageLo, foliageHi, trunks]) {
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-      m.computeBoundingSphere();
-      m.castShadow = false;
-      m.receiveShadow = m !== trunks;
-      m.frustumCulled = true;
-    }
-    group.add(foliageLo, foliageHi, trunks);
-    treeTotal += arr.length;
+    chunks.set(key, entry);
+    loadedTrees += entry.count;
   };
 
-  addKind("spruce", geos.lo.spruce, geos.hi.spruce, geos.trunkConifer, 0.14);
-  addKind("pine", geos.lo.pine, geos.hi.pine, geos.trunkConifer, 0.13);
-  addKind("deciduous", geos.lo.deciduous, geos.hi.deciduous, geos.trunkDeciduous, 0.16);
+  const disposeChunk = (key) => {
+    const entry = chunks.get(key);
+    if (!entry) return;
+    for (const m of entry.meshes) {
+      group.remove(m);
+      m.dispose();
+    }
+    chunks.delete(key);
+    loadedTrees -= entry.count;
+  };
 
-  group.userData.count = treeTotal;
-  group.userData.chunks = Object.keys(lists).filter((k) => lists[k].length).length;
+  const update = (camera, budgetMs = 5) => {
+    const px = camera.position.x, py = camera.position.y, pz = camera.position.z;
+    const ccx = Math.floor(px / TREE_CHUNK), ccz = Math.floor(pz / TREE_CHUNK);
+    for (const [key, entry] of chunks) {
+      const ex = (entry.cx + 0.5) * TREE_CHUNK, ez = (entry.cz + 0.5) * TREE_CHUNK;
+      if (Math.hypot(ex - px, ez - pz) > TREE_KEEP_RADIUS) disposeChunk(key);
+    }
+    const t0 = performance.now();
+    const R = Math.ceil(TREE_LOAD_RADIUS / TREE_CHUNK);
+    const missing = [];
+    for (let dz = -R; dz <= R; dz++) {
+      for (let dx = -R; dx <= R; dx++) {
+        const cx = ccx + dx, cz = ccz + dz;
+        if (Math.hypot((cx + 0.5) * TREE_CHUNK - px, (cz + 0.5) * TREE_CHUNK - pz) > TREE_LOAD_RADIUS) continue;
+        const key = cx + "," + cz;
+        if (!chunks.has(key)) missing.push([dx * dx + dz * dz, cx, cz]);
+      }
+    }
+    if (missing.length) {
+      missing.sort((a, b) => a[0] - b[0]);
+      for (const [, cx, cz] of missing) {
+        if (loadedTrees >= maxTrees) break;
+        if (performance.now() - t0 > budgetMs) break;
+        buildChunk(cx, cz);
+      }
+    }
+    for (const entry of chunks.values()) {
+      for (const l of entry.lod) {
+        const dx = l.center.x - px, dy = l.center.y - py, dz = l.center.z - pz;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - l.radius;
+        l.hi.visible = d < (l.hi.visible ? 140 : 100);
+        l.lo.visible = true;
+      }
+    }
+    group.userData.count = loadedTrees;
+    group.userData.chunks = chunks.size;
+  };
+
+  // Preload the resident ring around the spawn before the first frame.
+  const spawn = city.meta.spawn;
+  update({ position: { x: spawn[0], y: terrain.heightAt(spawn[0], spawn[1]) + 1.7, z: spawn[1] } }, Infinity);
+  group.userData.update = update;
+  group.userData.streaming = true;
   return group;
 }
 
 
 export function buildPointTrees(city, terrain, opts = {}) {
-  const { collision = null, maxTrees = 15000, chm = null } = typeof opts === "number" ? { maxTrees: opts } : (opts || {});
+  const { collision = null, maxTrees = 15000, chm = null, impostors = null } = typeof opts === "number" ? { maxTrees: opts } : (opts || {});
   const pts = [];
   for (const p of (city.treePoints || [])) {
     if (!p || p.length < 2) continue;
@@ -570,6 +804,11 @@ export function buildPointTrees(city, terrain, opts = {}) {
   const addKind = (kind, geoLo, geoHi, trunkGeo, trunkScale) => {
     const arr = lists[kind];
     if (!arr.length) return;
+    const variants = impostors?.byKind?.[kind];
+    if (variants?.length) {
+      treeTotal += addImpostorKind(group, "osm-tree", kind, arr, variants);
+      return;
+    }
     const makeFoliageMat = (detail) => {
       const mat = new THREE.MeshStandardMaterial({
         map: leafTex[kind],
@@ -586,7 +825,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
             .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);");
           shader.fragmentShader = shader.fragmentShader
             .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
-            .replace("#include <alphatest_fragment>", "#include <alphatest_fragment>\nif (vTreeDist > 260.0) discard;");
+            .replace("#include <alphatest_fragment>", "#include <alphatest_fragment>\nif (vTreeDist > 100.0) discard;");
         };
       }
       return mat;
@@ -598,7 +837,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
         .replace("#include <worldpos_vertex>", "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);");
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nvarying float vTreeDist;")
-        .replace("#include <dithering_fragment>", "#include <dithering_fragment>\nif (vTreeDist > 220.0) discard;");
+        .replace("#include <dithering_fragment>", "#include <dithering_fragment>\nif (vTreeDist > 100.0) discard;");
     };
 
     const foliageLo = new THREE.InstancedMesh(geoLo, makeFoliageMat(false), arr.length);

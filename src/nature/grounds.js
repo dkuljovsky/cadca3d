@@ -197,16 +197,12 @@ export function buildSwimmingPools(city, terrain) {
 export function buildRunningTracks(city, terrain) {
   const items = city.runningTracks || [];
   if (!items.length) return null;
-  const pos = [], uv = [], col = [], idx = [];
-  const c = new THREE.Color();
-  let count = 0;
+  const pos = [], idx = [];
   for (const item of items) {
     const p = item.p || item;
     if (Math.abs(ringArea(p)) < 20) continue;
     const tri = triangulateRing(p);
     if (!tri) continue;
-    const shade = 0.93 + hash01(count * 2.1 + 7) * 0.12;
-    c.setRGB(0.77 * shade, 0.42 * shade, 0.27 * shade); // clay
     const base = pos.length / 3;
     const verts = [];
     const vmap = new Map();
@@ -219,8 +215,6 @@ export function buildRunningTracks(city, terrain) {
       verts.push(x, z);
       vmap.set(key, vi);
       pos.push(x, terrain.heightAt(x, z) + 0.16, z);
-      uv.push(x / 3, z / 3);
-      col.push(c.r, c.g, c.b);
       return vi;
     };
     const mid = (a, b) => {
@@ -239,19 +233,17 @@ export function buildRunningTracks(city, terrain) {
     };
     for (const pt of tri.contour) addVert(pt.x, pt.y);
     for (const f of tri.faces) emit(f[0], f[1], f[2], 0);
-    count++;
   }
   if (!idx.length) return null;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
   geo.setIndex(idx);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
+  // Clean synthetic-rubber surface, no clay-like texture/tint.
   const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.97,
+    color: 0x9d4a42,
+    roughness: 0.92,
     metalness: 0.0,
     side: THREE.DoubleSide,
     polygonOffset: true,

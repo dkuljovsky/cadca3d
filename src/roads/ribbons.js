@@ -355,32 +355,56 @@ export function addRibbon(
       smoothY[0] = ground[0];
       smoothY[n - 1] = ground[n - 1];
     } else {
-      const passes = Math.max(12, smoothPasses * 3);
-      // Seed slightly above terrain so smoothing has room to bridge small bumps.
-      for (let i = 1; i < n - 1; i++) smoothY[i] = baseY[i] + 0.12;
+      // Ground reference F (centre and both edges). Instead of riding up every terrain
+      // bump (sharp kinks), build an eased envelope: dilate F, blur it wide, keep >= F.
+      const F = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        const f = frameAt(p, i, n);
+        const hw = (width / 2) * f.scale;
+        F[i] = Math.max(
+          terrain.heightAt(f.x, f.z),
+          terrain.heightAt(f.x + f.nx * hw, f.z + f.nz * hw),
+          terrain.heightAt(f.x - f.nx * hw, f.z - f.nz * hw),
+        ) + yOff;
+      }
+      let sp = 0;
+      for (let i = 1; i < n; i++) sp += Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
+      sp = sp / Math.max(1, n - 1) || 5;
+      const big = smoothPasses >= 5; // roads (paths use a tighter easing)
+      const Rd = Math.max(1, Math.round((big ? 14 : 6) / sp));
+      const Rb = Math.max(1, Math.round((big ? 16 : 7) / sp));
+      let E = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        let mx = -Infinity;
+        for (let q = Math.max(0, i - Rd); q <= Math.min(n - 1, i + Rd); q++) if (F[q] > mx) mx = F[q];
+        E[i] = mx;
+      }
+      for (let k = 0; k < 3; k++) {
+        const prev = Float64Array.from(E);
+        for (let i = 0; i < n; i++) {
+          let sum = 0, c = 0;
+          for (let q = Math.max(0, i - Rb); q <= Math.min(n - 1, i + Rb); q++) { sum += prev[q]; c++; }
+          E[i] = sum / c;
+        }
+      }
+      for (let i = 0; i < n; i++) E[i] = Math.max(E[i], F[i]);
+      // ease back to the terrain at the way ends (junctions / bridge heads)
+      const fadeN = Math.max(2, Math.round(25 / sp));
+      for (let i = 0; i < n; i++) {
+        const d = Math.min(i, n - 1 - i);
+        if (d < fadeN) {
+          const w = d / fadeN, e = w * w * (3 - 2 * w);
+          E[i] = Math.max(F[i], baseY[i] + (E[i] - baseY[i]) * e);
+        }
+      }
+      for (let it = 0; it < 6; it++) {
+        const prev = Float64Array.from(E);
+        for (let i = 1; i < n - 1; i++)
+          E[i] = Math.max(F[i], prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25);
+      }
+      for (let i = 0; i < n; i++) smoothY[i] = E[i];
       smoothY[0] = baseY[0];
       smoothY[n - 1] = baseY[n - 1];
-      for (let pass = 0; pass < passes; pass++) {
-        const prev = Float64Array.from(smoothY);
-        for (let i = 1; i < n - 1; i++)
-          smoothY[i] = prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25;
-        smoothY[0] = baseY[0];
-        smoothY[n - 1] = baseY[n - 1];
-        // never sink below the terrain surface
-        for (let i = 1; i < n - 1; i++)
-          if (smoothY[i] < baseY[i]) smoothY[i] = baseY[i];
-      }
-      // Relaxation passes to soften bumps introduced by terrain-floor clamping.
-      for (let iter = 0; iter < 8; iter++) {
-        const prev = Float64Array.from(smoothY);
-        for (let i = 1; i < n - 1; i++)
-          smoothY[i] = Math.max(
-            baseY[i],
-            prev[i - 1] * 0.22 + prev[i] * 0.56 + prev[i + 1] * 0.22,
-          );
-        smoothY[0] = baseY[0];
-        smoothY[n - 1] = baseY[n - 1];
-      }
       // Gentle ramp at ends so road/bridge connections don't dip then jump.
       if (n > 3) {
         smoothY[1] = Math.max(baseY[1], smoothY[0] * 0.65 + smoothY[1] * 0.35);

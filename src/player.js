@@ -49,6 +49,7 @@ export class Player {
     this.onGround = true;
     this.speed = 0;
     this.bob = 0;
+    this.camY = this.pos.y + EYE; // smoothed eye height, see update()
     this.onAction = null;
     this.onLockChange = null;
 
@@ -268,7 +269,14 @@ export class Player {
     }
 
     const bobY = this.fly ? 0 : Math.sin(this.bob) * 0.045;
-    this.camera.position.set(this.pos.x, this.pos.y + EYE + bobY, this.pos.z);
+    // Low-pass the eye height so the faceted terrain / road surface (and the
+    // small height steps where road ribbons overlap) reads as a slope instead
+    // of a staircase, while keeping the feet exactly on the ground.
+    const targetY = this.pos.y + EYE + bobY;
+    const tau = this.fly ? 0.04 : 0.12;
+    if (Math.abs(targetY - this.camY) > 2) this.camY = targetY;
+    else this.camY += (targetY - this.camY) * (1 - Math.exp(-dt / tau));
+    this.camera.position.set(this.pos.x, this.camY, this.pos.z);
     this.camera.rotation.set(this.pitch, this.yaw, 0);
   }
 }

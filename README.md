@@ -1,13 +1,13 @@
-# Čadca 3D — walkable map
+﻿# Čadca 3D — walkable map
 
 A first-person, walkable 3D map of **Čadca, Slovakia**, generated from real OpenStreetMap geometry and real elevation data. Built with [Three.js](https://threejs.org/) and [Vite](https://vite.dev/).
 
 - **38,386 buildings** extruded from OSM footprints, with procedural facade + window textures
 - **10,787 road ways** (roads, paths, tracks, steps), **325 rail ways**, **2,006 streams**, **53 water polygons**
 - **2,219 green areas** (forests, parks, meadows, pitches, farmland, …)
-- **~9,000 instanced trees**
+- **Dense streamed forests**: instanced impostor trees (~180 trees/ha), generated in 250 m chunks around the camera; full-detail LOD only within 100 m
 - Real terrain from **ÚGKK SR DMR 5.0 LiDAR** (~13 × 14 km, 375–907 m elevation, 1 m source resampled to 5 m)
-- Day / sunset / night lighting, animated minimap, collision against every building
+- Day / sunset / night / sunrise lighting (real solar positions for Čadca), animated minimap, collision against every building
 
 ## Quick start
 
@@ -29,7 +29,7 @@ Open the page, click **Click to explore**, and walk around. (If the browser bloc
 | `C` / `Ctrl` | Descend (fly) |
 | `F` | Toggle fly mode |
 | Mouse wheel | Fly speed (in fly mode) |
-| `N` | Cycle time of day (Day → Sunset → Night) |
+| `N` | Cycle time of day (Day → Sunset → Night → Sunrise) |
 | `P` | Copy a shareable link to the current view (position, height, look direction, time of day) |
 | `H` | Hide / show the controls panel |
 | `M` | Hide / show the minimap |
@@ -135,7 +135,7 @@ Useful for screenshots and jumping around:
 | `?h=<m>` | Start at this height above ground (aerial view) |
 | `?yaw=<rad>&pitch=<rad>` | Set initial look direction |
 | `?fly=1` | Start in fly mode |
-| `?t=0\|1\|2` | Time of day: Day, Sunset, Night |
+| `?t=0\|1\|2\|3` | Time of day: Day, Sunset, Night, Sunrise |
 | `?nomap` | Hide the minimap |
 
 `window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces, viewUrl }` for console tinkering. `viewUrl()` returns the same link that pressing `P` copies to the clipboard.
@@ -144,3 +144,4 @@ Useful for screenshots and jumping around:
 
 - Map data **© OpenStreetMap contributors**, available under the [Open Database License (ODbL)](https://www.openstreetmap.org/copyright).
 - Elevation: **ÚGKK SR DMR 5.0** (1st ALS cycle digital terrain model), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), via the national INSPIRE WCS (`inspirews.skgeodesy.sk`, coverage `el__EL.GridCoverage`). Modified by 5 m resampling, conversion from ETRS89 ellipsoidal heights to Bpv and local channel/bed sculpting.
+- Trees: **Gravel Rally tree pack (27 trees, 3 seasons)** by **deni_spa** ([Sketchfab](https://sketchfab.com/3d-models/gravel-rally-tree-pack-27-trees-3-seasons-65da19fc1a4449a988f8dbaf2513ae59)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Modified: a summer subset (spruce/pine/beech/birch/oak) is extracted to `public/models/trees.glb` and baked at runtime into billboard impostor textures for the instanced trees.

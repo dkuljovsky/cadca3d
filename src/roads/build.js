@@ -1,7 +1,7 @@
 // Assembles the road, path, rail, bridge and embankment meshes for the city.
 
 import * as THREE from "three";
-import { makeRoadTexture, makePathTexture } from "../textures.js";
+import { makeRoadTexture, makeRoadBump, makePathTexture, makePathBump, makeBallastMaps } from "../textures.js";
 import { PATH_CLASSES, MAJOR_CLASSES, subdivideFlat, addSteps, addRibbon, ribbonGeometry } from "./ribbons.js";
 import { computeElevatedLevels } from "./corridor.js";
 import { bridgeDecks, addBridgeStructure } from "./bridges.js";
@@ -174,7 +174,7 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     if (r.tu) return; // tunnels are underground
     const bd = decks.get(nRoad + idx);
     if (bd) {
-      addRibbon(ballast, r.p, 2.8, 0, 8, terrain, 0, (i) => bd.deck[i]);
+      addRibbon(ballast, r.p, 2.8, 0, 3, terrain, 0, (i) => bd.deck[i]);
       addRibbon(steel, r.p, 0.14, 0, 8, terrain, 0.72, (i) => bd.deck[i] + 0.1);
       addRibbon(
         steel,
@@ -198,7 +198,7 @@ export function buildRoads(city, terrain, anisotropy = 8) {
         );
     } else {
       const drawRailGround = (pp) => {
-        addRibbon(ballast, pp, 2.8, 0.17, 8, terrain, 0, null, 4);
+        addRibbon(ballast, pp, 2.8, 0.17, 3, terrain, 0, null, 4);
         addRibbon(steel, pp, 0.14, 0.27, 8, terrain, 0.72, null, 4);
         addRibbon(steel, pp, 0.14, 0.27, 8, terrain, -0.72, null, 4);
       };
@@ -215,7 +215,7 @@ export function buildRoads(city, terrain, anisotropy = 8) {
             pp,
             2.8,
             0,
-            8,
+            3,
             terrain,
             0,
             (i) => rp.y[a + i],
@@ -257,6 +257,8 @@ export function buildRoads(city, terrain, anisotropy = 8) {
 
   const roadMat = new THREE.MeshStandardMaterial({
     map: makeRoadTexture(anisotropy),
+    bumpMap: makeRoadBump(anisotropy),
+    bumpScale: 0.9,
     roughness: 0.93,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -271,6 +273,8 @@ export function buildRoads(city, terrain, anisotropy = 8) {
 
   const oneWayMat = new THREE.MeshStandardMaterial({
     map: makeRoadTexture(anisotropy, { centerLine: false }),
+    bumpMap: makeRoadBump(anisotropy),
+    bumpScale: 0.9,
     roughness: 0.93,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -285,7 +289,9 @@ export function buildRoads(city, terrain, anisotropy = 8) {
 
   const pathMat = new THREE.MeshStandardMaterial({
     map: makePathTexture(anisotropy),
-    roughness: 1.0,
+    bumpMap: makePathBump(anisotropy),
+    bumpScale: 0.7,
+    roughness: 0.97,
     metalness: 0.0,
     side: THREE.DoubleSide,
     polygonOffset: true,
@@ -299,6 +305,8 @@ export function buildRoads(city, terrain, anisotropy = 8) {
 
   const serviceMat = new THREE.MeshStandardMaterial({
     map: makeRoadTexture(anisotropy),
+    bumpMap: makeRoadBump(anisotropy),
+    bumpScale: 0.9,
     roughness: 0.92,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -314,6 +322,8 @@ export function buildRoads(city, terrain, anisotropy = 8) {
 
   const serviceOneWayMat = new THREE.MeshStandardMaterial({
     map: makeRoadTexture(anisotropy, { centerLine: false }),
+    bumpMap: makeRoadBump(anisotropy),
+    bumpScale: 0.9,
     roughness: 0.92,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -333,8 +343,12 @@ export function buildRoads(city, terrain, anisotropy = 8) {
   if (ballast.idx.length) {
     const railGroup = new THREE.Group();
     railGroup.name = "rails";
+    const ballastMaps = makeBallastMaps(anisotropy);
     const ballastMat = new THREE.MeshStandardMaterial({
-      color: 0x5d574e,
+      map: ballastMaps.map,
+      bumpMap: ballastMaps.bumpMap,
+      bumpScale: 1.35,
+      color: 0xffffff,
       roughness: 1.0,
       side: THREE.DoubleSide,
       polygonOffset: true,
@@ -364,7 +378,7 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
-      color: 0xb9b3a7,
+      color: 0xc7c1b4,
       roughness: 0.92,
       metalness: 0.0,
       side: THREE.DoubleSide,
@@ -379,10 +393,10 @@ export function buildRoads(city, terrain, anisotropy = 8) {
   if (skirt.idx.length) {
     const skirtGeo = ribbonGeometry(skirt);
     const skirtMat = new THREE.MeshStandardMaterial({
-      color: 0x8b7f6c,
+      color: 0x998e7d,
       roughness: 1.0,
       metalness: 0.0,
-      emissive: 0x1a1814,
+      emissive: 0x1e1b17,
       side: THREE.DoubleSide,
     });
     const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
