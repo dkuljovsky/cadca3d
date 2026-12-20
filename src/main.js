@@ -629,7 +629,7 @@ async function boot() {
   const trees = buildTrees(city, terrain, {
     collision: bld.collision,
     tunnelExclusion: roads.tunnelExclusion,
-    maxTrees: 200000,
+    maxTrees: 100000,
     lcm,
     chm,
     impostors: treeImpostors,
@@ -646,6 +646,7 @@ async function boot() {
   if (osmTrees) scene.add(osmTrees);
   const forestCanopy = buildForestCanopy(city, terrain);
   if (forestCanopy) scene.add(forestCanopy);
+  // const forestCanopy = null;
   const cemeteries = buildCemeteries(city, terrain);
   if (cemeteries) scene.add(cemeteries);
   const fuel = buildGasStations(city, terrain, { collision: bld.collision });
