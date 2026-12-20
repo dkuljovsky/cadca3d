@@ -403,7 +403,7 @@ function addImpostorKind(group, prefix, kind, arr, variants) {
 
 const TREE_CHUNK = 320; // m, chunk size
 const TREE_LOAD_RADIUS = 2000; // m, chunks generated around the camera
-const TREE_KEEP_RADIUS = 850; // m, unload beyond this (hysteresis)
+const TREE_KEEP_RADIUS = 1250; // m, unload beyond this (hysteresis)
 const TREE_MAX_DENSITY = 180; // trees per hectare used to size candidate sampling
 
 function makeFoliageMat(kind, detail, leafTex) {
@@ -424,17 +424,34 @@ function makeFoliageMat(kind, detail, leafTex) {
         )
         .replace(
           "#include <worldpos_vertex>",
-          "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);",
+          `#include <worldpos_vertex>
+             vTreeDist = distance(cameraPosition, worldPosition.xyz);`,
         );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          "#include <common>",
-          "#include <common>\nvarying float vTreeDist;",
-        )
-        .replace(
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <common>",
+        `#include <common>
+             varying float vTreeDist;
+
+             float treeNoise(vec2 p) {
+               return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+             }`,
+      );
+
+      if (detail) {
+        shader.fragmentShader = shader.fragmentShader.replace(
           "#include <alphatest_fragment>",
-          "#include <alphatest_fragment>\nif (vTreeDist > 100.0) discard;",
+          `#include <alphatest_fragment>
+             if (vTreeDist > 100.0) discard;`,
         );
+      } else {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <alphatest_fragment>",
+          `#include <alphatest_fragment>
+             float treeFade = 1.0 - smoothstep(820.0, 1120.0, vTreeDist);
+             if (treeNoise(gl_FragCoord.xy) > treeFade) discard;`,
+        );
+      }
     };
   }
   return mat;

@@ -76,9 +76,9 @@ export function buildForestCanopy(city, terrain) {
     const crownHeight = scrub ? 3.0 : 7.5;
 
     // Linear RGB values: deliberately dark.
-    const dark = scrub ? [0.018, 0.029, 0.012] : [0.008, 0.018, 0.009];
+    const dark = scrub ? [0.045, 0.06, 0.025] : [0.025, 0.045, 0.018];
 
-    const light = scrub ? [0.042, 0.06, 0.025] : [0.025, 0.046, 0.019];
+    const light = scrub ? [0.105, 0.135, 0.055] : [0.065, 0.1, 0.038];
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -190,6 +190,42 @@ export function buildForestCanopy(city, terrain) {
     side: THREE.DoubleSide,
   });
 
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying float vCanopyDist;",
+      )
+      .replace(
+        "#include <worldpos_vertex>",
+        `#include <worldpos_vertex>
+         vCanopyDist = distance(cameraPosition, worldPosition.xyz);`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+         varying float vCanopyDist;
+
+         float canopyNoise(vec2 p) {
+           return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+         }`,
+      )
+      .replace(
+        "#include <dithering_fragment>",
+        `float canopyFade = smoothstep(820.0, 1120.0, vCanopyDist);
+         float canopyNoiseValue = canopyNoise(gl_FragCoord.xy);
+
+         // Complementary to the near-tree fade.
+         if (canopyNoiseValue < 1.0 - canopyFade) discard;
+
+         #include <dithering_fragment>`,
+      );
+  };
+
+  mat.customProgramCacheKey = () => "forest-canopy-distance-fade";
+
   for (const c of chunks.values()) {
     if (!c.pos.length) continue;
 
@@ -220,14 +256,9 @@ export function buildForestCanopy(city, terrain) {
     group.add(mesh);
   }
 
-  group.userData.update = (cam) => {
-    const px = cam.position.x;
-    const pz = cam.position.z;
-
+  group.userData.update = () => {
     for (const m of group.children) {
-      const d = Math.hypot(m.userData.center.x - px, m.userData.center.z - pz);
-
-      m.visible = d + m.userData.radius >= TREE_RANGE;
+      m.visible = true;
     }
   };
 
