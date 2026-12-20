@@ -239,6 +239,69 @@ export function buildFences(city, terrain, opts = {}) {
     }
     return ry > gy + 1.0 ? ry : gy;
   };
+  // Road index for pushing misplaced fences out of the carriageway.
+  const roadClasses = city.meta?.roadClasses || [];
+  const PATH = new Set(["footway","path","cycleway","steps","pedestrian","track"]);
+  const roadGrid = new Map();
+  const roadCell = 24;
+  const addRoadSeg = (ax,az,bx,bz,hw) => {
+    const minX=Math.min(ax,bx)-hw-4,maxX=Math.max(ax,bx)+hw+4,minZ=Math.min(az,bz)-hw-4,maxZ=Math.max(az,bz)+hw+4;
+    const i0=Math.floor(minX/roadCell),i1=Math.floor(maxX/roadCell),j0=Math.floor(minZ/roadCell),j1=Math.floor(maxZ/roadCell);
+    const seg={ax,az,bx,bz,hw};
+    for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){ const k=i+","+j; let a=roadGrid.get(k); if(!a) roadGrid.set(k,(a=[])); a.push(seg); }
+  };
+  for (const r of (city.roads || [])) {
+    const cls = roadClasses[r.k]; if (!cls || PATH.has(cls.name)) continue;
+    if (r.b > 0 || r.tu) continue;
+    const hw = (r.w || cls.width) / 2;
+    const rp=r.p; for(let i=0;i+3<rp.length;i+=2) addRoadSeg(rp[i],rp[i+1],rp[i+2],rp[i+3],hw);
+  }
+  const nearestRoad = (x,z) => {
+    const arr = roadGrid.get(Math.floor(x/roadCell)+","+Math.floor(z/roadCell));
+    if(!arr) return null;
+    let best=null;
+    for (const s of arr) {
+      const dx=s.bx-s.ax,dz=s.bz-s.az,l2=dx*dx+dz*dz;
+      let t=l2>0?((x-s.ax)*dx+(z-s.az)*dz)/l2:0; t=t<0?0:t>1?1:t;
+      const px=s.ax+dx*t,pz=s.az+dz*t; const ex=x-px,ez=z-pz; const d2=ex*ex+ez*ez;
+      if(!best||d2<best.d2) best={...s,t,d2,px,pz,dx,dz};
+    }
+    return best;
+  };
+  const pushOutOfRoad = (ax,az,bx,bz) => {
+    const mx=(ax+bx)/2, mz=(az+bz)/2;
+    const hit = nearestRoad(mx,mz);
+    if (!hit) return [ax,az,bx,bz];
+    const rlen=Math.hypot(hit.dx,hit.dz)||1;
+    const rtx=hit.dx/rlen, rtz=hit.dz/rlen;
+    const fdx=bx-ax, fdz=bz-az; const flen=Math.hypot(fdx,fdz)||1;
+    const ftx=fdx/flen, ftz=fdz/flen;
+    const parallel = Math.abs(ftx*rtx + ftz*rtz) > 0.7;
+    const dist = Math.sqrt(hit.d2);
+    // Only when the fence runs along the road and is inside the carriageway.
+    if (!parallel || dist >= hit.hw - 0.2) return [ax,az,bx,bz];
+    let nx=-rtz, nz=rtx;
+    const sideVal = (mx - hit.px)*nx + (mz - hit.pz)*nz;
+    const side = Math.abs(sideVal) < 0.3 ? 1 : (sideVal >= 0 ? 1 : -1); // stable side
+    nx*=side; nz*=side;
+    const pushPoint = (px,pz) => {
+      const h2 = nearestRoad(px,pz);
+      if (!h2) {
+        const shift = (hit.hw + 0.8) - dist;
+        return [px + nx*shift, pz + nz*shift];
+      }
+      const d2 = Math.sqrt(h2.d2);
+      if (d2 >= h2.hw - 0.2) return [px,pz];
+      const rl=Math.hypot(h2.dx,h2.dz)||1;
+      let nx2=-h2.dz/rl, nz2=h2.dx/rl;
+      const dot = nx*nx2 + nz*nz2;
+      if (dot < 0) { nx2 = -nx2; nz2 = -nz2; }
+      const shift = (h2.hw + 0.8) - d2;
+      return [px + nx2*shift, pz + nz2*shift];
+    };
+    const a2 = pushPoint(ax,az); const b2 = pushPoint(bx,bz);
+    return [a2[0],a2[1],b2[0],b2[1]];
+  };
   const pos=[],nor=[],col=[],idx=[];
   function addBox(x,y,z, sx,sy,sz, c){
     const hw=sx, hh=sy, hd=sz;
@@ -290,7 +353,9 @@ export function buildFences(city, terrain, opts = {}) {
     if (isDitch) continue; // not a visible 3D barrier
 
     for (let i=0;i+3<p.length;i+=2){
-      const ax=p[i], az=p[i+1], bx=p[i+2], bz=p[i+3];
+      let ax=p[i], az=p[i+1], bx=p[i+2], bz=p[i+3];
+      const pushed = pushOutOfRoad(ax,az,bx,bz);
+      ax=pushed[0]; az=pushed[1]; bx=pushed[2]; bz=pushed[3];
       const dx=bx-ax, dz=bz-az; const len=Math.hypot(dx,dz);
       if (len < 0.2) continue;
       const ux=dx/len, uz=dz/len;

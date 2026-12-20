@@ -1073,7 +1073,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       if (z > maxZ) maxZ = z;
     }
     const si = shapes.length;
-    const shapeRec = { p: fp, minX, maxX, minZ, maxZ };
+    const shapeRec = { p: fp, minX, maxX, minZ, maxZ, topY: maxH + b.h, baseY: maxH };
     if (b.holes && b.holes.length) {
       shapeRec.holes = b.holes.map((hp) => {
         const a = new Float32Array(hp.length - 2); // drop duplicate closing point

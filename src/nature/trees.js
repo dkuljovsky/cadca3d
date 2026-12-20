@@ -735,7 +735,8 @@ export function buildTrees(city, terrain, opts = {}) {
         else if (lc === 2 && inUrban(x, z)) ki = 6;
         else continue;
       } else continue;
-      if (inMeadow(x, z)) continue;
+      // Meadow polygons stay open, but explicit wood/scrub polygons still win.
+      if (inMeadow(x, z) && !(pi >= 0 && (kinds[pi] === 1 || kinds[pi] === 0))) continue;
       if (rng() * TREE_MAX_DENSITY >= densityFor(ki)) continue;
       if (blockedByLine(x, z) || blockedByPoly(x, z) || blockedByBuilding(x, z))
         continue;

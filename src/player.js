@@ -183,13 +183,41 @@ export class Player {
    */
   surfaceAt(x, z, yRef) {
     const gy = this.terrain.heightAt(x, z);
-    if (!this.bridgeAt) return gy;
-    const by = this.bridgeAt(x, z, yRef);
-    return by > gy ? by : gy;
+    let by = gy;
+    if (this.bridgeAt) {
+      const br = this.bridgeAt(x, z, yRef);
+      if (br > by) by = br;
+    }
+    const roof = this.buildingTopAt(x, z, yRef);
+    if (roof > by) by = roof;
+    return by;
+  }
+
+  /** highest building roof the player can stand on at (x,z), or -Infinity */
+  buildingTopAt(x, z, yRef) {
+    const { grid, shapes, cell } = this.collision;
+    const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
+    let best = -Infinity;
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const arr = grid.get(cx + dx + "," + (cz + dz));
+        if (!arr) continue;
+        for (let q = 0; q < arr.length; q++) {
+          const s = shapes[arr[q]];
+          if (x < s.minX || x > s.maxX || z < s.minZ || z > s.maxZ) continue;
+          const top = s.topY;
+          if (top == null) continue;
+          if (yRef < top - 1.0) continue; // must be near/above roof
+          const inSolid = (px, pz) => pointInPoly(px, pz, s.p) && !(s.holes && s.holes.some((h) => pointInPoly(px, pz, h)));
+          if (inSolid(x, z) && top > best) best = top;
+        }
+      }
+    }
+    return best;
   }
 
   /** true if a walker standing at (x, z) would overlap a building */
-  blocked(x, z) {
+  blocked(x, z, yRef = -Infinity) {
     const { grid, shapes, cell } = this.collision;
     const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
     for (let dz = -1; dz <= 1; dz++) {
@@ -200,7 +228,11 @@ export class Player {
           const s = shapes[arr[q]];
           if (x + RADIUS < s.minX || x - RADIUS > s.maxX || z + RADIUS < s.minZ || z - RADIUS > s.maxZ) continue;
           const inSolid = (px, pz) => pointInPoly(px, pz, s.p) && !(s.holes && s.holes.some((h) => pointInPoly(px, pz, h)));
-          if (inSolid(x, z) || inSolid(x + RADIUS, z) || inSolid(x - RADIUS, z) || inSolid(x, z + RADIUS) || inSolid(x, z - RADIUS)) return true;
+          const hit = inSolid(x, z) || inSolid(x + RADIUS, z) || inSolid(x - RADIUS, z) || inSolid(x, z + RADIUS) || inSolid(x, z - RADIUS);
+          if (!hit) continue;
+          const top = s.topY;
+          if (top != null && yRef >= top - 0.5) continue; // allow walking on roof
+          return true;
         }
       }
     }
@@ -249,9 +281,10 @@ export class Player {
         mx /= ml; mz /= ml;
         const step = speed * dt;
         const nx = this.pos.x + mx * step, nz = this.pos.z + mz * step;
-        if (!this.blocked(nx, nz)) { this.pos.x = nx; this.pos.z = nz; moved = step; }
-        else if (!this.blocked(nx, this.pos.z)) { this.pos.x = nx; moved = step; }
-        else if (!this.blocked(this.pos.x, nz)) { this.pos.z = nz; moved = step; }
+        const footY = this.pos.y + 0.2;
+        if (!this.blocked(nx, nz, footY)) { this.pos.x = nx; this.pos.z = nz; moved = step; }
+        else if (!this.blocked(nx, this.pos.z, footY)) { this.pos.x = nx; moved = step; }
+        else if (!this.blocked(this.pos.x, nz, footY)) { this.pos.z = nz; moved = step; }
       }
       const gy = this.surfaceAt(this.pos.x, this.pos.z, this.pos.y + 0.6);
       if (this.onGround) {
