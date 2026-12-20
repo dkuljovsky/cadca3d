@@ -214,9 +214,31 @@ export function buildFountains(city, terrain) {
   return group;
 }
 
-export function buildFences(city, terrain) {
+export function buildFences(city, terrain, opts = {}) {
   const items = city.fences || [];
   if (!items.length) return null;
+  const roadAt = opts.roadAt || null;
+  const fenceY = (x, z) => {
+    const gy = terrain.heightAt(x, z);
+    if (!roadAt) return gy;
+    const sample = (px, pz) => {
+      const ry = roadAt(px, pz, 9999);
+      return ry > gy + 1.0 ? ry : -Infinity;
+    };
+    let ry = sample(x, z);
+    if (ry === -Infinity) {
+      // Walls/barriers along a bridge are often just outside the deck width.
+      for (let rad = 2.5; rad <= 5; rad += 2.5) {
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          const v = sample(x + Math.cos(a) * rad, z + Math.sin(a) * rad);
+          if (v > ry) ry = v;
+        }
+        if (ry > -Infinity) break;
+      }
+    }
+    return ry > gy + 1.0 ? ry : gy;
+  };
   const pos=[],nor=[],col=[],idx=[];
   function addBox(x,y,z, sx,sy,sz, c){
     const hw=sx, hh=sy, hd=sz;
@@ -272,8 +294,8 @@ export function buildFences(city, terrain) {
       const dx=bx-ax, dz=bz-az; const len=Math.hypot(dx,dz);
       if (len < 0.2) continue;
       const ux=dx/len, uz=dz/len;
-      const y0 = terrain.heightAt(ax,az);
-      const y1 = terrain.heightAt(bx,bz);
+      const y0 = fenceY(ax,az);
+      const y1 = fenceY(bx,bz);
 
       if (isWall) {
         const c = type === 'retaining_wall' ? [0.62,0.60,0.56] : [0.74,0.72,0.68];

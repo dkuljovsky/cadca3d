@@ -559,7 +559,7 @@ async function boot() {
   if (memorials) scene.add(memorials);
   const crossings = buildCrossings(city, terrain, roads.roadAt);
   if (crossings) scene.add(crossings);
-  const fences = buildFences(city, terrain);
+  const fences = buildFences(city, terrain, { roadAt: roads.roadAt });
   if (fences) scene.add(fences);
   const shelters = buildShelters(city, terrain);
   if (shelters) scene.add(shelters);
