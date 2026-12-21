@@ -86,6 +86,41 @@ const BAKE = {
 };
 export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub"]);
 
+// Rasterise a ring into a grid mask with a scanline fill: one row of edge
+// crossings instead of a point-in-polygon test per cell (the per-cell version
+// dominated terrain painting for the big land-use polygons). `mark(k)` is
+// called for every grid index inside the ring.
+function fillRing(nx, nz, X0, Z0, SX, SZ, p, mark) {
+  const np = p.length / 2;
+  let minZ = Infinity, maxZ = -Infinity;
+  for (let i = 1; i < p.length; i += 2) {
+    if (p[i] < minZ) minZ = p[i];
+    if (p[i] > maxZ) maxZ = p[i];
+  }
+  const j0 = Math.max(0, Math.ceil((minZ - Z0) / SZ));
+  const j1 = Math.min(nz - 1, Math.floor((maxZ - Z0) / SZ));
+  const xs = [];
+  for (let j = j0; j <= j1; j++) {
+    const z = Z0 + j * SZ;
+    xs.length = 0;
+    for (let i = 0, q = np - 1; i < np; q = i++) {
+      const zi = p[i * 2 + 1], zq = p[q * 2 + 1];
+      if (zi > z !== zq > z) {
+        const t = (z - zq) / (zi - zq);
+        xs.push(p[q * 2] + (p[i * 2] - p[q * 2]) * t);
+      }
+    }
+    if (xs.length < 2) continue;
+    xs.sort((a, b) => a - b);
+    const row = j * nx;
+    for (let s = 0; s + 1 < xs.length; s += 2) {
+      const i0 = Math.max(0, Math.ceil((xs[s] - X0) / SX));
+      const i1 = Math.min(nx - 1, Math.floor((xs[s + 1] - X0) / SX));
+      for (let i = i0; i <= i1; i++) mark(row + i);
+    }
+  }
+}
+
 export function paintTerrain(terrain, city, opts = {}) {
   const lcm = opts.lcm || null;
   const { nx, nz, heights } = terrain;
@@ -119,41 +154,23 @@ export function paintTerrain(terrain, city, opts = {}) {
   // order that contains a vertex wins, matching the old per-vertex pass.
   const urbanMask = new Uint8Array(N);
   for (const p of city.urban || []) {
-    const bb = polyBBox(p);
-    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
-    for (let j = j0; j <= j1; j++) {
-      const z = Z0 + j * SZ, row = j * nx;
-      for (let i = i0; i <= i1; i++) {
-        const k = row + i;
-        if (!urbanMask[k] && pointInPoly(X0 + i * SX, z, p)) urbanMask[k] = 1;
-      }
-    }
+    fillRing(nx, nz, X0, Z0, SX, SZ, p, (k) => {
+      urbanMask[k] = 1;
+    });
   }
   const bakeMask = new Int16Array(N);
   for (let pi = 0; pi < bakeList.length; pi++) {
-    const p = bakeList[pi].p, bb = polyBBox(p);
-    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
-    for (let j = j0; j <= j1; j++) {
-      const z = Z0 + j * SZ, row = j * nx;
-      for (let i = i0; i <= i1; i++) {
-        const k = row + i;
-        if (!bakeMask[k] && pointInPoly(X0 + i * SX, z, p)) bakeMask[k] = pi + 1;
-      }
-    }
+    fillRing(nx, nz, X0, Z0, SX, SZ, bakeList[pi].p, (k) => {
+      if (!bakeMask[k]) bakeMask[k] = pi + 1;
+    });
   }
   // Overlay greens (parks/gardens/grass/pitches/cemetery/orchard): keep terrain from
   // being painted as pavement under them so grass reads through.
   const overlayMask = new Uint8Array(N);
   for (const p of overlayGreens) {
-    const bb = polyBBox(p);
-    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
-    for (let j = j0; j <= j1; j++) {
-      const z = Z0 + j * SZ, row = j * nx;
-      for (let i = i0; i <= i1; i++) {
-        const k = row + i;
-        if (!overlayMask[k] && pointInPoly(X0 + i * SX, z, p)) overlayMask[k] = 1;
-      }
-    }
+    fillRing(nx, nz, X0, Z0, SX, SZ, p, (k) => {
+      overlayMask[k] = 1;
+    });
   }
 
   // River / pond beds: painted silty/muddy so the carved channels read as
@@ -161,15 +178,9 @@ export function paintTerrain(terrain, city, opts = {}) {
   const waterMask = new Int16Array(N);
   const waters = city.waters || [];
   for (let wi = 0; wi < waters.length; wi++) {
-    const p = waters[wi], bb = polyBBox(p);
-    const i0 = iMin(bb.minX), i1 = iMax(bb.maxX), j0 = jMin(bb.minZ), j1 = jMax(bb.maxZ);
-    for (let j = j0; j <= j1; j++) {
-      const z = Z0 + j * SZ, row = j * nx;
-      for (let i = i0; i <= i1; i++) {
-        const k = row + i;
-        if (!waterMask[k] && pointInPoly(X0 + i * SX, z, p)) waterMask[k] = wi + 1;
-      }
-    }
+    fillRing(nx, nz, X0, Z0, SX, SZ, waters[wi], (k) => {
+      if (!waterMask[k]) waterMask[k] = wi + 1;
+    });
   }
 
   // ---- built-up paving: the land between buildings is hard-surfaced, not lawn.
