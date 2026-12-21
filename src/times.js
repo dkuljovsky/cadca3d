@@ -25,6 +25,7 @@ export const TIMES = [
     exposure: 0.74,
     rayleigh: 1.15,
     turbidity: 6.4,
+    lamp: 0,
   },
   {
     name: "Sunset",
@@ -43,6 +44,7 @@ export const TIMES = [
     exposure: 0.9,
     rayleigh: 2.2,
     turbidity: 8,
+    lamp: 0.6,
   },
   {
     name: "Night",
@@ -61,6 +63,7 @@ export const TIMES = [
     exposure: 1.0,
     rayleigh: 0.9,
     turbidity: 2,
+    lamp: 1,
   },
   {
     name: "Sunrise",
@@ -79,5 +82,6 @@ export const TIMES = [
     exposure: 0.88,
     rayleigh: 1.8,
     turbidity: 7.5,
+    lamp: 0.5,
   },
 ];

@@ -32,6 +32,7 @@ import {
   buildFences,
   buildRunningTracks,
   buildSwimmingPools,
+  buildStreetLights,
 } from "./nature/index.js";
 import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
@@ -386,6 +387,11 @@ async function boot() {
   if (water) scene.add(water);
   const surfaces = buildSurfaces(city, terrain, maxAniso);
   if (surfaces) scene.add(surfaces);
+  const streetLights = buildStreetLights(city, terrain, {
+    roadAt: roads.roadAt,
+    offRoad: roads.offCarriageway,
+  });
+  if (streetLights) scene.add(streetLights);
   setLoading(78, "baking tree impostors");
   await nextFrame();
   let treeImpostors = null;
@@ -584,6 +590,7 @@ async function boot() {
     // fixed soft moon direction keeps the town readable.
     if (sunVec.y > 0.005) lightDir.copy(sunVec);
     else lightDir.set(-0.25, 0.6, -0.3).normalize(); // moonlight direction at night
+    streetLights?.userData.setNight?.(P.lamp ?? 0);
     shadowDirty = true;
     updateHud();
   }
@@ -608,6 +615,7 @@ async function boot() {
     surfaceAt: (x, z, yRef) => player.surfaceAt(x, z, yRef),
     blocked: (x, z, yRef) => player.blocked(x, z, yRef, 1.0),
     roadAt: roads.roadAt,
+    tunnelAt: roads.tunnelAt,
   });
   let driveMode = false;
   function toggleDrive() {

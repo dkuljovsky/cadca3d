@@ -79,6 +79,37 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   const groundSegs = [];
   const classes = city.meta.roadClasses;
 
+  // One width for everything that has to know how wide a road really renders:
+  // lanes (when tagged) drive it, wider lanes plus shoulders on major roads,
+  // residential/unclassified/service default to a single lane. A single lane
+  // there is still a street, never narrower than half a 2-lane primary ribbon.
+  const narrowClass = (cls) =>
+    cls.name === "residential" ||
+    cls.name === "unclassified" ||
+    cls.name === "service";
+  const roadLanes = (r, cls) => r.ln || (narrowClass(cls) ? 1 : 0);
+  const roadWidth = (r, cls) => {
+    const major = MAJOR_CLASSES.has(cls.name) || cls.name.endsWith("_link");
+    const lanes = roadLanes(r, cls);
+    return (
+      r.w ||
+      (lanes
+        ? Math.min(
+            30,
+            Math.max(
+              narrowClass(cls) && lanes === 1 ? 5.75 : major ? 6 : 3.5,
+              lanes * (major ? 3.75 : 3.2) +
+                (major
+                  ? 4.0
+                  : cls.name === "secondary" || cls.name === "tertiary"
+                    ? 1.2
+                    : 0.6),
+            ),
+          )
+        : cls.width)
+    );
+  };
+
   const { roadWays, railWays, decks, nRoad, roadKind, roadBaseY } =
     pre || prepareBridgeDecks(city, terrain);
   const serviceBuckets = new Map(); // marking -> buffer (service roads keep their own offset/order)
@@ -148,7 +179,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const cls = classes[r.k];
     if (!cls || r.tu) return;
     const isPath = PATH_CLASSES.has(cls.name);
-    const hw = (r.w || cls.width) / 2;
+    const hw = roadWidth(r, cls) / 2;
     for (let i = 0; i + 3 < r.p.length; i += 2) {
       const ax = r.p[i], az = r.p[i + 1], bx = r.p[i + 2], bz = r.p[i + 3];
       const pad = hw + 4;
@@ -196,6 +227,21 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
       const rr = s.hw + radius;
       if (ex * ex + ez * ez < rr * rr) return false;
+    }
+    return true;
+  };
+  // true when (x, z) is clear of every carriageway (paths/sidewalks ignored)
+  const offCarriageway = (x, z, margin = 0.5) => {
+    const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+    if (!arr) return true;
+    for (const s of arr) {
+      if (s.isPath) continue;
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz || 1e-9;
+      let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
+      if (ex * ex + ez * ez < (s.hw + margin) * (s.hw + margin)) return false;
     }
     return true;
   };
@@ -258,32 +304,8 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const isPath = PATH_CLASSES.has(cls.name);
     const isSteps = cls.name === "steps";
     const isService = cls.name === "service";
-    // lanes (when tagged) drive the width: wider lanes plus shoulders on the
-    // major roads; residential, unclassified and service default to a single
-    // lane unless OSM says otherwise. A single lane there is still a street,
-    // so it is never narrower than half of a 2-lane primary ribbon.
-    const major = MAJOR_CLASSES.has(cls.name) || cls.name.endsWith("_link");
-    const narrow =
-      cls.name === "residential" ||
-      cls.name === "unclassified" ||
-      cls.name === "service";
-    const lanes = r.ln || (narrow ? 1 : 0);
-    const width =
-      r.w ||
-      (lanes
-        ? Math.min(
-            30,
-            Math.max(
-              narrow && lanes === 1 ? 5.75 : major ? 6 : 3.5,
-              lanes * (major ? 3.75 : 3.2) +
-                (major
-                  ? 4.0
-                  : cls.name === "secondary" || cls.name === "tertiary"
-                    ? 1.2
-                    : 0.6),
-            ),
-          )
-        : cls.width);
+    const lanes = roadLanes(r, cls);
+    const width = roadWidth(r, cls);
     const oneWay = !!r.ow;
     // track surface: grade1 (and untagged) stays as before, grade2 gravel,
     // grade3/4 dirt, grade5 soft ground
@@ -688,6 +710,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     bridgeAt: surfaceAt,
     roadAt: surfaceAt,
     bridgeInterior,
+    offCarriageway,
     tunnelAt: tunnels.queryTunnelAt,
     tunnelExclusion: tunnels.isNearTunnel,
     tunnels,

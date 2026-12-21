@@ -91,10 +91,11 @@ function buildCarAssets() {
 
 // ---------------------------------------------------------------- car
 export class Car {
-  constructor({ scene, surfaceAt, blocked, roadAt = null, color = 0xc4453c }) {
+  constructor({ scene, surfaceAt, blocked, roadAt = null, tunnelAt = null, color = 0xc4453c }) {
     this.surfaceAt = surfaceAt;
     this.blocked = blocked;
     this.roadAt = roadAt;
+    this.tunnelAt = tunnelAt;
 
     // ---- physics parameters (from the original engine)
     this.engineForce = 3000;
@@ -305,10 +306,15 @@ export class Car {
     }
 
     // ---- off-road: the original left the track; here it means no road under
-    // the wheels (roadAt covers roads, paths, decks and tunnel roads)
+    // the wheels (roadAt covers roads, paths and decks; tunnel roads are a
+    // separate surface and count as road too)
+    const px = this.position.x,
+      pz = this.position.z,
+      py = this.position.y + 0.6;
     const isOffTrack =
       this.roadAt &&
-      !(this.roadAt(this.position.x, this.position.z, this.position.y + 1.0) > -Infinity);
+      !(this.roadAt(px, pz, py) > -Infinity) &&
+      !(this.tunnelAt && this.tunnelAt(px, pz, py, 24));
 
     // ---- longitudinal forces
     const gearRatio = this.gears[this.currentGear].ratio;

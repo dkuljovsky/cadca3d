@@ -374,6 +374,8 @@ export function buildOsmLayers(elements) {
       if (lanes > 0 && lanes <= 8) extra.ln = lanes;
       const sf = SURFACE_CODES[(t.surface || "").toLowerCase()];
       if (sf) extra.sf = sf;
+      // lit roads get street lamps in the renderer
+      if (t.lit === "yes") extra.lt = 1;
       addLines(el, roads, extra);
       continue;
     }
