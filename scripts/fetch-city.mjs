@@ -25,7 +25,7 @@ import { ROAD_CLASSES, GREEN_TYPES } from "./lib/classify.mjs";
 import { ATTRIBUTION, densestCluster, pickSpawn, round1, writeCityJson } from "./lib/export.mjs";
 import { buildNodeLayers, buildOsmLayers } from "./lib/pipeline/layers.mjs";
 import { sculptTerrain } from "./lib/pipeline/sculpt.mjs";
-import { writeChm, writeLcm } from "./lib/pipeline/aux.mjs";
+import { writeChm, writeLcm } from "./lib/pipeline/rasters.mjs";
 
 // ---------------------------------------------------------------- main
 
