@@ -92,6 +92,101 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // ---- corridor levels for elevated roads (see corridor.js)
   const elevatedLevel = computeElevatedLevels(roadWays, classes, decks, terrain);
 
+  // ---- push footways mapped inside a road's width out to its side
+  // OSM often maps a sidewalk only 1-3 m from the centreline, which hides it
+  // under the road ribbon. For each parallel path point this finds the nearest
+  // vehicle-road segment and shifts it out to just beyond the road edge.
+  const SEG_CELL = 32;
+  const segGrid = new Map();
+  for (const r of roadWays) {
+    const cls = classes[r.k];
+    if (!cls || PATH_CLASSES.has(cls.name) || r.tu) continue;
+    const hw = (r.w || cls.width) / 2;
+    for (let i = 0; i + 3 < r.p.length; i += 2) {
+      const ax = r.p[i], az = r.p[i + 1], bx = r.p[i + 2], bz = r.p[i + 3];
+      const pad = hw + 4;
+      const i0 = Math.floor((Math.min(ax, bx) - pad) / SEG_CELL),
+        i1 = Math.floor((Math.max(ax, bx) + pad) / SEG_CELL);
+      const j0 = Math.floor((Math.min(az, bz) - pad) / SEG_CELL),
+        j1 = Math.floor((Math.max(az, bz) + pad) / SEG_CELL);
+      const seg = { ax, az, bx, bz, hw };
+      for (let j = j0; j <= j1; j++)
+        for (let i = i0; i <= i1; i++) {
+          const key = i + "," + j;
+          let arr = segGrid.get(key);
+          if (!arr) segGrid.set(key, (arr = []));
+          arr.push(seg);
+        }
+    }
+  }
+  const nearestRoadSeg = (x, z) => {
+    const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+    if (!arr) return null;
+    let best = null;
+    for (const s of arr) {
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz || 1e-9;
+      let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const px = s.ax + dx * t, pz = s.az + dz * t;
+      const ex = x - px, ez = z - pz;
+      const d2 = ex * ex + ez * ez;
+      if (!best || d2 < best.d2) best = { d2, s, px, pz, dx, dz };
+    }
+    return best;
+  };
+  const offsetFromRoad = (p, halfW) => {
+    const n = p.length / 2;
+    const need = new Float64Array(n);
+    const ax = new Float64Array(n), az = new Float64Array(n);
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      const x = p[i * 2], z = p[i * 2 + 1];
+      const hit = nearestRoadSeg(x, z);
+      if (!hit) continue;
+      // parallel-ish only: a crossing must stay a crossing
+      const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
+      const pdx = p[i1 * 2] - p[i0 * 2], pdz = p[i1 * 2 + 1] - p[i0 * 2 + 1];
+      const pl = Math.hypot(pdx, pdz) || 1;
+      const sl = Math.hypot(hit.dx, hit.dz) || 1;
+      const cosA = (pdx / pl) * (hit.dx / sl) + (pdz / pl) * (hit.dz / sl);
+      if (Math.abs(cosA) < 0.5) continue;
+      const want = hit.s.hw + halfW + 0.3 - Math.sqrt(hit.d2);
+      if (want <= 0) continue;
+      let ex = x - hit.px, ez = z - hit.pz;
+      const el = Math.hypot(ex, ez);
+      if (el < 1e-3) {
+        // path exactly on the centreline: step to the left of the road
+        ex = -hit.dz / sl;
+        ez = hit.dx / sl;
+      } else {
+        ex /= el;
+        ez /= el;
+      }
+      ax[i] = ex;
+      az[i] = ez;
+      need[i] = Math.min(want, 12);
+      any = true;
+    }
+    if (!any) return p;
+    // smooth the required shift so the path bends instead of kinking
+    const out = p.slice();
+    const K = 4;
+    for (let i = 0; i < n; i++) {
+      let s = 0, w = 0;
+      for (let q = Math.max(0, i - K); q <= Math.min(n - 1, i + K); q++) {
+        const ww = 1 - Math.abs(q - i) / (K + 1);
+        s += need[q] * ww;
+        w += ww;
+      }
+      const shift = s / w;
+      if (shift <= 0.01) continue;
+      out[i * 2] = p[i * 2] + ax[i] * shift;
+      out[i * 2 + 1] = p[i * 2 + 1] + az[i] * shift;
+    }
+    return out;
+  };
+
   roadWays.forEach((r, idx) => {
     const cls = classes[r.k];
     if (!cls) return;
@@ -158,6 +253,13 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         ? serviceBucket(marking)
         : roadBucket(surface, marking);
     const bd = decks.get(idx);
+    // footways / paths / cycleways mapped inside a road's width are pushed
+    // out to its side (see offsetFromRoad above)
+    const walkPath =
+      isPath &&
+      (cls.name === "footway" || cls.name === "path" || cls.name === "cycleway")
+        ? offsetFromRoad(r.p, width / 2)
+        : r.p;
     if (bd) {
       addRibbon(
         out,
@@ -263,7 +365,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         }
         const [g0, g1] = rp.from === 0 ? [b, m - 1] : [0, a];
         if (g1 > g0) drawGround(r.p.slice(g0 * 2, g1 * 2 + 2), lvl ? lvl.slice(g0, g1 + 1) : null);
-      } else drawGround(r.p, lvl);
+      } else drawGround(walkPath, lvl);
     }
   });
 
