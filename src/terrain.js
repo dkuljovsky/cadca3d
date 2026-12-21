@@ -24,6 +24,9 @@ export function createTerrain(meta, buffer) {
   // same two triangles as buildTerrainMesh (diagonal from b=(+x,0) to c=(0,+z)),
   // so roads, paths and overlays draped with heightAt sit exactly on the mesh
   // instead of floating or sinking where a bilinear patch bulges off the faces.
+  // optional road-refined cells (see roads/design.js): fineRef[cell] = 1-based index into fine.H
+  let fine = null, fineRef = null;
+  function setFine(f, ref) { fine = f; fineRef = ref; terrainObj.fine = f; terrainObj.fineRef = ref; }
   function heightAt(x, z) {
     let fx = (x - x0) * invX;
     let fz = (z - z0) * invZ;
@@ -32,8 +35,22 @@ export function createTerrain(meta, buffer) {
     if (fz < 0) fz = 0;
     else if (fz > nz - 1.001) fz = nz - 1.001;
     const ix = fx | 0, iz = fz | 0;
-    const tx = fx - ix, tz = fz - iz;
+    let tx = fx - ix, tz = fz - iz;
     const i = iz * nx + ix;
+    if (fine && fineRef[i]) {
+      // road-refined cell: S x S sub-cells with the same diagonal, so the surface equals the coarse one
+      // wherever the fine heights were not changed
+      const S = fine.S, S1 = S + 1, base = (fineRef[i] - 1) * S1 * S1, H = fine.H;
+      let u = tx * S, v = tz * S;
+      let si = u | 0, sj = v | 0;
+      if (si > S - 1) si = S - 1;
+      if (sj > S - 1) sj = S - 1;
+      u -= si; v -= sj;
+      const k = base + sj * S1 + si;
+      const fa = H[k], fb = H[k + 1], fc = H[k + S1], fd = H[k + S1 + 1];
+      if (u + v <= 1) return fa + (fb - fa) * u + (fc - fa) * v;
+      return fd + (fc - fd) * (1 - u) + (fb - fd) * (1 - v);
+    }
     const a = heights[i], b = heights[i + 1], c = heights[i + nx], d = heights[i + nx + 1];
     if (tx + tz <= 1) return a + (b - a) * tx + (c - a) * tz;   // triangle a, b, c
     return d + (c - d) * (1 - tx) + (b - d) * (1 - tz);         // triangle b, c, d
@@ -46,14 +63,15 @@ export function createTerrain(meta, buffer) {
     return target.set(hl - hr, 2 * e, hd - hu).normalize();
   }
 
-  return {
+  const terrainObj = {
     nx, nz, x0, z0, stepX, stepZ,
-    heights, heightAt, normalAt,
+    heights, heightAt, normalAt, setFine, fine: null, fineRef: null,
     minElev, maxElev,
     minX: x0, minZ: z0,
     maxX: x0 + (nx - 1) * stepX,
     maxZ: z0 + (nz - 1) * stepZ,
   };
+  return terrainObj;
 }
 
 // Green types that get baked into the terrain vertex colours (they are big and
@@ -464,6 +482,7 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
   geo.setAttribute("aForest", new THREE.BufferAttribute(forest || new Float32Array(count), 1));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeVertexNormals();
+  if (terrain.fine && terrain.fineRef) addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE);
   geo.computeBoundingSphere();
 
   const grassTex = makeGrassTexture(8);
@@ -496,4 +515,55 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
   mesh.receiveShadow = true;
   mesh.name = "terrain";
   return mesh;
+}
+
+// Road-refined cells (terrain.fine, built by roads/design.js): the coarse triangles of these cells are
+// dropped and replaced by S x S sub-cells that follow the road. Border vertices lie exactly on the
+// coarse cell edges, so the mesh stays watertight. Attributes are interpolated from the coarse nodes;
+// normals come from the surface itself so the seams don't show.
+function addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE) {
+  const { nx, nz, x0, z0, stepX, stepZ, fine, fineRef, heights } = terrain;
+  const S = fine.S, S1 = S + 1, nCells = fine.n;
+  const nV = nCells * S1 * S1;
+  const pos0 = geo.getAttribute("position"), nor0 = geo.getAttribute("normal"), uv0 = geo.getAttribute("uv");
+  const n0 = pos0.count;
+  const pos = new Float32Array((n0 + nV) * 3), nor = new Float32Array((n0 + nV) * 3), uv = new Float32Array((n0 + nV) * 2);
+  const col = new Float32Array((n0 + nV) * 3), aP = new Float32Array(n0 + nV), aF = new Float32Array(n0 + nV), aR = new Float32Array(n0 + nV);
+  pos.set(pos0.array); nor.set(nor0.array); uv.set(uv0.array); col.set(colors);
+  if (pave) aP.set(pave); if (farm) aF.set(farm); if (forest) aR.set(forest);
+  const newIdx = [];
+  const e = 2.5;
+  for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const k = j * nx + i, r = fineRef[k];
+    const a = k, b = k + 1, c = k + nx, d = c + 1;
+    if (!r) { newIdx.push(a, c, b, b, c, d); continue; }
+    const base = n0 + (r - 1) * S1 * S1;
+    for (let sj = 0; sj <= S; sj++) for (let si = 0; si <= S; si++) {
+      const tx = si / S, tz = sj / S, v = base + sj * S1 + si;
+      const x = x0 + (i + tx) * stepX, z = z0 + (j + tz) * stepZ;
+      pos[v * 3] = x; pos[v * 3 + 1] = fine.H[(r - 1) * S1 * S1 + sj * S1 + si]; pos[v * 3 + 2] = z;
+      uv[v * 2] = x * UV_SCALE; uv[v * 2 + 1] = z * UV_SCALE;
+      const w0 = (1 - tx) * (1 - tz), w1 = tx * (1 - tz), w2 = (1 - tx) * tz, w3 = tx * tz;
+      for (let q = 0; q < 3; q++) col[v * 3 + q] = colors[a * 3 + q] * w0 + colors[b * 3 + q] * w1 + colors[c * 3 + q] * w2 + colors[d * 3 + q] * w3;
+      if (pave) aP[v] = pave[a] * w0 + pave[b] * w1 + pave[c] * w2 + pave[d] * w3;
+      if (farm) aF[v] = farm[a] * w0 + farm[b] * w1 + farm[c] * w2 + farm[d] * w3;
+      if (forest) aR[v] = forest[a] * w0 + forest[b] * w1 + forest[c] * w2 + forest[d] * w3;
+      const hl = terrain.heightAt(x - e, z), hr = terrain.heightAt(x + e, z), hd = terrain.heightAt(x, z - e), hu = terrain.heightAt(x, z + e);
+      const nl = Math.hypot(hl - hr, 2 * e, hd - hu) || 1;
+      nor[v * 3] = (hl - hr) / nl; nor[v * 3 + 1] = 2 * e / nl; nor[v * 3 + 2] = (hd - hu) / nl;
+    }
+    for (let sj = 0; sj < S; sj++) for (let si = 0; si < S; si++) {
+      const va = base + sj * S1 + si, vb = va + 1, vc = va + S1, vd = vc + 1;
+      newIdx.push(va, vc, vb, vb, vc, vd);
+    }
+  }
+  void heights; void idx;
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  geo.setAttribute("aPave", new THREE.BufferAttribute(aP, 1));
+  geo.setAttribute("aFarm", new THREE.BufferAttribute(aF, 1));
+  geo.setAttribute("aForest", new THREE.BufferAttribute(aR, 1));
+  geo.setIndex(new THREE.BufferAttribute(new Uint32Array(newIdx), 1));
 }

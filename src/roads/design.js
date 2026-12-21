@@ -16,6 +16,7 @@ const DS = 5; // node spacing along a road, m
 const W_TIE = 120; // junction / anchor tie weight
 const TIE_R = 3.0; // an end this close to another road is a junction
 const BED = 0.0;
+const FINE_S = 3; // road-refined terrain cells are split S x S
 const BED_T = 0.45; // terrain is graded this far below the designed road base (the ribbon sits on top)
 
 const GROUPS = {
@@ -184,6 +185,20 @@ export function designRoads(terrain, city, { roadWays, decks, nRoad }) {
       const a = ways[s.wi].v0 + s.k;
       addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, W_PAR);
       nPar++;
+    }
+  }
+  // roads whose footprints overlap (merges, hairpins next to a main road, crossings at grade) share one
+  // surface there whatever their direction, otherwise one of them is buried or floats
+  const OVL_R = 4.5, W_OVL = 40;
+  let nOvl = 0;
+  for (let wi = 0; wi < ways.length; wi++) {
+    const w = ways[wi];
+    for (let k = 1; k < w.n - 1; k++) {
+      const s = nearestSeg(w.xs[k], w.zs[k], wi, OVL_R, (wj) => wj < wi);
+      if (!s) continue;
+      const a = ways[s.wi].v0 + s.k;
+      addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, W_OVL);
+      nOvl++;
     }
   }
   // interior nodes of a way sitting on another way's end (T junctions where the side road ends on this
@@ -393,6 +408,55 @@ export function designRoads(terrain, city, { roadWays, decks, nRoad }) {
   }
   const nS = sY.length;
   const before = new Float32Array(heights);
+  // Least-squares fit of the terrain nodes to the road surface. A road with a constant cross level and
+  // a constant slope is a plane, which the triangles represent exactly, so after this the terrain
+  // under the road follows the road (steep or not) instead of the road needing an embankment skirt.
+  // (Conflicts between two roads sharing a cell are compromised here; the pass below keeps it clip-free.)
+  {
+    const nodeId = new Int32Array(heights.length).fill(-1);
+    const nodes = [];
+    for (let s = 0; s < nS; s++) {
+      const c = sCell[s];
+      for (const k of [c, c + 1, c + NX, c + NX + 1]) if (nodeId[k] < 0) { nodeId[k] = nodes.length; nodes.push(k); }
+    }
+    const M = nodes.length;
+    const sI = new Int32Array(nS * 4), sW = new Float32Array(nS * 4), sT = new Float32Array(nS);
+    for (let s = 0; s < nS; s++) {
+      const c = sCell[s], fx = sFx[s], fz = sFz[s], lo = fx + fz <= 1;
+      sI[s * 4] = nodeId[c]; sI[s * 4 + 1] = nodeId[c + 1]; sI[s * 4 + 2] = nodeId[c + NX]; sI[s * 4 + 3] = nodeId[c + NX + 1];
+      sW[s * 4] = lo ? 1 - fx - fz : 0; sW[s * 4 + 1] = lo ? fx : 1 - fz; sW[s * 4 + 2] = lo ? fz : 1 - fx; sW[s * 4 + 3] = lo ? 0 : fx + fz - 1;
+      sT[s] = sY[s] + CAP_CLEAR - BED_T;
+    }
+    const MU = 1.0;
+    const h0 = new Float64Array(M), h = new Float64Array(M), diag = new Float64Array(M).fill(MU);
+    for (let n = 0; n < M; n++) h0[n] = h[n] = heights[nodes[n]];
+    for (let s = 0; s < nS * 4; s++) diag[sI[s]] += sW[s] * sW[s];
+    const apply = (v, out) => {
+      for (let n = 0; n < M; n++) out[n] = MU * v[n];
+      for (let s = 0; s < nS; s++) {
+        const o = s * 4;
+        const r = sW[o] * v[sI[o]] + sW[o + 1] * v[sI[o + 1]] + sW[o + 2] * v[sI[o + 2]] + sW[o + 3] * v[sI[o + 3]];
+        out[sI[o]] += sW[o] * r; out[sI[o + 1]] += sW[o + 1] * r; out[sI[o + 2]] += sW[o + 2] * r; out[sI[o + 3]] += sW[o + 3] * r;
+      }
+    };
+    const b = new Float64Array(M);
+    for (let n = 0; n < M; n++) b[n] = MU * h0[n];
+    for (let s = 0; s < nS; s++) { const o = s * 4, t = sT[s]; b[sI[o]] += sW[o] * t; b[sI[o + 1]] += sW[o + 1] * t; b[sI[o + 2]] += sW[o + 2] * t; b[sI[o + 3]] += sW[o + 3] * t; }
+    const Ah = new Float64Array(M), r = new Float64Array(M), z = new Float64Array(M), pv = new Float64Array(M), Ap = new Float64Array(M);
+    apply(h, Ah);
+    let rz = 0;
+    for (let n = 0; n < M; n++) { r[n] = b[n] - Ah[n]; z[n] = r[n] / diag[n]; pv[n] = z[n]; rz += r[n] * z[n]; }
+    const rz0 = rz;
+    for (let it = 0; it < 80 && rz > rz0 * 1e-8; it++) {
+      apply(pv, Ap);
+      let pAp = 0; for (let n = 0; n < M; n++) pAp += pv[n] * Ap[n];
+      const al = rz / pAp; let rzn = 0;
+      for (let n = 0; n < M; n++) { h[n] += al * pv[n]; r[n] -= al * Ap[n]; z[n] = r[n] / diag[n]; rzn += r[n] * z[n]; }
+      const be = rzn / rz; rz = rzn;
+      for (let n = 0; n < M; n++) pv[n] = z[n] + be * pv[n];
+    }
+    for (let n = 0; n < M; n++) heights[nodes[n]] = h[n];
+  }
   for (let pass = 0; pass < 12; pass++) {
     let moved = 0;
     for (let s = 0; s < nS; s++) {
@@ -418,6 +482,131 @@ export function designRoads(terrain, city, { roadWays, decks, nRoad }) {
       : heights[c + NX + 1] + (heights[c + NX] - heights[c + NX + 1]) * (1 - fx) + (heights[c + 1] - heights[c + NX + 1]) * (1 - fz);
     if (h > sY[s]) for (const k of (lo ? [c, c + 1, c + NX] : [c + 1, c + NX, c + NX + 1])) if (heights[k] > sY[s]) heights[k] = sY[s];
   }
+  // ---------------------------------------------------------------- refined cells along the roads
+  // The 13 m grid cannot hold two roads at different levels (or a steep road with a cross slope), which
+  // is what forced embankment skirts. Cells touched by a road get S x S sub-cells whose heights are
+  // fitted to the road surface (least squares, then clip-free projection). Sub-nodes on the border to
+  // an unrefined cell stay on the coarse edge, so the mesh has no cracks.
+  const S = FINE_S, S1 = S + 1;
+  const refCell = new Uint8Array(NX * NZ);
+  const markCell = (x, z) => {
+    const i = Math.floor((x - x0) / stepX), j = Math.floor((z - z0) / stepZ);
+    if (i >= 0 && j >= 0 && i < NX - 1 && j < NZ - 1) refCell[j * NX + i] = 1;
+  };
+  for (const w of ways) {
+    const hwM = w.w / 2 + 4;
+    for (let k = 0; k < w.n - 1; k++) {
+      const ax = w.xs[k], az = w.zs[k], bx = w.xs[k + 1], bz = w.zs[k + 1];
+      const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz) || 1, nx_ = -dz / len, nz_ = dx / len;
+      const steps = Math.max(1, Math.ceil(len / 3));
+      for (let s = 0; s <= steps; s++) {
+        const px = ax + dx * (s / steps), pz = az + dz * (s / steps);
+        markCell(px, pz); markCell(px + nx_ * hwM, pz + nz_ * hwM); markCell(px - nx_ * hwM, pz - nz_ * hwM);
+      }
+    }
+  }
+  const fineRef = new Int32Array(NX * NZ);
+  let nFine = 0;
+  for (let k = 0; k < refCell.length; k++) if (refCell[k]) fineRef[k] = ++nFine;
+  if (nFine > 0) {
+    const WF = (NX - 1) * S + 1, HF = (NZ - 1) * S + 1;
+    const nodeId = new Int32Array(WF * HF).fill(-1);
+    const nodeKey = [];
+    const cellOf = (ci, cj) => (ci < 0 || cj < 0 || ci >= NX - 1 || cj >= NZ - 1 ? 0 : refCell[cj * NX + ci]);
+    for (let cj = 0; cj < NZ - 1; cj++) for (let ci = 0; ci < NX - 1; ci++) {
+      if (!refCell[cj * NX + ci]) continue;
+      for (let b = 0; b <= S; b++) for (let a = 0; a <= S; a++) {
+        const key = (cj * S + b) * WF + ci * S + a;
+        if (nodeId[key] < 0) { nodeId[key] = nodeKey.length; nodeKey.push(key); }
+      }
+    }
+    const M = nodeKey.length;
+    const fH = new Float64Array(M), fH0 = new Float64Array(M), fixed = new Uint8Array(M);
+    for (let n = 0; n < M; n++) {
+      const key = nodeKey[n], FI = key % WF, FJ = (key - FI) / WF;
+      fH[n] = fH0[n] = terrain.heightAt(x0 + (FI / S) * stepX, z0 + (FJ / S) * stepZ);
+      const cis = FI % S === 0 ? [FI / S - 1, FI / S] : [Math.floor(FI / S)];
+      const cjs = FJ % S === 0 ? [FJ / S - 1, FJ / S] : [Math.floor(FJ / S)];
+      for (const cj of cjs) for (const ci of cis) {
+        if (ci < 0 || cj < 0 || ci >= NX - 1 || cj >= NZ - 1) continue; // map edge: leave as is
+        if (!refCell[cj * NX + ci]) fixed[n] = 1;
+      }
+    }
+    // fine sample weights
+    const fI = new Int32Array(nS * 4), fW = new Float32Array(nS * 4), fT = new Float32Array(nS);
+    for (let s = 0; s < nS; s++) {
+      const c = sCell[s], ci = c % NX, cj = (c - ci) / NX;
+      let u = sFx[s] * S, v = sFz[s] * S, a = Math.min(S - 1, u | 0), b = Math.min(S - 1, v | 0);
+      u -= a; v -= b;
+      const k0 = (cj * S + b) * WF + ci * S + a, lo = u + v <= 1;
+      fI[s * 4] = nodeId[k0]; fI[s * 4 + 1] = nodeId[k0 + 1]; fI[s * 4 + 2] = nodeId[k0 + WF]; fI[s * 4 + 3] = nodeId[k0 + WF + 1];
+      fW[s * 4] = lo ? 1 - u - v : 0; fW[s * 4 + 1] = lo ? u : 1 - v; fW[s * 4 + 2] = lo ? v : 1 - u; fW[s * 4 + 3] = lo ? 0 : u + v - 1;
+      fT[s] = sY[s] + CAP_CLEAR - BED_T;
+    }
+    // least squares over the free sub-nodes (fixed ones act as constants)
+    const MU2 = 0.3;
+    const diag = new Float64Array(M).fill(MU2);
+    for (let s = 0; s < nS * 4; s++) diag[fI[s]] += fW[s] * fW[s];
+    const applyF = (v, out) => {
+      for (let n = 0; n < M; n++) out[n] = fixed[n] ? v[n] : MU2 * v[n];
+      for (let s = 0; s < nS; s++) {
+        const o = s * 4;
+        let r = 0;
+        for (let q = 0; q < 4; q++) { const n = fI[o + q]; if (!fixed[n]) r += fW[o + q] * v[n]; }
+        for (let q = 0; q < 4; q++) { const n = fI[o + q]; if (!fixed[n]) out[n] += fW[o + q] * r; }
+      }
+    };
+    const bb = new Float64Array(M);
+    for (let n = 0; n < M; n++) bb[n] = fixed[n] ? fH[n] : MU2 * fH0[n];
+    for (let s = 0; s < nS; s++) {
+      const o = s * 4; let fixedPart = 0;
+      for (let q = 0; q < 4; q++) if (fixed[fI[o + q]]) fixedPart += fW[o + q] * fH[fI[o + q]];
+      const t = fT[s] - fixedPart;
+      for (let q = 0; q < 4; q++) { const n = fI[o + q]; if (!fixed[n]) bb[n] += fW[o + q] * t; }
+    }
+    // (fixed nodes: identity rows, handled by zeroing their search direction)
+    const dg = (n) => (fixed[n] ? 1 : diag[n]);
+    const Ah = new Float64Array(M), r = new Float64Array(M), z = new Float64Array(M), pv = new Float64Array(M), Ap = new Float64Array(M);
+    const hv = new Float64Array(fH);
+    applyF(hv, Ah);
+    let rz = 0;
+    for (let n = 0; n < M; n++) { r[n] = fixed[n] ? 0 : bb[n] - Ah[n]; z[n] = r[n] / dg(n); pv[n] = z[n]; rz += r[n] * z[n]; }
+    const rz0 = rz || 1;
+    for (let it = 0; it < 120 && rz > rz0 * 1e-8; it++) {
+      applyF(pv, Ap);
+      let pAp = 0; for (let n = 0; n < M; n++) { if (fixed[n]) Ap[n] = 0; pAp += pv[n] * Ap[n]; }
+      const al = rz / (pAp || 1); let rzn = 0;
+      for (let n = 0; n < M; n++) { if (fixed[n]) continue; hv[n] += al * pv[n]; r[n] -= al * Ap[n]; z[n] = r[n] / dg(n); rzn += r[n] * z[n]; }
+      const be = rzn / rz; rz = rzn;
+      for (let n = 0; n < M; n++) pv[n] = fixed[n] ? 0 : z[n] + be * pv[n];
+    }
+    // never above the surface (projection on free nodes, then min-cap)
+    const evalS = (s) => fW[s * 4] * hv[fI[s * 4]] + fW[s * 4 + 1] * hv[fI[s * 4 + 1]] + fW[s * 4 + 2] * hv[fI[s * 4 + 2]] + fW[s * 4 + 3] * hv[fI[s * 4 + 3]];
+    for (let pass = 0; pass < 12; pass++) {
+      let moved = 0;
+      for (let s = 0; s < nS; s++) {
+        const ex = evalS(s) - sY[s];
+        if (ex <= 0) continue;
+        const o = s * 4; let nrm = 0;
+        for (let q = 0; q < 4; q++) if (!fixed[fI[o + q]]) nrm += fW[o + q] * fW[o + q];
+        if (nrm < 1e-6) continue;
+        const f = (ex * 1.02) / nrm;
+        for (let q = 0; q < 4; q++) if (!fixed[fI[o + q]]) hv[fI[o + q]] -= f * fW[o + q];
+        moved++;
+      }
+      if (!moved) break;
+    }
+    for (let s = 0; s < nS; s++) {
+      if (evalS(s) > sY[s]) for (let q = 0; q < 4; q++) { const n = fI[s * 4 + q]; if (!fixed[n] && hv[n] > sY[s]) hv[n] = sY[s]; }
+    }
+    // store per cell
+    const H = new Float32Array(nFine * S1 * S1);
+    for (let cj = 0; cj < NZ - 1; cj++) for (let ci = 0; ci < NX - 1; ci++) {
+      const r1 = fineRef[cj * NX + ci]; if (!r1) continue;
+      for (let b = 0; b <= S; b++) for (let a = 0; a <= S; a++) H[(r1 - 1) * S1 * S1 + b * S1 + a] = hv[nodeId[(cj * S + b) * WF + ci * S + a]];
+    }
+    terrain.setFine({ S, n: nFine, H }, fineRef);
+  }
   let capped = 0;
   for (let i = 0; i < heights.length; i++) if (heights[i] < before[i] - 1e-4) capped++;
 
@@ -431,5 +620,5 @@ export function designRoads(terrain, city, { roadWays, decks, nRoad }) {
     if (g > w.grp.g * 1.15) viols.push([+g.toFixed(2), w.idx, w.name, Math.round(w.xs[k]), Math.round(w.zs[k]), +T[w.v0 + k].toFixed(1), +y[w.v0 + k].toFixed(1)]);
   }
   viols.sort((a, b) => b[0] - a[0]);
-  return { anchorWorst, viols: viols.slice(0, 25), ways: ways.length, nodes: N, ties: nTies, parallel: nPar, anchors: nAnch, rounds, worstBefore, worst, overFrac: over / tot, graded, rampsRemoved: ramps, capped, profile: (wayIdx) => profiles.get(wayIdx) || null };
+  return { anchorWorst, viols: viols.slice(0, 25), ways: ways.length, nodes: N, ties: nTies, parallel: nPar, overlap: nOvl, anchors: nAnch, rounds, worstBefore, worst, overFrac: over / tot, graded, rampsRemoved: ramps, capped, fineCells: nFine, profile: (wayIdx) => profiles.get(wayIdx) || null };
 }

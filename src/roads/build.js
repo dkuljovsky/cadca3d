@@ -101,22 +101,21 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const isService = cls.name === "service";
     // lanes (when tagged) drive the width: wider lanes plus shoulders on the
     // major roads; residential, unclassified and service default to a single
-    // lane unless OSM says otherwise
+    // lane unless OSM says otherwise. A single lane there is still a street,
+    // so it is never narrower than half of a 2-lane primary ribbon.
     const major = MAJOR_CLASSES.has(cls.name) || cls.name.endsWith("_link");
-    const lanes =
-      r.ln ||
-      (cls.name === "residential" ||
+    const narrow =
+      cls.name === "residential" ||
       cls.name === "unclassified" ||
-      cls.name === "service"
-        ? 1
-        : 0);
+      cls.name === "service";
+    const lanes = r.ln || (narrow ? 1 : 0);
     const width =
       r.w ||
       (lanes
         ? Math.min(
             30,
             Math.max(
-              major ? 6 : 3.5,
+              narrow && lanes === 1 ? 5.75 : major ? 6 : 3.5,
               lanes * (major ? 3.75 : 3.2) +
                 (major
                   ? 4.0
