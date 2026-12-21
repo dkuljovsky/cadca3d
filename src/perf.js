@@ -18,7 +18,7 @@ export function createStatsOverlay(renderer, extraText = null) {
   // manual reset: with the post chain the renderer draws several passes per
   // frame, and autoReset would leave only the last pass's counters behind
   renderer.info.autoReset = false;
-  const ctx = graph.getContext("2d");
+  const ctx = graph.getContext("2d", { willReadFrequently: true });
   const samples = new Float32Array(180).fill(16.7);
   let at = 0;
   let redraw = 0;
@@ -71,7 +71,11 @@ export function createStatsOverlay(renderer, extraText = null) {
 // Adaptive resolution: when frames run long, step the pixel ratio down; when
 // there is headroom again, climb back toward the display's ratio. Hysteresis
 // plus a cooldown keep it from oscillating.
-export function createDprController({ renderer, maxDpr, getPostfx = () => null }) {
+export function createDprController({
+  renderer,
+  maxDpr,
+  getPostfx = () => null,
+}) {
   let ema = 16.7; // smoothed frame time in ms
   let cooldown = 5; // seconds before the next decision
 

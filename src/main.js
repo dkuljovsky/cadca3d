@@ -9,7 +9,7 @@ import { createDprController, createStatsOverlay } from "./perf.js";
 import { qualityPreset } from "./quality.js";
 import { createTerrain, paintTerrain, buildTerrainMesh } from "./terrain.js";
 import { buildBuildings } from "./buildings/index.js";
-import { buildRoads } from "./roads/index.js";
+import { buildRoads, prepareBridgeDecks, designRoads } from "./roads/index.js";
 import {
   buildGreens,
   buildWater,
@@ -129,6 +129,11 @@ async function boot() {
   await nextFrame();
   const terrain = createTerrain(city.meta, tbuf);
   smoothRoadBeds(terrain, city);
+  // network-wide road design: smooth, grade-limited profiles; terrain is cut/filled to match
+  const roadPre = prepareBridgeDecks(city, terrain);
+  const roadDesign = designRoads(terrain, city, roadPre);
+  roadPre.design = roadDesign;
+  if (roadDesign) console.info("road design", { ways: roadDesign.ways, nodes: roadDesign.nodes, rounds: roadDesign.rounds, maxGrade: +roadDesign.worst.toFixed(3), overLimit: +(roadDesign.overFrac * 100).toFixed(2) + "%" });
   let chm = null;
   try {
     const r = await fetch("data/chm.bin", { cache: "no-store" });
@@ -269,7 +274,7 @@ async function boot() {
 
   setLoading(58, "laying streets & rails");
   await nextFrame();
-  const roads = buildRoads(city, terrain, maxAniso);
+  const roads = buildRoads(city, terrain, maxAniso, roadPre);
   scene.add(roads.group);
   // Tunnel bore walls join the building collision hash so you can't walk
   // through the lining into the hillside.

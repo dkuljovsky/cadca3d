@@ -16,7 +16,7 @@ function makeLeafTexture(kind = "deciduous") {
   const c = document.createElement("canvas");
   c.width = size;
   c.height = size;
-  const ctx = c.getContext("2d");
+  const ctx = c.getContext("2d", { willReadFrequently: true });
   ctx.clearRect(0, 0, size, size);
   const rng = mulberry32(kind === "spruce" ? 11 : kind === "pine" ? 22 : 33);
 

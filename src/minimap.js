@@ -5,32 +5,54 @@
 import { buildPolyIndex } from "./geo.js";
 
 const ROAD_STYLE = {
-  motorway: "#ffd28c", trunk: "#ffd28c", primary: "#ffd28c",
-  motorway_link: "#ffd28c", trunk_link: "#ffd28c", primary_link: "#ffd28c",
-  secondary: "#eccb92", tertiary: "#eccb92",
-  secondary_link: "#eccb92", tertiary_link: "#eccb92",
-  residential: "#b6ab9b", unclassified: "#b6ab9b", living_street: "#bab0a0",
-  pedestrian: "#cdc3b2", service: "#8f877b",
-  footway: "#7e868f", path: "#7e868f", cycleway: "#7e868f",
-  steps: "#7e868f", track: "#8a8170",
+  motorway: "#ffd28c",
+  trunk: "#ffd28c",
+  primary: "#ffd28c",
+  motorway_link: "#ffd28c",
+  trunk_link: "#ffd28c",
+  primary_link: "#ffd28c",
+  secondary: "#eccb92",
+  tertiary: "#eccb92",
+  secondary_link: "#eccb92",
+  tertiary_link: "#eccb92",
+  residential: "#b6ab9b",
+  unclassified: "#b6ab9b",
+  living_street: "#bab0a0",
+  pedestrian: "#cdc3b2",
+  service: "#8f877b",
+  footway: "#7e868f",
+  path: "#7e868f",
+  cycleway: "#7e868f",
+  steps: "#7e868f",
+  track: "#8a8170",
 };
 
 const GREEN_FILL = {
-  forest: "#2b4a30", scrub: "#33503a", farmland: "#4b5138", meadow: "#3a573a",
-  grass: "#3f6339", park: "#3f6339", pitch: "#466d3b", cemetery: "#3e5a41",
-  orchard: "#3d5c37", garden: "#3f6339",
+  forest: "#2b4a30",
+  scrub: "#33503a",
+  farmland: "#4b5138",
+  meadow: "#3a573a",
+  grass: "#3f6339",
+  park: "#3f6339",
+  pitch: "#466d3b",
+  cemetery: "#3e5a41",
+  orchard: "#3d5c37",
+  garden: "#3f6339",
 };
 
-const CELL = 140;          // spatial index cell size (m)
-const VIEW_RADIUS = 135;   // metres from centre to edge of the minimap
+const CELL = 140; // spatial index cell size (m)
+const VIEW_RADIUS = 135; // metres from centre to edge of the minimap
 
 function makeLayer(polys) {
-  return { idx: buildPolyIndex(polys, CELL), seen: new Int32Array(polys.length) };
+  return {
+    idx: buildPolyIndex(polys, CELL),
+    seen: new Int32Array(polys.length),
+  };
 }
 
 export function createMinimap(city, terrain, canvas) {
   canvas = canvas || document.getElementById("minimap");
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const SIZE = canvas.width;
   const scale = SIZE / (2 * VIEW_RADIUS);
   const types = city.meta.greenTypes;
@@ -53,8 +75,10 @@ export function createMinimap(city, terrain, canvas) {
     out.length = 0;
     const { grid } = layer.idx;
     const lim = VIEW_RADIUS + 30;
-    const cx0 = Math.floor((px - lim) / CELL), cx1 = Math.floor((px + lim) / CELL);
-    const cz0 = Math.floor((pz - lim) / CELL), cz1 = Math.floor((pz + lim) / CELL);
+    const cx0 = Math.floor((px - lim) / CELL),
+      cx1 = Math.floor((px + lim) / CELL);
+    const cz0 = Math.floor((pz - lim) / CELL),
+      cz1 = Math.floor((pz + lim) / CELL);
     for (let cz = cz0; cz <= cz1; cz++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         const arr = grid.get(cx + "," + cz);
@@ -94,8 +118,12 @@ export function createMinimap(city, terrain, canvas) {
   // Screen-space overlay gradients are independent of the player: build them
   // once instead of allocating two gradient objects every frame.
   const vignette = ctx.createRadialGradient(
-    SIZE / 2, SIZE / 2, SIZE * 0.36,
-    SIZE / 2, SIZE / 2, SIZE * 0.74,
+    SIZE / 2,
+    SIZE / 2,
+    SIZE * 0.36,
+    SIZE / 2,
+    SIZE / 2,
+    SIZE * 0.74,
   );
   vignette.addColorStop(0, "rgba(0,0,0,0)");
   vignette.addColorStop(1, "rgba(0,0,0,0.42)");
@@ -126,7 +154,14 @@ export function createMinimap(city, terrain, canvas) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#1f2a2a";
     ctx.fillRect(0, 0, SIZE, SIZE);
-    ctx.setTransform(scale, 0, 0, scale, SIZE / 2 - px * scale, SIZE / 2 - pz * scale);
+    ctx.setTransform(
+      scale,
+      0,
+      0,
+      scale,
+      SIZE / 2 - px * scale,
+      SIZE / 2 - pz * scale,
+    );
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
 
@@ -141,7 +176,10 @@ export function createMinimap(city, terrain, canvas) {
     // water polygons + streams
     gather(layers.waters, px, pz, scratch);
     ctx.fillStyle = "#2e6582";
-    for (const i of scratch) { tracePoly(city.waters[i]); ctx.fill(); }
+    for (const i of scratch) {
+      tracePoly(city.waters[i]);
+      ctx.fill();
+    }
 
     gather(layers.waterLines, px, pz, scratch);
     ctx.strokeStyle = "#2e6582";
@@ -166,20 +204,29 @@ export function createMinimap(city, terrain, canvas) {
     if (city.paved && city.paved.length) {
       gather(layers.paved, px, pz, scratch);
       ctx.fillStyle = "#8f887c";
-      for (const i of scratch) { tracePoly(city.paved[i]); ctx.fill(); }
+      for (const i of scratch) {
+        tracePoly(city.paved[i]);
+        ctx.fill();
+      }
     }
 
     // buildings
     gather(layers.buildings, px, pz, scratch);
     ctx.fillStyle = "#aeb9c4";
-    for (const i of scratch) { tracePoly(city.buildings[i].p); ctx.fill(); }
+    for (const i of scratch) {
+      tracePoly(city.buildings[i].p);
+      ctx.fill();
+    }
 
     // railways
     gather(layers.rails, px, pz, scratch);
     ctx.strokeStyle = "#70757c";
     ctx.lineWidth = 1.1;
     ctx.setLineDash([3.5, 3]);
-    for (const i of scratch) { traceLine(city.rails[i].p); ctx.stroke(); }
+    for (const i of scratch) {
+      traceLine(city.rails[i].p);
+      ctx.stroke();
+    }
     ctx.setLineDash([]);
 
     // roads: only the nearby ways, in minor→major order

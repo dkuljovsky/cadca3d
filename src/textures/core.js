@@ -7,7 +7,7 @@ export function makeCanvas(w, h) {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
-  return [c, c.getContext("2d")];
+  return [c, c.getContext("2d", { willReadFrequently: true })];
 }
 export function speckle(ctx, w, h, amount) {
   const img = ctx.getImageData(0, 0, w, h);
@@ -20,7 +20,10 @@ export function speckle(ctx, w, h, amount) {
   }
   ctx.putImageData(img, 0, 0);
 }
-export function canvasTex(canvas, { srgb = true, anisotropy = 8, repeat = true } = {}) {
+export function canvasTex(
+  canvas,
+  { srgb = true, anisotropy = 8, repeat = true } = {},
+) {
   const t = new THREE.CanvasTexture(canvas);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -40,9 +43,18 @@ export function mulberry32(seed) {
 }
 export function wrapBlotch(ctx, S, rnd, n, color, rMin, rMax, alpha) {
   for (let i = 0; i < n; i++) {
-    const px = rnd() * S, py = rnd() * S, r = rMin + rnd() * (rMax - rMin);
-    for (const [tx, ty] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) {
-      const x = px + tx, y = py + ty;
+    const px = rnd() * S,
+      py = rnd() * S,
+      r = rMin + rnd() * (rMax - rMin);
+    for (const [tx, ty] of [
+      [0, 0],
+      [S, 0],
+      [-S, 0],
+      [0, S],
+      [0, -S],
+    ]) {
+      const x = px + tx,
+        y = py + ty;
       if (x + r < 0 || x - r > S || y + r < 0 || y - r > S) continue;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
       g.addColorStop(0, color.replace("A", alpha.toFixed(3)));

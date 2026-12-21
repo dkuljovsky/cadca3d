@@ -2,5 +2,6 @@
 
 export { subdivideFlat, addRibbon } from "./ribbons.js";
 export { bridgeDecks } from "./bridges.js";
-export { buildRoads } from "./build.js";
+export { buildRoads, prepareBridgeDecks } from "./build.js";
+export { designRoads } from "./design.js";
 export { buildTunnels } from "./tunnels.js";

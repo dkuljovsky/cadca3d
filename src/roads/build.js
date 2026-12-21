@@ -18,7 +18,41 @@ import { buildTunnels } from "./tunnels.js";
 
 // ------------------------------------------------------------------ assembly
 
-export function buildRoads(city, terrain, anisotropy = 8) {
+/**
+ * Subdivided road/rail ways and the one vertical bridge-deck solve for the whole network. Exposed so
+ * the road design pass (design.js) can read the deck heights before the terrain is graded, and
+ * buildRoads() then reuses exactly the same decks.
+ */
+export function prepareBridgeDecks(city, terrain) {
+  const classes = city.meta.roadClasses;
+  // Subdivide long segments so ground ribbons follow the terrain closely.
+  // (Endpoints stay bit-identical, so bridge chain detection still matches.)
+  const roadWays = city.roads.map((r) => ({ ...r, p: subdivideFlat(r.p, 5) }));
+  const railWays = city.rails.map((r) => ({ ...r, p: subdivideFlat(r.p, 6) }));
+
+  // ---- vehicle roads & paths
+  const roadKind = (r) => {
+    const n = classes[r.k].name;
+    return PATH_CLASSES.has(n)
+      ? "path"
+      : MAJOR_CLASSES.has(n)
+        ? "major"
+        : "minor";
+  };
+  // Uniform base heights so connecting roads/paths don't "jump" at class boundaries.
+  const roadBaseY = (r) => (PATH_CLASSES.has(classes[r.k].name) ? 0.16 : 0.2);
+  // One vertical solve for roads AND rails together, so decks over/under each other separate properly.
+  const nRoad = roadWays.length;
+  const decks = bridgeDecks(
+    roadWays.concat(railWays),
+    (i) => (i < nRoad ? roadKind(roadWays[i]) : "rail"),
+    (i) => (i < nRoad ? roadBaseY(roadWays[i]) : 0.17),
+    terrain,
+  );
+  return { roadWays, railWays, decks, nRoad, roadKind, roadBaseY };
+}
+
+export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // vehicle roads are bucketed by surface + painted markings (see below)
   const roadBuckets = new Map();
   const roadBucket = (surface, marking) => {
@@ -45,30 +79,8 @@ export function buildRoads(city, terrain, anisotropy = 8) {
   const groundSegs = [];
   const classes = city.meta.roadClasses;
 
-  // Subdivide long segments so ground ribbons follow the terrain closely.
-  // (Endpoints stay bit-identical, so bridge chain detection still matches.)
-  const roadWays = city.roads.map((r) => ({ ...r, p: subdivideFlat(r.p, 5) }));
-  const railWays = city.rails.map((r) => ({ ...r, p: subdivideFlat(r.p, 6) }));
-
-  // ---- vehicle roads & paths
-  const roadKind = (r) => {
-    const n = classes[r.k].name;
-    return PATH_CLASSES.has(n)
-      ? "path"
-      : MAJOR_CLASSES.has(n)
-        ? "major"
-        : "minor";
-  };
-  // Uniform base heights so connecting roads/paths don't "jump" at class boundaries.
-  const roadBaseY = (r) => (PATH_CLASSES.has(classes[r.k].name) ? 0.16 : 0.2);
-  // One vertical solve for roads AND rails together, so decks over/under each other separate properly.
-  const nRoad = roadWays.length;
-  const decks = bridgeDecks(
-    roadWays.concat(railWays),
-    (i) => (i < nRoad ? roadKind(roadWays[i]) : "rail"),
-    (i) => (i < nRoad ? roadBaseY(roadWays[i]) : 0.17),
-    terrain,
-  );
+  const { roadWays, railWays, decks, nRoad, roadKind, roadBaseY } =
+    pre || prepareBridgeDecks(city, terrain);
   const serviceBuckets = new Map(); // marking -> buffer (service roads keep their own offset/order)
   const serviceBucket = (marking) => {
     let b = serviceBuckets.get(marking);
@@ -200,23 +212,33 @@ export function buildRoads(city, terrain, anisotropy = 8) {
       const smooth = isPath ? 3 : isMotorway ? 10 : 5;
       const yOff = isPath ? 0.16 : isService ? 0.22 : 0.2;
       const lvl = elevatedLevel.get(idx) || null;
+      // designed vertical profile (design.js): the terrain was graded to it, draw exactly on it
+      const dprof = pre && pre.design ? pre.design.profile(idx) : null;
+      let dArc = null;
+      if (dprof) {
+        dArc = new Float32Array(r.p.length / 2);
+        for (let i = 1; i < dArc.length; i++)
+          dArc[i] = dArc[i - 1] + Math.hypot(r.p[i * 2] - r.p[i * 2 - 2], r.p[i * 2 + 1] - r.p[i * 2 - 1]);
+      }
       const drawGround = (pp, lv = null) =>
-        addRibbon(
-          out,
-          pp,
-          width,
-          yOff,
-          isPath ? 3 : 12,
-          terrain,
-          0,
-          null,
-          smooth,
-          isMotorway,
-          groundSegs,
-          width / 2,
-          skirt,
-          lv,
-        );
+        dprof && pp.length === r.p.length
+          ? addRibbon(out, pp, width, 0, isPath ? 3 : 12, terrain, 0, (i) => dprof(dArc[i]) + yOff, 0, false, groundSegs, width / 2, skirt, null)
+          : addRibbon(
+              out,
+              pp,
+              width,
+              yOff,
+              isPath ? 3 : 12,
+              terrain,
+              0,
+              null,
+              smooth,
+              isMotorway,
+              groundSegs,
+              width / 2,
+              skirt,
+              lv,
+            );
       const rp = decks.ramps.get(idx);
       if (rp) {
         // approach road climbing an embankment to a lifted bridge head; the rest stays on the ground

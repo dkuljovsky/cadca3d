@@ -25,7 +25,8 @@ function parseKindAndName(node) {
   if (sep > 0) return { kind: raw.slice(0, sep), name: raw.slice(sep + 2) };
   const lower = raw.toLowerCase();
   if (lower.includes("pine")) return { kind: "pine", name: raw };
-  if (lower.includes("spruce") || lower.includes("fir")) return { kind: "spruce", name: raw };
+  if (lower.includes("spruce") || lower.includes("fir"))
+    return { kind: "spruce", name: raw };
   return { kind: "deciduous", name: raw };
 }
 
@@ -56,7 +57,9 @@ function gradeBakedCanvas(ctx, size) {
   const d = img.data;
   for (let i = 0; i < d.length; i += 4) {
     if (d[i + 3] === 0) continue;
-    const r = d[i] / 255, g = d[i + 1] / 255, b = d[i + 2] / 255;
+    const r = d[i] / 255,
+      g = d[i + 1] / 255,
+      b = d[i + 2] / 255;
     const l = r * 0.2126 + g * 0.7152 + b * 0.0722;
     const s = 0.82;
     let nr = l + (r - l) * s;
@@ -65,7 +68,7 @@ function gradeBakedCanvas(ctx, size) {
     const lift = 0.032 * (1 - l);
     nr = nr * 1.03 + lift;
     ng = ng * 1.0 + lift * 0.9;
-    nb = nb * 0.90 + lift * 0.7;
+    nb = nb * 0.9 + lift * 0.7;
     d[i] = Math.max(0, Math.min(255, nr * 255));
     d[i + 1] = Math.max(0, Math.min(255, ng * 255));
     d[i + 2] = Math.max(0, Math.min(255, nb * 255));
@@ -193,7 +196,7 @@ export async function prepareTreeImpostors(opts = {}) {
     const canvas = document.createElement("canvas");
     canvas.width = size;
     canvas.height = size;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.clearRect(0, 0, size, size);
     ctx.drawImage(glCanvas, 0, 0);
     gradeBakedCanvas(ctx, size);
@@ -276,7 +279,8 @@ export async function prepareTreeImpostors(opts = {}) {
     Object.entries(byKind)
       .map(([k, v]) => `${k}=${v.length}`)
       .join(", "),
-    "crown", crownColor.map((v) => v.toFixed(3)).join(" "),
+    "crown",
+    crownColor.map((v) => v.toFixed(3)).join(" "),
   );
   return { byKind, url, counts, crownColor };
 }
