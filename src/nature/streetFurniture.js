@@ -219,26 +219,31 @@ export function buildFences(city, terrain, opts = {}) {
   if (!items.length) return null;
   const roadAt = opts.roadAt || null;
   const tunnelExclusion = opts.tunnelExclusion || null;
+  const deckAt = opts.deckAt || null;
   const fenceY = (x, z) => {
     const gy = terrain.heightAt(x, z);
     if (!roadAt) return gy;
+    let ry = -Infinity;
     const sample = (px, pz) => {
-      const ry = roadAt(px, pz, 9999);
-      return ry > gy + 1.0 ? ry : -Infinity;
+      const v = roadAt(px, pz, 9999);
+      if (v > ry) ry = v;
     };
-    let ry = sample(x, z);
+    sample(x, z);
     if (ry === -Infinity) {
       // Walls/barriers along a bridge are often just outside the deck width.
       for (let rad = 2.5; rad <= 5; rad += 2.5) {
         for (let k = 0; k < 8; k++) {
           const a = (k / 8) * Math.PI * 2;
-          const v = sample(x + Math.cos(a) * rad, z + Math.sin(a) * rad);
-          if (v > ry) ry = v;
+          sample(x + Math.cos(a) * rad, z + Math.sin(a) * rad);
         }
         if (ry > -Infinity) break;
       }
     }
-    return ry > gy + 1.0 ? ry : gy;
+    if (ry === -Infinity) return gy;
+    // Blend toward the deck instead of snapping: a hard threshold makes the
+    // line jump between ground and deck level.
+    const t = Math.min(1, Math.max(0, (ry - gy - 0.3) / 1.2));
+    return gy + (ry - gy) * t;
   };
   // Road index for pushing misplaced fences out of the carriageway.
   const roadClasses = city.meta?.roadClasses || [];
@@ -322,15 +327,16 @@ export function buildFences(city, terrain, opts = {}) {
   function addSegBox(ax,ay,az,bx,by,bz, t, h, c){
     const dx=bx-ax, dz=bz-az; const len=Math.hypot(dx,dz)||0.001;
     const nx=-dz/len, nz=dx/len;
-    const mx=(ax+bx)/2, mz=(az+bz)/2, my=(ay+by)/2;
-    const hx=dx/2, hz=dz/2; const px=nx*t, pz=nz*t;
+    const px=nx*t, pz=nz*t;
+    // Each corner sits at its own end with that end's height, so the box
+    // slopes along with the ground instead of being a flat bar at the average.
     const corners=[
-      [mx-hx-px,my-h,mz-hz-pz],[mx+hx-px,my-h,mz+hz-pz],[mx+hx-px,my+h,mz+hz-pz],[mx-hx-px,my+h,mz-hz-pz],
-      [mx-hx+px,my-h,mz-hz+pz],[mx+hx+px,my-h,mz+hz+pz],[mx+hx+px,my+h,mz+hz+pz],[mx-hx+px,my+h,mz-hz+pz],
+      [ax-px,ay-h,az-pz],[ax+px,ay-h,az+pz],[ax+px,ay+h,az+pz],[ax-px,ay+h,az-pz],
+      [bx-px,by-h,bz-pz],[bx+px,by-h,bz+pz],[bx+px,by+h,bz+pz],[bx-px,by+h,bz-pz],
     ];
     const faces=[
-      [0,1,2,3, -nx,0,-nz],[5,4,7,6, nx,0,nz],[3,2,6,7, 0,1,0],[4,5,1,0, 0,-1,0],
-      [4,0,3,7, -dx/len,0,-dz/len],[1,5,6,2, dx/len,0,dz/len],
+      [0,4,7,3, -nx,0,-nz],[5,1,2,6, nx,0,nz],[3,7,6,2, 0,1,0],[4,0,1,5, 0,-1,0],
+      [0,3,2,1, -dx/len,0,-dz/len],[4,5,6,7, dx/len,0,dz/len],
     ];
     for(const f of faces){
       const o=pos.length/3;
@@ -353,8 +359,42 @@ export function buildFences(city, terrain, opts = {}) {
     const isDitch = type === 'ditch';
     if (isDitch) continue; // not a visible 3D barrier
 
+    // Subdivide the OSM polyline first: raw vertices can be dozens of metres
+    // apart, far too coarse to follow a descending road.
+    const MAX_SEG = 4; // m
+    const pts = [];
     for (let i=0;i+3<p.length;i+=2){
-      let ax=p[i], az=p[i+1], bx=p[i+2], bz=p[i+3];
+      const ax=p[i], az=p[i+1], bx=p[i+2], bz=p[i+3];
+      const n = Math.max(1, Math.ceil(Math.hypot(bx-ax, bz-az) / MAX_SEG));
+      for (let q=0;q<n;q++) pts.push([ax+(bx-ax)*(q/n), az+(bz-az)*(q/n)]);
+    }
+    pts.push([p[p.length-2], p[p.length-1]]);
+
+    // Heights along the line, then a median filter: an isolated deck hit (a
+    // wall passing under a bridge) must not drag the whole line up to it,
+    // while a wall that really follows a deck keeps it. A final low-pass
+    // removes the saw tooth from following every terrain facet.
+    const hs = pts.map(([x, z]) => fenceY(x, z));
+    const MW = 6; // median window, points
+    const med = hs.map((_, i) => {
+      const a = hs
+        .slice(Math.max(0, i - MW), Math.min(hs.length, i + MW + 1))
+        .sort((u, v) => u - v);
+      return a[a.length >> 1];
+    });
+    const win = 2; // points (4 m each) -> ~+-8 m window
+    const sm = med.map((_, i) => {
+      let sum = 0, w = 0;
+      for (let q = Math.max(0, i - win); q <= Math.min(med.length - 1, i + win); q++) {
+        const ww = 1 - Math.abs(q - i) / (win + 1);
+        sum += med[q] * ww;
+        w += ww;
+      }
+      return sum / w;
+    });
+
+    for (let i=0;i+1<pts.length;i++){
+      let ax=pts[i][0], az=pts[i][1], bx=pts[i+1][0], bz=pts[i+1][1];
       const pushed = pushOutOfRoad(ax,az,bx,bz);
       ax=pushed[0]; az=pushed[1]; bx=pushed[2]; bz=pushed[3];
       const dx=bx-ax, dz=bz-az; const len=Math.hypot(dx,dz);
@@ -364,19 +404,22 @@ export function buildFences(city, terrain, opts = {}) {
         if (tunnelExclusion(ax, az, 2) || tunnelExclusion(bx, bz, 2) || tunnelExclusion(mx, mz, 2)) continue;
       }
       const ux=dx/len, uz=dz/len;
-      const y0 = fenceY(ax,az);
-      const y1 = fenceY(bx,bz);
+      const y0 = sm[i];
+      const y1 = sm[i+1];
+
+      // don't draw a parapet across another bridge's roadway at deck level
+      if (deckAt && deckAt((ax + bx) / 2, (az + bz) / 2, (y0 + y1) / 2)) continue;
 
       if (isWall) {
         const c = type === 'retaining_wall' ? [0.62,0.60,0.56] : [0.74,0.72,0.68];
         const capC = type === 'retaining_wall' ? [0.58,0.56,0.52] : [0.70,0.68,0.64];
         const thickness = type === 'retaining_wall' ? 0.18 : 0.22;
-        addSegBox(ax,(y0+y1)/2 + h/2,az, bx,(y0+y1)/2 + h/2,bz, thickness, h/2, c);
+        addSegBox(ax,y0+h/2,az, bx,y1+h/2,bz, thickness, h/2, c);
         // coping / cap on top
-        addSegBox(ax,(y0+y1)/2 + h + 0.04,az, bx,(y0+y1)/2 + h + 0.04,bz, thickness + 0.05, 0.04, capC);
+        addSegBox(ax,y0+h+0.04,az, bx,y1+h+0.04,bz, thickness + 0.05, 0.04, capC);
       } else if (isHedge) {
         const c = [0.30,0.45,0.24];
-        addSegBox(ax,(y0+y1)/2 + h/2,az, bx,(y0+y1)/2 + h/2,bz, 0.35, h/2, c);
+        addSegBox(ax,y0+h/2,az, bx,y1+h/2,bz, 0.35, h/2, c);
       } else if (isRail) {
         const postCol=[0.66,0.67,0.68];
         const railCol=[0.72,0.73,0.75];
@@ -386,7 +429,7 @@ export function buildFences(city, terrain, opts = {}) {
           const t0=k*stepLen, t1=(k+1)*stepLen;
           const x0=ax+ux*t0, z0=az+uz*t0;
           const x1=ax+ux*t1, z1=az+uz*t1;
-          const yy0=terrain.heightAt(x0,z0), yy1=terrain.heightAt(x1,z1);
+          const yy0=y0+(y1-y0)*(t0/len), yy1=y0+(y1-y0)*(t1/len);
           addBox(x0, yy0 + h/2, z0, 0.04, h/2, 0.04, postCol);
           if (k===nPosts-1) addBox(x1, yy1 + h/2, z1, 0.04, h/2, 0.04, postCol);
           addSegBox(x0,yy0+h*0.85,z0, x1,yy1+h*0.85,z1, 0.03, 0.03, railCol);
@@ -402,7 +445,7 @@ export function buildFences(city, terrain, opts = {}) {
           const t0=k*stepLen, t1=(k+1)*stepLen;
           const x0=ax+ux*t0, z0=az+uz*t0;
           const x1=ax+ux*t1, z1=az+uz*t1;
-          const yy0=terrain.heightAt(x0,z0), yy1=terrain.heightAt(x1,z1);
+          const yy0=y0+(y1-y0)*(t0/len), yy1=y0+(y1-y0)*(t1/len);
           addBox(x0, yy0 + h/2, z0, 0.05, h/2, 0.05, postCol);
           if (k===nPosts-1) addBox(x1, yy1 + h/2, z1, 0.05, h/2, 0.05, postCol);
           addSegBox(x0,yy0+h*0.35,z0, x1,yy1+h*0.35,z1, 0.025, 0.03, railCol);

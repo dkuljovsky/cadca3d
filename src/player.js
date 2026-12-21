@@ -231,7 +231,7 @@ export class Player {
   }
 
   /** true if a walker standing at (x, z) would overlap a building */
-  blocked(x, z, yRef = -Infinity) {
+  blocked(x, z, yRef = -Infinity, radius = RADIUS) {
     const { grid, shapes, cell } = this.collision;
     const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
     for (let dz = -1; dz <= 1; dz++) {
@@ -240,9 +240,9 @@ export class Player {
         if (!arr) continue;
         for (let q = 0; q < arr.length; q++) {
           const s = shapes[arr[q]];
-          if (x + RADIUS < s.minX || x - RADIUS > s.maxX || z + RADIUS < s.minZ || z - RADIUS > s.maxZ) continue;
+          if (x + radius < s.minX || x - radius > s.maxX || z + radius < s.minZ || z - radius > s.maxZ) continue;
           const inSolid = (px, pz) => pointInPoly(px, pz, s.p) && !(s.holes && s.holes.some((h) => pointInPoly(px, pz, h)));
-          const hit = inSolid(x, z) || inSolid(x + RADIUS, z) || inSolid(x - RADIUS, z) || inSolid(x, z + RADIUS) || inSolid(x, z - RADIUS);
+          const hit = inSolid(x, z) || inSolid(x + radius, z) || inSolid(x - radius, z) || inSolid(x, z + radius) || inSolid(x, z - radius);
           if (!hit) continue;
           const top = s.topY;
           if (top != null && yRef >= top - 0.5) continue; // allow walking on roof
@@ -307,8 +307,14 @@ export class Player {
       }
       const gy = this.surfaceAt(this.pos.x, this.pos.z, this.pos.y + 0.6);
       if (this.onGround) {
-        this.pos.y = gy;
-        if (k.has("Space")) { this.vy = JUMP_V; this.onGround = false; }
+        if (gy < this.pos.y - 0.6) {
+          // walked off an edge (bridge, tunnel, roof): fall, don't snap down
+          this.onGround = false;
+          this.vy = 0;
+        } else {
+          this.pos.y = gy; // small steps and slopes are followed directly
+          if (k.has("Space")) { this.vy = JUMP_V; this.onGround = false; }
+        }
       }
       if (!this.onGround) {
         this.vy -= GRAVITY * dt;

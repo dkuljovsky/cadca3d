@@ -89,18 +89,65 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     return b;
   };
 
+  // ---- bridge deck index (built before the geometry loop so parapets can be
+  // suppressed while building): a parapet that crosses another bridge's
+  // roadway at deck level is skipped, otherwise joined bridges show crossing
+  // walls.
+  const DECK_CELL = 24;
+  const deckGrid = new Map();
+  const addDeckSeg = (ax, az, bx, bz, ya, yb, hw) => {
+    const pad = hw + 2;
+    const i0 = Math.floor((Math.min(ax, bx) - pad) / DECK_CELL),
+      i1 = Math.floor((Math.max(ax, bx) + pad) / DECK_CELL);
+    const j0 = Math.floor((Math.min(az, bz) - pad) / DECK_CELL),
+      j1 = Math.floor((Math.max(az, bz) + pad) / DECK_CELL);
+    const seg = { ax, az, bx, bz, ya, yb, hw };
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const key = i + "," + j;
+        let arr = deckGrid.get(key);
+        if (!arr) deckGrid.set(key, (arr = []));
+        arr.push(seg);
+      }
+  };
+  for (const [di, bd] of decks) {
+    const w = di < nRoad ? roadWays[di] : railWays[di - nRoad];
+    const hw = di < nRoad ? (w.w || classes[w.k].width) / 2 + 0.35 : 2.45;
+    for (let i = 0; i < bd.deck.length - 1; i++)
+      addDeckSeg(
+        w.p[i * 2], w.p[i * 2 + 1], w.p[(i + 1) * 2], w.p[(i + 1) * 2 + 1],
+        bd.deck[i], bd.deck[i + 1], hw,
+      );
+  }
+  // true when (x, z) is well inside a bridge roadway at height y
+  const bridgeInterior = (x, z, y) => {
+    const arr = deckGrid.get(Math.floor(x / DECK_CELL) + "," + Math.floor(z / DECK_CELL));
+    if (!arr) return false;
+    for (const s of arr) {
+      const lo = Math.min(s.ya, s.yb), hi = Math.max(s.ya, s.yb);
+      if (y < lo - 1.8 || y > hi + 1.8) continue;
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz || 1e-9;
+      let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
+      // interior only: a parapet along its own edge sits at ~hw
+      if (ex * ex + ez * ez < (s.hw - 1.0) * (s.hw - 1.0)) return true;
+    }
+    return false;
+  };
+
   // ---- corridor levels for elevated roads (see corridor.js)
   const elevatedLevel = computeElevatedLevels(roadWays, classes, decks, terrain);
 
-  // ---- push footways mapped inside a road's width out to its side
-  // OSM often maps a sidewalk only 1-3 m from the centreline, which hides it
-  // under the road ribbon. For each parallel path point this finds the nearest
-  // vehicle-road segment and shifts it out to just beyond the road edge.
+  // ---- road segment index: used to push footways out of roads and to keep
+  // bridge piers from standing in another road's surface
   const SEG_CELL = 32;
   const segGrid = new Map();
-  for (const r of roadWays) {
+  roadWays.forEach((r, wi) => {
     const cls = classes[r.k];
-    if (!cls || PATH_CLASSES.has(cls.name) || r.tu) continue;
+    if (!cls || r.tu) return;
+    const isPath = PATH_CLASSES.has(cls.name);
     const hw = (r.w || cls.width) / 2;
     for (let i = 0; i + 3 < r.p.length; i += 2) {
       const ax = r.p[i], az = r.p[i + 1], bx = r.p[i + 2], bz = r.p[i + 3];
@@ -109,7 +156,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         i1 = Math.floor((Math.max(ax, bx) + pad) / SEG_CELL);
       const j0 = Math.floor((Math.min(az, bz) - pad) / SEG_CELL),
         j1 = Math.floor((Math.max(az, bz) + pad) / SEG_CELL);
-      const seg = { ax, az, bx, bz, hw };
+      const seg = { ax, az, bx, bz, hw, wi, isPath };
       for (let j = j0; j <= j1; j++)
         for (let i = i0; i <= i1; i++) {
           const key = i + "," + j;
@@ -118,12 +165,13 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           arr.push(seg);
         }
     }
-  }
+  });
   const nearestRoadSeg = (x, z) => {
     const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
     if (!arr) return null;
     let best = null;
     for (const s of arr) {
+      if (s.isPath) continue; // only vehicle roads push sidewalks out
       const dx = s.bx - s.ax, dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
       let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
@@ -134,6 +182,22 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       if (!best || d2 < best.d2) best = { d2, s, px, pz, dx, dz };
     }
     return best;
+  };
+  // true when no other road passes through a pier footprint at (x, z)
+  const pierClear = (x, z, selfIdx, radius) => {
+    const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+    if (!arr) return true;
+    for (const s of arr) {
+      if (s.wi === selfIdx) continue;
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz || 1e-9;
+      let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
+      const rr = s.hw + radius;
+      if (ex * ex + ez * ez < rr * rr) return false;
+    }
+    return true;
   };
   const offsetFromRoad = (p, halfW) => {
     const n = p.length / 2;
@@ -279,7 +343,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           bd.deck,
           width,
           roadKind(r),
-          { capStart: bd.first, capEnd: bd.last, noPiers: bd.small },
+          { capStart: bd.first, capEnd: bd.last, noPiers: bd.small, parapetClear: (x, z, y) => !bridgeInterior(x, z, y), pierClear: (x, z, rad) => pierClear(x, z, idx, rad) },
           terrain,
         );
       addDeckSegments(
@@ -393,7 +457,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           bd.deck,
           4.2,
           "rail",
-          { capStart: bd.first, capEnd: bd.last },
+          { capStart: bd.first, capEnd: bd.last, parapetClear: (x, z, y) => !bridgeInterior(x, z, y), pierClear: (x, z, rad) => pierClear(x, z, -1, rad) },
           terrain,
         );
     } else {
@@ -623,6 +687,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     pathMat,
     bridgeAt: surfaceAt,
     roadAt: surfaceAt,
+    bridgeInterior,
     tunnelAt: tunnels.queryTunnelAt,
     tunnelExclusion: tunnels.isNearTunnel,
     tunnels,

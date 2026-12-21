@@ -35,6 +35,7 @@ import {
 } from "./nature/index.js";
 import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
+import { Car } from "./car.js";
 import { createMinimap } from "./minimap.js";
 import { makePavementTexture, makeFarmlandTexture, makeForestFloorTexture } from "./textures/index.js";
 import { smoothRoadBeds } from "./roads/roadbeds.js";
@@ -477,6 +478,7 @@ async function boot() {
   const fences = buildFences(city, terrain, {
     roadAt: roads.roadAt,
     tunnelExclusion: roads.tunnelExclusion,
+    deckAt: roads.bridgeInterior,
   });
   if (fences) scene.add(fences);
   const shelters = buildShelters(city, terrain);
@@ -598,6 +600,29 @@ async function boot() {
     tunnelAt: roads.tunnelAt,
   });
 
+  // ---------------------------------------------------------- car
+  // Simcade driving mode (V): the car is a real object in the scene, the
+  // camera chases it, and the walker waits where you left it.
+  const car = new Car({
+    scene,
+    surfaceAt: (x, z, yRef) => player.surfaceAt(x, z, yRef),
+    blocked: (x, z, yRef) => player.blocked(x, z, yRef, 1.0),
+    roadAt: roads.roadAt,
+  });
+  let driveMode = false;
+  function toggleDrive() {
+    driveMode = !driveMode;
+    if (driveMode) {
+      // car forward is +z at rotation 0; the player's is -z, hence the PI
+      car.reset(player.pos.x, player.pos.y, player.pos.z, player.yaw + Math.PI);
+    } else {
+      player.pos.copy(car.position);
+      player.yaw = car.rotation + Math.PI;
+      player.vy = 0;
+      player.onGround = true;
+    }
+  }
+
   // optional URL overrides: ?x=..&z=..&h=..&yaw=..&pitch=..&fly=1&t=0|1|2
   if (params.has("x")) player.pos.x = parseFloat(params.get("x"));
   if (params.has("z")) player.pos.z = parseFloat(params.get("z"));
@@ -714,13 +739,21 @@ async function boot() {
     else if (code === "KeyH") help.classList.toggle("hidden");
     else if (code === "KeyM") mmWrap.classList.toggle("hidden");
     else if (code === "KeyL") applyQuality(!lowQuality);
+    else if (code === "KeyV") toggleDrive();
   };
 
   function updateHud() {
-    badge.textContent = player.fly ? "FLYING" : "WALKING";
-    statusEl.classList.toggle("flying", player.fly);
-    speedEl.textContent = player.speed.toFixed(1) + " m/s";
-    elevEl.textContent = Math.round(player.pos.y) + " m";
+    badge.textContent = driveMode
+      ? "DRIVING"
+      : player.fly
+        ? "FLYING"
+        : "WALKING";
+    statusEl.classList.toggle("flying", player.fly && !driveMode);
+    speedEl.textContent = driveMode
+      ? Math.round(car.speedMs * 3.6) + " km/h"
+      : player.speed.toFixed(1) + " m/s";
+    elevEl.textContent =
+      Math.round(driveMode ? car.position.y : player.pos.y) + " m";
     timeEl.textContent = TIMES[timeIndex].name;
   }
 
@@ -816,7 +849,29 @@ async function boot() {
     const now = performance.now();
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
-    player.update(dt);
+
+    if (driveMode) {
+      const k = player.keys;
+      car.update(dt, {
+        throttle:
+          (k.has("KeyW") || k.has("ArrowUp") ? 1 : 0) -
+          (k.has("KeyS") || k.has("ArrowDown") ? 1 : 0),
+        brake: k.has("Space"),
+        steerTarget:
+          (k.has("KeyA") || k.has("ArrowLeft") ? 1 : 0) -
+          (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0),
+      });
+      // chase camera, smoothed behind the car
+      const cfx = Math.sin(car.rotation),
+        cfz = Math.cos(car.rotation);
+      const kk = Math.min(1, dt * 5);
+      camera.position.x += (car.position.x - cfx * 9 - camera.position.x) * kk;
+      camera.position.y += (car.position.y + 4.2 - camera.position.y) * kk;
+      camera.position.z += (car.position.z - cfz * 9 - camera.position.z) * kk;
+      camera.lookAt(car.position.x, car.position.y + 1.3, car.position.z);
+    } else {
+      player.update(dt);
+    }
 
     // adaptive pixel ratio (paused while the manual quality toggle owns
     // the pixel ratio)
@@ -825,23 +880,26 @@ async function boot() {
     // sky dome follows the camera
     sky.position.copy(camera.position);
 
-    // shadow box follows the player, biased toward where they look; the map is
-    // only re-rendered when the box moves or the time of day changed
-    const fx = -Math.sin(player.yaw),
-      fz = -Math.cos(player.yaw);
-    const tx = player.pos.x + fx * 70,
-      tz = player.pos.z + fz * 70;
+    // shadow box follows the active view, biased toward where it looks; the
+    // map is only re-rendered when the box moves or the time of day changed
+    const focus = driveMode ? car.position : player.pos;
+    const fx = driveMode ? Math.sin(car.rotation) : -Math.sin(player.yaw),
+      fz = driveMode ? Math.cos(car.rotation) : -Math.cos(player.yaw);
+    const tx = focus.x + fx * 70,
+      tz = focus.z + fz * 70;
     const sdx = tx - shadowX,
       sdz = tz - shadowZ;
+    // driving moves fast: refresh the shadow map less often
+    const step = driveMode ? Math.max(shadowStep, 12) : shadowStep;
     if (
       shadowDirty ||
       !Number.isFinite(shadowX) ||
-      sdx * sdx + sdz * sdz > shadowStep * shadowStep
+      sdx * sdx + sdz * sdz > step * step
     ) {
-      sunLight.target.position.set(tx, player.pos.y, tz);
+      sunLight.target.position.set(tx, focus.y, tz);
       sunLight.position.set(
         tx + lightDir.x * 420,
-        player.pos.y + lightDir.y * 420,
+        focus.y + lightDir.y * 420,
         tz + lightDir.z * 420,
       );
       sunLight.target.updateMatrixWorld();
@@ -852,7 +910,11 @@ async function boot() {
     }
 
     if (!mmWrap.classList.contains("hidden"))
-      minimap.update(player.pos.x, player.pos.z, player.yaw);
+      minimap.update(
+        focus.x,
+        focus.z,
+        driveMode ? car.rotation + Math.PI : player.yaw,
+      );
 
     if (trees?.userData.update) trees.userData.update(camera);
     if (forestCanopy?.userData.update) forestCanopy.userData.update(camera);

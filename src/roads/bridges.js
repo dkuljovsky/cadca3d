@@ -770,6 +770,13 @@ export function addBridgeStructure(st, pts, deckY, width, kind, opts, terrain) {
         y1 = deckY[i + 1];
       const o0 = edge(i, sign, 0),
         o1 = edge(i + 1, sign, 0);
+      // where this edge crosses another bridge's roadway, drop the parapet:
+      // joined bridges would otherwise show walls running over each other
+      if (opts.parapetClear) {
+        const mx = (o0[0] + o1[0]) / 2,
+          mz = (o0[1] + o1[1]) / 2;
+        if (!opts.parapetClear(mx, mz, (y0 + y1) / 2 + P * 0.5)) continue;
+      }
       const i0 = edge(i, sign, S.edgeW),
         i1 = edge(i + 1, sign, S.edgeW);
       // outer face (deck bottom → top of parapet)
@@ -813,6 +820,7 @@ export function addBridgeStructure(st, pts, deckY, width, kind, opts, terrain) {
     const l = edge(i, 1, 0),
       r = edge(i, -1, 0),
       y = deckY[i];
+    if (opts.parapetClear && !opts.parapetClear((l[0] + r[0]) / 2, (l[1] + r[1]) / 2, y)) return;
     quad(
       [l[0], y - T, l[1]],
       [r[0], y - T, r[1]],
@@ -856,6 +864,9 @@ export function addBridgeStructure(st, pts, deckY, width, kind, opts, terrain) {
         Math.min(S.pierW, (width / 2) * (kind === "path" ? 0.72 : 0.62)),
       );
       const ht = S.pierT / 2;
+      // a pier standing in another road's surface is skipped
+      if (opts.pierClear && !opts.pierClear(x, z, Math.max(pw, ht) + 0.6))
+        continue;
       const corner = (st2, sn) => [
         x + tx * ht * st2 + nx * pw * sn,
         z + tz * ht * st2 + nz * pw * sn,

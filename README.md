@@ -28,6 +28,7 @@ Open the page, click **Click to explore**, and walk around. (If the browser bloc
 | `Space` | Jump (walk) / ascend (fly) |
 | `C` / `Ctrl` | Descend (fly) |
 | `F` | Toggle fly mode |
+| `V` | Toggle drive mode (arcade car: W/S throttle & brake, A/D steer, Space handbrake) |
 | Mouse wheel | Fly speed (in fly mode) |
 | `N` | Cycle time of day (Day → Sunset → Night → Sunrise) |
 | `L` | Toggle low performance mode |

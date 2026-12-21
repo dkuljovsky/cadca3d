@@ -1,6 +1,7 @@
 ﻿// Tunnel profile solver, interior/portal geometry, and surface/collision queries.
 
 import * as THREE from "three";
+import { pointInPoly } from "../geo.js";
 import { ribbonGeometry } from "./ribbons.js";
 import { makeRoadTexture, makeTunnelMaps } from "../textures/index.js";
 
@@ -105,6 +106,41 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
   const boreBuf = { pos: [], uv: [], idx: [] };
   const portalBuf = { pos: [], idx: [] };
 
+  // Building footprints near portals: a tunnel mouth that would be punched
+  // through a building is skipped instead.
+  const B_CELL = 32;
+  const bGrid = new Map();
+  for (const b of city.buildings || []) {
+    const p = b.p;
+    if (!p || p.length < 6) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < p.length; i += 2) {
+      if (p[i] < minX) minX = p[i];
+      if (p[i] > maxX) maxX = p[i];
+      if (p[i + 1] < minZ) minZ = p[i + 1];
+      if (p[i + 1] > maxZ) maxZ = p[i + 1];
+    }
+    const rec = { p, minX, maxX, minZ, maxZ };
+    const i0 = Math.floor(minX / B_CELL), i1 = Math.floor(maxX / B_CELL);
+    const j0 = Math.floor(minZ / B_CELL), j1 = Math.floor(maxZ / B_CELL);
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const key = i + "," + j;
+        let arr = bGrid.get(key);
+        if (!arr) bGrid.set(key, (arr = []));
+        arr.push(rec);
+      }
+  }
+  const insideBuilding = (x, z) => {
+    const arr = bGrid.get(Math.floor(x / B_CELL) + "," + Math.floor(z / B_CELL));
+    if (!arr) return false;
+    for (const b of arr) {
+      if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
+      if (pointInPoly(x, z, b.p)) return true;
+    }
+    return false;
+  };
+
   const buildMeshes = (rec) => {
     const { pts, cum, halfW, clearance, roadY } = rec;
     const n = pts.length;
@@ -179,6 +215,14 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
       const tz = dz / len;
       const nx = -tz;
       const nz = tx;
+
+      // never punch a portal collar through a building
+      if (
+        insideBuilding(x, z) ||
+        insideBuilding(x + nx * halfW, z + nz * halfW) ||
+        insideBuilding(x - nx * halfW, z - nz * halfW)
+      )
+        return;
 
       const y0 = roadY[idxPt] - 1.2;
       const outerHalfW = halfW + 2.2;
