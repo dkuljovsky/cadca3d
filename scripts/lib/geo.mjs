@@ -70,7 +70,7 @@ export function pointInPolyFlat(x, y, flat) {
   return inside;
 }
 
-export function clipSegment(ax, az, bx, bz, minX, minZ, maxX, maxZ) {
+function clipSegment(ax, az, bx, bz, minX, minZ, maxX, maxZ) {
   const dx = bx - ax,
     dz = bz - az;
   const p = [-dx, dx, -dz, dz];

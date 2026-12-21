@@ -2,7 +2,7 @@
 
 import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
-import { makeParkingTexture, makePavingTexture, makePavingBump } from "../textures.js";
+import { makeParkingTexture, makePavingTexture, makePavingBump } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 
 // ------------------------------------------------------------------ parking lots & paved squares

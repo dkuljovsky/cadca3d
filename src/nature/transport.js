@@ -4,7 +4,7 @@
 import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
 import { addRibbon, subdivideFlat } from "../roads/index.js";
-import { makeRoadTexture } from "../textures.js";
+import { makeRoadTexture } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 import { surfaceMesh } from "./surfaces.js";
 
@@ -285,7 +285,7 @@ export function buildBusStops(city, terrain) {
   const group = new THREE.Group();
   group.name = "bus-stops";
 
-  // Asphalt stop pads near nearest road
+  // Road grid: used to orient the stop furniture toward the nearest road.
   const roadClasses = city.meta?.roadClasses || [];
   const PATH = new Set(["footway","path","cycleway","steps","pedestrian","track"]);
   const roadGrid = new Map();
@@ -315,49 +315,7 @@ export function buildBusStops(city, terrain) {
     return best && best.d2 < 400 ? best : null; // within 20m
   };
 
-  const padPos=[],padUv=[],padIdx=[];
-  for (let i=0;i<stops.length;i++) {
-    const s = stops[i];
-    const hit = nearest(s.x, s.z);
-    if (!hit) continue;
-    const seg = hit.seg;
-    const dx=seg.bx-seg.ax, dz=seg.bz-seg.az; const len=Math.hypot(dx,dz)||1;
-    const tx=dx/len, tz=dz/len; // along road
-    let nx=-tz, nz=tx; // left normal
-    // choose side where the bus stop is
-    const side = ((s.x - hit.px)*nx + (s.z - hit.pz)*nz) >= 0 ? 1 : -1;
-    nx*=side; nz*=side;
-    const padLen = 7.0;
-    const padW = 2.6;
-    const inset = Math.max(0.2, seg.hw - 0.2);
-    const cx = hit.px + nx * (inset + padW*0.5);
-    const cz = hit.pz + nz * (inset + padW*0.5);
-    const y0 = terrain.heightAt(cx - tx*padLen, cz - tz*padLen) + 0.18;
-    const y1 = terrain.heightAt(cx + tx*padLen, cz + tz*padLen) + 0.18;
-    const y = Math.max(y0,y1, terrain.heightAt(cx,cz)+0.18);
-    const corners = [
-      [cx - tx*padLen + nx*padW*0.5, y, cz - tz*padLen + nz*padW*0.5],
-      [cx + tx*padLen + nx*padW*0.5, y, cz + tz*padLen + nz*padW*0.5],
-      [cx + tx*padLen - nx*padW*0.5, y, cz + tz*padLen - nz*padW*0.5],
-      [cx - tx*padLen - nx*padW*0.5, y, cz - tz*padLen - nz*padW*0.5],
-    ];
-    const o = padPos.length/3;
-    for (const p of corners) padPos.push(p[0],p[1],p[2]);
-    padUv.push(0,0,1,0,1,1,0,1);
-    padIdx.push(o,o+1,o+2,o,o+2,o+3);
-  }
-  if (padIdx.length) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(padPos,3));
-    geo.setAttribute('uv', new THREE.Float32BufferAttribute(padUv,2));
-    geo.setIndex(padIdx);
-    geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ color:0x5d6065, roughness:0.96, metalness:0.0, side:THREE.DoubleSide, polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-6 });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    mesh.name = 'bus-stop-pads';
-    group.add(mesh);
-  }
+
 
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x8a8a8a, roughness: 0.6, metalness: 0.5 });
   const signMat = new THREE.MeshStandardMaterial({ color: 0x2f6fb3, roughness: 0.7, metalness: 0.1 });

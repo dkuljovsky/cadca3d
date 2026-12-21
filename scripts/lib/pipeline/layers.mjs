@@ -1,0 +1,563 @@
+// OSM element -> feature layers: buildings, roads, rails, water, greens, ...
+// Split out of fetch-city.mjs; data in, data out (plus memorials.json).
+
+import fs from "node:fs";
+import path from "node:path";
+import { T_X0, T_X1, T_Z0, T_Z1, OUT_DIR, project, log } from "../config.mjs";
+import { simplifyFlat, ringArea, clipFlat, longestEdgeAngle } from "../geo.mjs";
+import { LANDUSE_GREEN, LEISURE_GREEN, URBAN_LANDUSE } from "../osm.mjs";
+import {
+  ROAD_INDEX, LINK_MAP, GREEN_INDEX, WATERWAY_WIDTH, TRACK_GRADES, SURFACE_CODES,
+  buildingKind, pickColor, parseLen, buildingHeight, roofInfo, bridgeLayer, PARKING_IGNORED,
+} from "../classify.mjs";
+import { ringFromWay, ringFromCoords, polylinesFromWay } from "../geometry.mjs";
+import { round1 } from "../export.mjs";
+
+export function buildNodeLayers(osm) {
+  const nodeAt = (n) => {
+    const [x, z] = project(n.lat, n.lon);
+    return { x: round1(x), z: round1(z) };
+  };
+  const inBounds = ({ x, z }) => x >= T_X0 && x <= T_X1 && z >= T_Z0 && z <= T_Z1;
+  const treePoints = (osm.treeNodes || [])
+    .map(nodeAt)
+    .filter(inBounds)
+    .map(({ x, z }) => [x, z]);
+  const fuelStations = (osm.poiNodes || [])
+    .map((n) => ({ ...nodeAt(n), n: n.tags.name || "", brand: n.tags.brand || n.tags.operator || "" }))
+    .filter(inBounds);
+  const trafficSignals = (osm.trafficNodes || [])
+    .map((n) => ({ ...nodeAt(n), crossing: !!n.crossing, railway: !!n.railway }))
+    .filter(inBounds);
+  const busStops = (osm.busStopNodes || [])
+    .map((n) => ({ ...nodeAt(n), n: n.name || "", shelter: !!n.shelter, bench: !!n.bench }))
+    .filter(inBounds);
+  const fountains = (osm.fountainNodes || [])
+    .map((n) => ({ ...nodeAt(n), n: n.name || "" }))
+    .filter(inBounds);
+  const crossings = (osm.crossingNodes || [])
+    .map(nodeAt)
+    .filter(inBounds)
+    .map(({ x, z }) => [x, z]);
+  const shelters = (osm.shelterNodes || [])
+    .map((n) => ({ ...nodeAt(n), t: n.type || "", n: n.name || "" }))
+    .filter(inBounds);
+  const memorials = (osm.memorialNodes || [])
+    .map((n) => ({ ...nodeAt(n), n: n.name || "", k: n.kind || "memorial", m: n.memorial || "" }))
+    .filter(inBounds);
+  fs.writeFileSync(
+    path.join(OUT_DIR, "memorials.json"),
+    JSON.stringify(memorials),
+  );
+  log(`memorials: ${memorials.length} exported -> memorials.json`);
+  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials };
+}
+
+export function buildOsmLayers(elements) {
+  const buildings = [];
+  const roads = [];
+  const greens = [];
+  const waters = [];
+  const waterLines = [];
+  const rails = [];
+  const parkings = []; // amenity=parking polygons (surface lots)
+  const paved = []; // highway=* + area=yes pedestrian squares / plazas
+  const urban = []; // built-up landuse polygons (paved ground around buildings)
+  const treeRows = []; // natural=tree_row lines
+  const stadiumAreas = []; // leisure=stadium / sports_centre polygons
+  const runningTracks = []; // leisure=track (athletics/running track) polygons
+  const swimmingPools = []; // leisure=swimming_pool polygons
+  const platforms = []; // public_transport/railway platforms (ground surfaces)
+  const roofOnly = []; // building=roof structures (roof without walls)
+  const busStationAreas = []; // amenity=bus_station ground areas
+  const fences = []; // barrier=fence lines
+
+  // linear features are clipped a little inside the terrain mesh so nothing
+  // floats past the edge of the world
+  const CLIP = { minX: T_X0 + 10, maxX: T_X1 - 10, minZ: T_Z0 + 10, maxZ: T_Z1 - 10 };
+
+  // helper: generate simplified, clipped, rounded road/rail/stream polylines
+  const addLines = (el, list, extra = null) => {
+    for (const run of polylinesFromWay(el)) {
+      const flat = [];
+      for (const p of run) {
+        const [x, z] = project(p.lat, p.lon);
+        flat.push(x, z);
+      }
+      const clipped = clipFlat(flat, CLIP);
+      if (!clipped) continue;
+      const s = simplifyFlat(clipped, 0.8);
+      if (s.length < 4) continue;
+      list.push({ ...extra, p: s.map((v) => Math.round(v * 10) / 10) });
+    }
+  };
+
+  let skipped = 0;
+
+  for (const el of elements) {
+    const t = el.tags;
+    if (!t) continue;
+
+    // ---- platforms (ground surface)
+    if (
+      (t.public_transport === "platform" ||
+        t.railway === "platform" ||
+        t.highway === "platform") &&
+      t.building !== "roof"
+    ) {
+      const covered =
+        t.covered === "yes" ||
+        t.covered === "partial" ||
+        t.covered === "roof" ||
+        t.shelter === "yes"
+          ? 1
+          : 0;
+      const ph = Math.max(
+        0.2,
+        Math.min(
+          1.2,
+          parseFloat(t.height) || (t.railway === "platform" ? 0.55 : 0.25),
+        ),
+      );
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 0.5);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 4) {
+          platforms.push({
+            p: simp.map((v) => Math.round(v * 10) / 10),
+            n: t.name || "",
+            train: t.train === "yes" || t.railway === "platform",
+            h: Math.round(ph * 100) / 100,
+            cv: covered,
+          });
+        }
+      } else {
+        // line platform
+        for (const run of polylinesFromWay(el)) {
+          const flat = [];
+          for (const p of run) {
+            const [x, z] = project(p.lat, p.lon);
+            flat.push(x, z);
+          }
+          const clipped = clipFlat(flat, CLIP);
+          if (!clipped) continue;
+          const s = simplifyFlat(clipped, 0.6);
+          if (s.length >= 4)
+            platforms.push({
+              line: s.map((v) => Math.round(v * 10) / 10),
+              w: Math.min(8, Math.max(1.5, parseFloat(t.width) || 3.0)),
+              n: t.name || "",
+              train: t.train === "yes" || t.railway === "platform",
+              h: Math.round(ph * 100) / 100,
+              cv: covered,
+            });
+        }
+      }
+      // if it's only a platform (no building), don't fall through to building/road logic except maybe not needed
+      if (!t.building || t.building === "no") continue;
+    }
+
+    // ---- buildings
+    if (t.building && t.building !== "no") {
+      // building=roof: render as roof-only structure (no walls)
+      if ((t.building || "").toLowerCase() === "roof") {
+        const ring = ringFromWay(el);
+        if (!ring) {
+          skipped++;
+          continue;
+        }
+        const simp = simplifyFlat(ring, 0.35);
+        if (simp.length < 8) {
+          skipped++;
+          continue;
+        }
+        const area = Math.abs(ringArea(simp));
+        if (area < 6) {
+          skipped++;
+          continue;
+        }
+        const minH = parseFloat(t.min_height) || parseFloat(t.height) || 3.0;
+        const h = parseFloat(t.height) || minH + 0.5;
+        const roofH = Math.max(0.3, h - minH);
+        roofOnly.push({
+          p: simp.map((v) => Math.round(v * 10) / 10),
+          mh: Math.round(minH * 10) / 10,
+          h: Math.round((minH + roofH) * 10) / 10,
+          roof: roofInfo(t) || { s: "flat" },
+          c: 0x9a9994,
+          st:
+            t.shelter_type ||
+            (t.public_transport ? "public_transport" : "") ||
+            "",
+        });
+        continue;
+      }
+
+      const ring = ringFromWay(el);
+      if (!ring) {
+        skipped++;
+        continue;
+      }
+      const simp = simplifyFlat(ring, 0.35);
+      if (simp.length < 8) {
+        skipped++;
+        continue;
+      }
+      const area = Math.abs(ringArea(simp));
+      if (area < 6) {
+        skipped++;
+        continue;
+      }
+      const holes = [];
+      if (el.holes && el.holes.length) {
+        for (const hg of el.holes) {
+          const hr = ringFromCoords(hg);
+          if (!hr) continue;
+          const hs = simplifyFlat(hr, 0.35);
+          if (hs.length >= 8 && Math.abs(ringArea(hs)) > 2)
+            holes.push(hs.map((v) => Math.round(v * 10) / 10));
+        }
+      }
+
+      const kind = buildingKind(t);
+      const h = buildingHeight(t, kind);
+      const minH = parseFloat(t.min_height) || 0;
+      const seed = (el.id * 2654435761) >>> 0;
+      const col = pickColor(kind, seed);
+
+      // Notable landmarks get a name + type so the renderer can give them a
+      // distinctive silhouette (spire, tower, cupola) instead of a plain box.
+      let lm = null;
+      const name = t.name || t["name:sk"] || null;
+      if (t.building === "church") {
+        lm = { t: "church", n: name };
+      } else if (t.building === "chapel") {
+        lm = { t: "chapel", n: name };
+      } else if (t.amenity === "townhall") {
+        lm = { t: "townhall", n: name };
+      } else if (t.man_made === "tower" || t.building === "tower") {
+        lm = { t: "tower", n: name };
+      } else if (
+        t.amenity === "community_centre" ||
+        t.amenity === "arts_centre" ||
+        t.amenity === "theatre" ||
+        t.amenity === "cinema"
+      ) {
+        lm = { t: "cultural", n: name };
+      } else if (
+        t.historic &&
+        t.historic !== "wayside_shrine" &&
+        t.historic !== "yes"
+      ) {
+        lm = { t: "historic", n: name };
+      } else if (
+        t.building === "hospital" ||
+        t.amenity === "hospital" ||
+        t.healthcare === "hospital"
+      ) {
+        lm = { t: "hospital", n: name || "Nemocnica" };
+      }
+
+      // Signature buildings (hand-picked) that deserve a distinct silhouette.
+      let hAdj = h;
+      if (!lm) {
+        let cx = 0,
+          cz = 0;
+        const nn = Math.max(1, simp.length / 2 - 1);
+        for (let i = 0; i < nn; i++) {
+          cx += simp[i * 2];
+          cz += simp[i * 2 + 1];
+        }
+        cx /= nn;
+        cz /= nn;
+        // Dom kultúry Čadca ("Kysucká hviezda") - cultural centre at Matičné námestie.
+        if (Math.hypot(cx - -828, cz - 157) < 40) {
+          lm = { t: "cultural", n: name || "Dom kultúry" };
+          hAdj = Math.max(hAdj, 13.5);
+        }
+      }
+
+      const rec = {
+        h: Math.round(hAdj * 10) / 10,
+        mh: minH,
+        c: col,
+        k: kind,
+        p: simp.map((v) => Math.round(v * 10) / 10),
+      };
+      if (holes.length) rec.holes = holes;
+      if (lm) rec.lm = lm;
+      if (kind === "shelter") {
+        const st = (t.shelter_type || "").toLowerCase();
+        if (
+          st === "public_transport" ||
+          t.public_transport === "shelter" ||
+          t.public_transport === "waiting_room"
+        )
+          rec.st = "pt";
+        else if (st) rec.st = st.slice(0, 24);
+      }
+      const roof = roofInfo(t);
+      if (roof) rec.roof = roof;
+      buildings.push(rec);
+      continue;
+    }
+
+    // ---- barriers (fence/wall/hedge/...)
+    if (
+      t.barrier &&
+      /^(fence|wall|hedge|retaining_wall|handrail|guard_rail|chain|cable_barrier|city_wall|ditch)$/.test(
+        t.barrier,
+      )
+    ) {
+      const defH =
+        t.barrier === "hedge"
+          ? 1.4
+          : t.barrier === "retaining_wall"
+            ? 1.2
+            : t.barrier === "wall" || t.barrier === "city_wall"
+              ? 1.8
+              : t.barrier === "handrail" || t.barrier === "guard_rail"
+                ? 0.9
+                : t.barrier === "ditch"
+                  ? 0.4
+                  : 1.5;
+      const h = Math.max(0.4, Math.min(4, parseLen(t.height) || defH));
+      addLines(el, fences, { h: Math.round(h * 10) / 10, t: t.barrier });
+      continue;
+    }
+
+    // ---- roads
+    if (t.highway) {
+      const hw = t.highway;
+      if (
+        hw === "proposed" ||
+        hw === "construction" ||
+        hw === "platform" ||
+        hw === "raceway" ||
+        hw === "bus_guideway"
+      )
+        continue;
+
+      // pedestrian squares / plazas mapped as areas: filled paved polygons
+      // instead of a ribbon following the outline
+      if (t.area === "yes") {
+        const ring = ringFromWay(el);
+        if (ring) {
+          const simp = simplifyFlat(ring, 0.6);
+          if (simp.length >= 8 && Math.abs(ringArea(simp)) > 25) {
+            paved.push(simp.map((v) => Math.round(v * 10) / 10));
+          }
+        }
+        continue;
+      }
+
+      const cls = ROAD_INDEX.has(hw) ? hw : LINK_MAP[hw] ? hw : "residential";
+      const width = Math.min(30, parseFloat(t.width) || 0) || null;
+      const b = bridgeLayer(t);
+      const ow =
+        t.oneway === "yes" ||
+        t.oneway === "1" ||
+        t.oneway === "true" ||
+        t.oneway === "-1"
+          ? 1
+          : 0;
+      const tu = t.tunnel && t.tunnel !== "no" ? 1 : 0;
+      const extra = { k: ROAD_INDEX.get(cls), w: width, b, ow };
+      if (tu) extra.tu = 1;
+      // tracktype drives the surface (gravel / dirt) the renderer picks
+      if (hw === "track" && t.tracktype) {
+        const tt = TRACK_GRADES[t.tracktype];
+        if (tt) extra.tt = tt;
+      }
+      // lanes and surface drive width, markings and material in the renderer
+      const lanes = parseInt(t.lanes, 10);
+      if (lanes > 0 && lanes <= 8) extra.ln = lanes;
+      const sf = SURFACE_CODES[(t.surface || "").toLowerCase()];
+      if (sf) extra.sf = sf;
+      addLines(el, roads, extra);
+      continue;
+    }
+
+    // ---- rail
+    if (t.railway) {
+      const b = bridgeLayer(t);
+      const tu = t.tunnel && t.tunnel !== "no" ? 1 : 0;
+      const extra = { b };
+      if (tu) extra.tu = 1;
+      addLines(el, rails, extra);
+      continue;
+    }
+
+    // ---- bus/station ground (asphalt)
+    if (
+      t.amenity === "bus_station" ||
+      (t.public_transport === "station" && !t.building)
+    ) {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 0.6);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 20) {
+          busStationAreas.push(simp.map((v) => Math.round(v * 10) / 10));
+        }
+      }
+      if (t.amenity === "bus_station") continue;
+      // public_transport=station may have other tags; continue if no building
+      if (!t.building || t.building === "no") continue;
+    }
+
+    // ---- parking lots (surface areas)
+    if (t.amenity === "parking") {
+      if (PARKING_IGNORED.test(t.parking || "")) continue;
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 0.5);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) >= 35) {
+          parkings.push({
+            p: simp.map((v) => Math.round(v * 10) / 10),
+            a: longestEdgeAngle(simp),
+          });
+        }
+      }
+      continue;
+    }
+
+    // ---- tree rows
+    if (t.natural === "tree_row") {
+      addLines(el, treeRows, {});
+      continue;
+    }
+
+    // ---- water polygons
+    if (
+      t.natural === "water" ||
+      t.waterway === "riverbank" ||
+      t.landuse === "reservoir"
+    ) {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 0.8);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 40) {
+          waters.push(simp.map((v) => Math.round(v * 10) / 10));
+        }
+      }
+      continue;
+    }
+
+    // ---- water centre lines (streams, rivers, canals)
+    if (t.waterway && WATERWAY_WIDTH[t.waterway]) {
+      const isCulvert =
+        t.tunnel === "culvert" ||
+        t.tunnel === "yes" ||
+        t.culvert === "yes" ||
+        t.covered === "yes";
+      if (isCulvert) continue;
+      const w = WATERWAY_WIDTH[t.waterway];
+      for (const run of polylinesFromWay(el)) {
+        const flat = [];
+        for (const p of run) {
+          const [x, z] = project(p.lat, p.lon);
+          flat.push(x, z);
+        }
+        const clipped = clipFlat(flat, CLIP);
+        if (!clipped) continue;
+        const s = simplifyFlat(clipped, 1.2);
+        if (s.length >= 4)
+          waterLines.push({ w, p: s.map((v) => Math.round(v * 10) / 10) });
+      }
+      continue;
+    }
+
+    // ---- swimming pools
+    if (t.leisure === "swimming_pool") {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 0.5);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 4) {
+          swimmingPools.push({ p: simp.map((v) => Math.round(v * 10) / 10) });
+        }
+      }
+      continue;
+    }
+
+    // ---- running tracks (athletics)
+    if (t.leisure === "track") {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 1.0);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 30) {
+          runningTracks.push({
+            p: simp.map((v) => Math.round(v * 10) / 10),
+            sport: t.sport || null,
+          });
+        }
+      }
+      continue;
+    }
+
+    // ---- stadiums / sports centres
+    if (t.leisure === "stadium" || t.leisure === "sports_centre") {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 1.2);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 120) {
+          const poly = simp.map((v) => Math.round(v * 10) / 10);
+          stadiumAreas.push({
+            p: poly,
+            name: t.name || null,
+            sport: t.sport || null,
+          });
+          // also ensure it's present as a green surface
+          if (GREEN_INDEX.has("stadium"))
+            greens.push({ k: GREEN_INDEX.get("stadium"), p: poly });
+        }
+      }
+      continue;
+    }
+
+    // ---- built-up / urban ground
+    if (
+      (t.landuse && URBAN_LANDUSE.has(t.landuse)) ||
+      ((t.amenity === "hospital" ||
+        t.amenity === "clinic" ||
+        t.amenity === "university" ||
+        t.amenity === "school") &&
+        !t.building)
+    ) {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 1.2);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 150) {
+          urban.push(simp.map((v) => Math.round(v * 10) / 10));
+        }
+      }
+      continue;
+    }
+
+    // ---- green areas
+    let green = null;
+    if (t.landuse && LANDUSE_GREEN[t.landuse]) green = LANDUSE_GREEN[t.landuse];
+    if (!green && t.leisure && LEISURE_GREEN[t.leisure])
+      green = LEISURE_GREEN[t.leisure];
+    if (
+      !green &&
+      (t.natural === "wood" || t.natural === "scrub" || t.natural === "heath")
+    )
+      green = "forest";
+    if (!green && t.natural === "grassland") green = "grass";
+
+    if (green) {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 1.2);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 120) {
+          greens.push({
+            k: GREEN_INDEX.get(green),
+            p: simp.map((v) => Math.round(v * 10) / 10),
+          });
+        }
+      }
+    }
+  }
+
+  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, skipped };
+}

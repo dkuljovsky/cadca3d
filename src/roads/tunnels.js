@@ -2,7 +2,7 @@
 
 import * as THREE from "three";
 import { ribbonGeometry } from "./ribbons.js";
-import { makeRoadTexture } from "../textures.js";
+import { makeRoadTexture, makeTunnelMaps } from "../textures/index.js";
 
 const ROAD_CLEARANCE = 9.0;
 const RAIL_CLEARANCE = 9.5;
@@ -99,27 +99,7 @@ function projectToSegment(px, pz, ax, az, bx, bz) {
   return { t, dist: Math.hypot(px - qx, pz - qz) };
 }
 
-function makeRoadStripeTexture() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#2b2f36";
-  ctx.fillRect(0, 0, 256, 256);
-  ctx.strokeStyle = "#4d535e";
-  ctx.lineWidth = 4;
-  ctx.strokeRect(8, 0, 240, 256);
-  ctx.fillStyle = "#dde2e8";
-  ctx.fillRect(124, 24, 8, 96);
-  ctx.fillRect(124, 152, 8, 84);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
-  return tex;
-}
-
-export function buildTunnels(city, terrain, classes) {
+export function buildTunnels(city, terrain, classes, anisotropy = 8) {
   const records = [];
   const roadBuf = { pos: [], uv: [], idx: [] };
   const boreBuf = { pos: [], uv: [], idx: [] };
@@ -175,7 +155,8 @@ export function buildTunnels(city, terrain, classes) {
         const t = -1 + (2 * s) / ARCH_SEGMENTS;
         const p = archPoint(x, z, nx, nz, y0, halfW, wallH, crownH, t);
         boreBuf.pos.push(p[0], p[1], p[2]);
-        boreBuf.uv.push(s / ARCH_SEGMENTS, cum[i] / 10);
+        // lining texture: ~2.5 tiles around the arch, one every 8 m along
+        boreBuf.uv.push((s / ARCH_SEGMENTS) * 2.5, cum[i] / 8);
       }
 
       if (i < n - 1) {
@@ -272,12 +253,17 @@ export function buildTunnels(city, terrain, classes) {
   group.name = "tunnels";
 
   if (boreBuf.idx.length) {
+    const lining = makeTunnelMaps(anisotropy);
     const boreMesh = new THREE.Mesh(
       ribbonGeometry(boreBuf),
       new THREE.MeshStandardMaterial({
-        color: 0xf6f8fb,
-        emissive: 0x353b44,
-        roughness: 0.72,
+        map: lining.map,
+        bumpMap: lining.bumpMap,
+        bumpScale: 0.8,
+        roughness: 0.9,
+        metalness: 0,
+        // faint fill so the bore isn't pitch black at night
+        emissive: 0x14171c,
         side: THREE.DoubleSide,
         depthWrite: true,
         polygonOffset: true,
@@ -390,6 +376,60 @@ export function buildTunnels(city, terrain, classes) {
     return false;
   }
 
+  /**
+   * Register the bore side walls in the building collision hash so the player
+   * can't walk through the tunnel lining into the hillside. Call once after
+   * the buildings (which own the collision object) are built.
+   */
+  function addCollision(collision) {
+    if (!collision || !records.length) return;
+    const { shapes, grid } = collision;
+    const cell = collision.cell || 32;
+    const addPoly = (pts) => {
+      const fp = new Float32Array(pts);
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < fp.length; i += 2) {
+        const x = fp[i], z = fp[i + 1];
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+      const si = shapes.length;
+      shapes.push({ p: fp, minX, maxX, minZ, maxZ });
+      const cx0 = Math.floor(minX / cell), cx1 = Math.floor(maxX / cell);
+      const cz0 = Math.floor(minZ / cell), cz1 = Math.floor(maxZ / cell);
+      for (let cz = cz0; cz <= cz1; cz++)
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const key = cx + "," + cz;
+          let arr = grid.get(key);
+          if (!arr) grid.set(key, (arr = []));
+          arr.push(si);
+        }
+    };
+    const THICK = 1.2; // collision depth behind the lining
+    for (const rec of records) {
+      const { pts, halfW } = rec;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const [ax, az] = pts[i];
+        const [bx, bz] = pts[i + 1];
+        const dx = bx - ax, dz = bz - az;
+        const len = Math.hypot(dx, dz) || 1;
+        const nx = -dz / len, nz = dx / len;
+        for (const side of [-1, 1]) {
+          const ix = nx * side * (halfW - 0.1), iz = nz * side * (halfW - 0.1);
+          const ox = nx * side * (halfW + THICK), oz = nz * side * (halfW + THICK);
+          addPoly([
+            ax + ix, az + iz,
+            bx + ix, bz + iz,
+            bx + ox, bz + oz,
+            ax + ox, az + oz,
+          ]);
+        }
+      }
+    }
+  }
+
   console.info(`[tunnels] built ${records.length} records, boreTris=${boreBuf.idx.length / 3}, roadTris=${roadBuf.idx.length / 3}, portalTris=${portalBuf.idx.length / 3}`);
-  return { group, records, queryTunnelAt, isNearTunnel };
+  return { group, records, queryTunnelAt, isNearTunnel, addCollision };
 }

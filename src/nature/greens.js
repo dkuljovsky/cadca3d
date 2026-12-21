@@ -4,7 +4,7 @@
 import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
 import { BAKED_GREEN_TYPES } from "../terrain.js";
-import { makeGrassTexture, makePavingTexture, makePavingBump } from "../textures.js";
+import { makeGrassTexture, makePavingTexture, makePavingBump } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 
 const OVERLAY_GREEN = {

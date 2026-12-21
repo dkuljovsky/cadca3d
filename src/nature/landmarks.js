@@ -63,14 +63,6 @@ function mainChurchYardPoly(city) {
   return null;
 }
 
-function isMainChurchYardGreen(city, g) {
-  const yard = mainChurchYardPoly(city);
-  if (!yard) return false;
-  // same polygon object/shape check by centroid+area heuristic
-  const [gx, gz] = polyCentroid(g.p);
-  return pointInPoly(gx, gz, yard) && Math.abs(ringArea(g.p) - ringArea(yard)) < 1;
-}
-
 /**
  * Special detailing for the main church grounds: grass is already the park
  * overlay, but we add trees inside the yard and a fence with gate openings

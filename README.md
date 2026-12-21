@@ -30,6 +30,7 @@ Open the page, click **Click to explore**, and walk around. (If the browser bloc
 | `F` | Toggle fly mode |
 | Mouse wheel | Fly speed (in fly mode) |
 | `N` | Cycle time of day (Day → Sunset → Night → Sunrise) |
+| `L` | Toggle low performance mode |
 | `P` | Copy a shareable link to the current view (position, height, look direction, time of day) |
 | `H` | Hide / show the controls panel |
 | `M` | Hide / show the minimap |
@@ -113,6 +114,10 @@ scripts/
     lidar.mjs           DMR 5.0 WCS download, NoData fill, grid sampling
     classify.mjs        road/green/water tables, building height/roof inference
     geometry.mjs        rings and polyline runs projected to local metres
+    pipeline/
+      layers.mjs        OSM elements → buildings/roads/greens/... layers
+      sculpt.mjs        road & rail bed grading, river channel carving
+      aux.mjs           optional canopy-height (CHM) and land-cover (LCM) grids
 public/data/            generated dataset (city.json, terrain.bin, ...)
 .cache/                 cached OSM extract and LiDAR mosaic (created by the fetch script)
 ```
@@ -137,6 +142,10 @@ Useful for screenshots and jumping around:
 | `?fly=1` | Start in fly mode |
 | `?t=0\|1\|2\|3` | Time of day: Day, Sunset, Night, Sunrise |
 | `?nomap` | Hide the minimap |
+| `?post=0` | Disable the post-processing chain (bloom, FXAA, grade) |
+| `?low=1` | Low-performance mode: no post-fx, 1× pixel ratio, no shadows, fewer trees, shorter draw distances |
+| `?adaptive=0` | Disable adaptive resolution scaling |
+| `?stats=1` | Performance overlay: frame-time graph, draw calls, triangles, streamed tree counts |
 
 `window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces, viewUrl }` for console tinkering. `viewUrl()` returns the same link that pressing `P` copies to the clipboard.
 

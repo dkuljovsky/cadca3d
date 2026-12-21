@@ -11,26 +11,6 @@ import { mulberry32, polyCentroid, insideBuildingFootprint } from "./util.js";
 
 const TREE_CLEAR_CELL = 48; // spatial hash cell for roads / rails / streams
 
-/** Value noise in [0,1]: smooth pseudo-random field used to clump trees. */
-function smoothNoise(x, z, size, seed) {
-  const fx = x / size,
-    fz = z / size;
-  const ix = Math.floor(fx),
-    iz = Math.floor(fz);
-  const tx = fx - ix,
-    tz = fz - iz;
-  const sx = tx * tx * (3 - 2 * tx),
-    sz = tz * tz * (3 - 2 * tz);
-  const h = (i, j) => hash01(i * 127.1 + j * 311.7 + seed);
-  const a = h(ix, iz),
-    b = h(ix + 1, iz),
-    c = h(ix, iz + 1),
-    d = h(ix + 1, iz + 1);
-  const top = a + (b - a) * sx,
-    bot = c + (d - c) * sx;
-  return top + (bot - top) * sz;
-}
-
 function makeLeafTexture(kind = "deciduous") {
   const size = 128;
   const c = document.createElement("canvas");
@@ -239,11 +219,9 @@ function makeImpostorGeometries(v) {
 function makeImpostorMat(v, detail) {
   const key = detail ? "hiMat" : "loMat";
   if (v[key]) return v[key];
-  const mat = new THREE.MeshStandardMaterial({
+  const params = {
     map: v.texture,
     color: 0xffffff,
-    roughness: 0.97,
-    metalness: 0,
     alphaTest: 0.38,
     side: THREE.DoubleSide,
     // Faint self-albedo fill so the shaded crossed plane doesn't go near-black;
@@ -251,7 +229,16 @@ function makeImpostorMat(v, detail) {
     emissiveMap: v.texture,
     emissive: new THREE.Color(0xd2d8cc),
     emissiveIntensity: 0.24,
-  });
+  };
+  if (detail) {
+    params.roughness = 0.97;
+    params.metalness = 0;
+  }
+  // The far LOD covers thousands of instances; Lambert is much cheaper per
+  // fragment than Standard and visually indistinguishable on billboards.
+  const mat = detail
+    ? new THREE.MeshStandardMaterial(params)
+    : new THREE.MeshLambertMaterial(params);
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -260,12 +247,14 @@ function makeImpostorMat(v, detail) {
           (detail ? "\nvarying float vTreeDist;" : ""),
       )
       .replace(
-        "#include <beginnormal_vertex>",
-        `#include <beginnormal_vertex>
+        "#include <defaultnormal_vertex>",
+        `#include <defaultnormal_vertex>
          // View-space plane normal (for the edge-on fade) and a shared up
          // normal for shading, so both crossed planes light identically and
-         // no seam shows where they intersect.
-         vTreePlaneN = normalize(normalMatrix * objectNormal);
+         // no seam shows where they intersect. transformedNormal already
+         // includes the per-instance rotation - objectNormal does not, which
+         // made the edge-on test discard the wrong planes on every tree.
+         vTreePlaneN = normalize(transformedNormal);
          vTreeShadeN = normalize(normalMatrix * vec3(0.0, 1.0, 0.0));`,
       );
     if (detail) {
@@ -372,7 +361,7 @@ function addImpostorKind(group, prefix, kind, arr, variants) {
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       m.computeBoundingSphere();
       m.castShadow = false;
-      m.receiveShadow = true;
+      m.receiveShadow = false; // billboard crowns barely show shadows; skip the per-fragment shadow taps
       m.frustumCulled = true;
     }
     group.add(foliageLo, foliageHi);
@@ -402,8 +391,7 @@ function addImpostorKind(group, prefix, kind, arr, variants) {
 // full-detail LOD that only draws within ~100 m.
 
 const TREE_CHUNK = 320; // m, chunk size
-const TREE_LOAD_RADIUS = 2000; // m, chunks generated around the camera
-const TREE_KEEP_RADIUS = 1250; // m, unload beyond this (hysteresis)
+const TREE_LOAD_RADIUS = 1400; // m, chunks generated around the camera (shader fade ends at 1120)
 const TREE_MAX_DENSITY = 180; // trees per hectare used to size candidate sampling
 
 function makeFoliageMat(kind, detail, leafTex) {
@@ -461,12 +449,16 @@ export function buildTrees(city, terrain, opts = {}) {
   const {
     collision = null,
     maxTrees = 180000,
+    loadRadius = TREE_LOAD_RADIUS,
     chm = null,
     impostors = null,
     lcm = null,
 
     tunnelExclusion = null,
   } = typeof opts === "number" ? { maxTrees: opts } : opts || {};
+  // both mutable so the quality toggle can resize the streamed ring at runtime
+  let ringRadius = loadRadius;
+  let keepRadius = Math.max(300, ringRadius - 150);
   const types = city.meta.greenTypes;
   const forests = [];
   const kinds = []; // 1=forest, 0=scrub, 2=urban green, 3=sparse yard / cemetery
@@ -865,7 +857,7 @@ export function buildTrees(city, terrain, opts = {}) {
       if (lo.instanceColor) lo.instanceColor.needsUpdate = true;
       lo.computeBoundingSphere();
       lo.castShadow = false;
-      lo.receiveShadow = true;
+      lo.receiveShadow = false;
       lo.frustumCulled = true;
       group.add(lo);
       entry.meshes.push(lo);
@@ -905,10 +897,10 @@ export function buildTrees(city, terrain, opts = {}) {
     for (const [key, entry] of chunks) {
       const ex = (entry.cx + 0.5) * TREE_CHUNK,
         ez = (entry.cz + 0.5) * TREE_CHUNK;
-      if (Math.hypot(ex - px, ez - pz) > TREE_KEEP_RADIUS) disposeChunk(key);
+      if (Math.hypot(ex - px, ez - pz) > keepRadius) disposeChunk(key);
     }
     const t0 = performance.now();
-    const R = Math.ceil(TREE_LOAD_RADIUS / TREE_CHUNK);
+    const R = Math.ceil(ringRadius / TREE_CHUNK);
     const missing = [];
     for (let dz = -R; dz <= R; dz++) {
       for (let dx = -R; dx <= R; dx++) {
@@ -918,7 +910,7 @@ export function buildTrees(city, terrain, opts = {}) {
           Math.hypot(
             (cx + 0.5) * TREE_CHUNK - px,
             (cz + 0.5) * TREE_CHUNK - pz,
-          ) > TREE_LOAD_RADIUS
+          ) > ringRadius
         )
           continue;
         const key = cx + "," + cz;
@@ -940,27 +932,22 @@ export function buildTrees(city, terrain, opts = {}) {
           dz = l.center.z - pz;
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - l.radius;
         if (l.hi) l.hi.visible = d < (l.hi.visible ? 140 : 100);
-        l.lo.visible = l.hi ? true : d < TREE_LOAD_RADIUS;
+        l.lo.visible = l.hi ? true : d < ringRadius;
       }
     }
     group.userData.count = loadedTrees;
     group.userData.chunks = chunks.size;
   };
 
-  // Preload the resident ring around the spawn before the first frame.
-  const spawn = city.meta.spawn;
-  update(
-    {
-      position: {
-        x: spawn[0],
-        y: terrain.heightAt(spawn[0], spawn[1]) + 1.7,
-        z: spawn[1],
-      },
-    },
-    Infinity,
-  );
+  // The spawn ring is streamed in slices by the caller (main.js) so the page
+  // stays responsive while the first forests are generated.
   group.userData.update = update;
   group.userData.streaming = true;
+  // quality toggle: shrink/grow the resident ring without a rebuild
+  group.userData.setLoadRadius = (r) => {
+    ringRadius = r;
+    keepRadius = Math.max(300, r - 150);
+  };
   return group;
 }
 
@@ -1214,7 +1201,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       m.computeBoundingSphere();
       m.castShadow = false;
-      m.receiveShadow = m !== trunks;
+      m.receiveShadow = false;
       m.frustumCulled = true;
     }
     group.add(foliageLo, foliageHi, trunks);

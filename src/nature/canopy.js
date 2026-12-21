@@ -1,12 +1,34 @@
 ﻿import * as THREE from "three";
-import { ringArea, pointInPoly, hash01 } from "../geo.js";
+import { ringArea, hash01 } from "../geo.js";
 
-export function buildForestCanopy(city, terrain) {
+export async function buildForestCanopy(
+  city,
+  terrain,
+  { onProgress = null, maxDist = 2600, crown = null } = {},
+) {
   const types = city.meta.greenTypes || [];
+
+  // Cooperative building: the canopy covers every forest polygon on a 10 m
+  // grid, which is seconds of work. Yield to the browser whenever a slice has
+  // run for ~30 ms so the page stays responsive and the loading bar moves.
+  // scheduler.yield / setTimeout hand control back without waiting a whole
+  // animation frame, so the build barely slows down.
+  const yieldToBrowser = () =>
+    globalThis.scheduler?.yield
+      ? globalThis.scheduler.yield()
+      : new Promise((r) => setTimeout(r, 0));
+  const totalForest = Math.max(
+    1,
+    (city.greens || []).reduce(
+      (n, g) => n + (types[g.k] === "forest" || types[g.k] === "scrub" ? 1 : 0),
+      0,
+    ),
+  );
+  let polygonsDone = 0;
+  let lastYield = performance.now();
 
   const CELL = 10;
   const CHUNK = 512;
-  const TREE_RANGE = 1950;
 
   const chunks = new Map();
 
@@ -75,10 +97,18 @@ export function buildForestCanopy(city, terrain) {
     const valleyDepth = scrub ? 1.8 : 4.5;
     const crownHeight = scrub ? 3.0 : 7.5;
 
-    // Linear RGB values: deliberately dark.
-    const dark = scrub ? [0.045, 0.06, 0.025] : [0.025, 0.045, 0.018];
-
-    const light = scrub ? [0.105, 0.135, 0.055] : [0.065, 0.1, 0.038];
+    // Linear RGB crown albedo. When the near-tree impostors were baked their
+    // measured average colour is passed in, so the far canopy matches what
+    // the instanced trees actually render as; the small lift compensates for
+    // their emissive fill. Fallback values are the old hand-tuned dark greens.
+    const crownL = crown ? crown.map((v) => v * (scrub ? 1.05 : 1.15)) : null;
+    const dark = crownL
+      ? crownL.map((v) => v * 0.38)
+      : scrub
+        ? [0.045, 0.06, 0.025]
+        : [0.025, 0.045, 0.018];
+    const light =
+      crownL || (scrub ? [0.105, 0.135, 0.055] : [0.065, 0.1, 0.038]);
 
     let minX = Infinity;
     let maxX = -Infinity;
@@ -97,8 +127,37 @@ export function buildForestCanopy(city, terrain) {
     const z0 = Math.floor(minZ / CELL);
     const z1 = Math.ceil(maxZ / CELL);
 
+    // Row-wise span fill: intersecting the ring with one horizontal scanline
+    // per row is vastly cheaper than a point-in-polygon test per cell (the
+    // old way dominated the whole build for large forest polygons).
+    const np = p.length / 2;
+    let spanXs = null,
+      spanPtr = 0,
+      spanRow = -1;
     function occupied(ix, iz) {
-      return pointInPoly((ix + 0.5) * CELL, (iz + 0.5) * CELL, p);
+      if (iz !== spanRow) {
+        spanRow = iz;
+        spanPtr = 0;
+        spanXs = [];
+        const zc = (iz + 0.5) * CELL;
+        for (let i = 0, j = np - 1; i < np; j = i++) {
+          const zi = p[i * 2 + 1],
+            zj = p[j * 2 + 1];
+          if (zi > zc !== zj > zc) {
+            const t = (zc - zj) / (zi - zj);
+            spanXs.push(p[j * 2] + (p[i * 2] - p[j * 2]) * t);
+          }
+        }
+        spanXs.sort((a, b) => a - b);
+      }
+      const xc = (ix + 0.5) * CELL;
+      while (spanPtr + 1 < spanXs.length && xc > spanXs[spanPtr + 1])
+        spanPtr += 2;
+      return (
+        spanPtr + 1 < spanXs.length &&
+        xc >= spanXs[spanPtr] &&
+        xc <= spanXs[spanPtr + 1]
+      );
     }
 
     // Shared, dark valleys between crowns.
@@ -173,8 +232,16 @@ export function buildForestCanopy(city, terrain) {
         );
 
         c.idx.push(a, peak, b, b, peak, e, e, peak, d, d, peak, a);
+
+        if (performance.now() - lastYield > 30) {
+          onProgress?.(Math.min(1, polygonsDone / totalForest));
+          await yieldToBrowser();
+          lastYield = performance.now();
+        }
       }
     }
+    polygonsDone++;
+    onProgress?.(Math.min(1, polygonsDone / totalForest));
   }
 
   if (!chunks.size) return null;
@@ -182,10 +249,18 @@ export function buildForestCanopy(city, terrain) {
   const group = new THREE.Group();
   group.name = "forest-canopy-far";
 
-  const mat = new THREE.MeshStandardMaterial({
+  // The canopy is the *far* forest representation: it only shows beyond this
+  // distance, where the near instanced trees have faded out completely.
+  const CANOPY_MIN = 800;
+  // ...and only up to this distance: past it the forest is already painted
+  // into the terrain vertex colours, so the crown geometry adds nothing but
+  // GPU load (this is what crushes frame rate on battery-clocked GPUs).
+  let canopyMax = maxDist;
+
+  // Far forest silhouette: Lambert is a fraction of Standard's per-fragment
+  // cost, and at these distances the difference is invisible.
+  const mat = new THREE.MeshLambertMaterial({
     vertexColors: true,
-    roughness: 1,
-    metalness: 0,
     flatShading: true,
     side: THREE.DoubleSide,
   });
@@ -205,22 +280,14 @@ export function buildForestCanopy(city, terrain) {
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
-        `#include <common>
-         varying float vCanopyDist;
-
-         float canopyNoise(vec2 p) {
-           return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
-         }`,
+        "#include <common>\nvarying float vCanopyDist;",
       )
       .replace(
-        "#include <dithering_fragment>",
-        `float canopyFade = smoothstep(820.0, 1120.0, vCanopyDist);
-         float canopyNoiseValue = canopyNoise(gl_FragCoord.xy);
-
-         // Complementary to the near-tree fade.
-         if (canopyNoiseValue < 1.0 - canopyFade) discard;
-
-         #include <dithering_fragment>`,
+        // Hard cutoff instead of a dithered fade: one compare, no noise, and
+        // the discard happens before any lighting work.
+        "#include <clipping_planes_fragment>",
+        `#include <clipping_planes_fragment>
+         if (vCanopyDist < ${CANOPY_MIN.toFixed(1)}) discard;`,
       );
   };
 
@@ -256,10 +323,27 @@ export function buildForestCanopy(city, terrain) {
     group.add(mesh);
   }
 
-  group.userData.update = () => {
+  // Hide chunks entirely outside the [CANOPY_MIN, CANOPY_MAX] ring: inside it
+  // the shader cuts them out anyway, outside it the painted terrain carries
+  // the forest colour. Only the ring around the player is ever submitted.
+  group.userData.update = (camera) => {
+    const px = camera.position.x,
+      py = camera.position.y,
+      pz = camera.position.z;
     for (const m of group.children) {
-      m.visible = true;
+      const c = m.userData.center;
+      const dx = c.x - px,
+        dy = c.y - py,
+        dz = c.z - pz;
+      const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      m.visible =
+        dist + m.userData.radius > CANOPY_MIN &&
+        dist - m.userData.radius < canopyMax;
     }
+  };
+  // quality toggle: change the far limit without a rebuild
+  group.userData.setMaxDist = (v) => {
+    canopyMax = v;
   };
 
   return group;

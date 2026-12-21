@@ -91,7 +91,37 @@ export function createMinimap(city, terrain, canvas) {
   const roadRank = Uint8Array.from(city.roads, (r) => r.k);
   const scratch = [];
 
+  // Screen-space overlay gradients are independent of the player: build them
+  // once instead of allocating two gradient objects every frame.
+  const vignette = ctx.createRadialGradient(
+    SIZE / 2, SIZE / 2, SIZE * 0.36,
+    SIZE / 2, SIZE / 2, SIZE * 0.74,
+  );
+  vignette.addColorStop(0, "rgba(0,0,0,0)");
+  vignette.addColorStop(1, "rgba(0,0,0,0.42)");
+  const cone = ctx.createRadialGradient(0, 0, 2, 0, 0, 56);
+  cone.addColorStop(0, "rgba(255,180,84,0.45)");
+  cone.addColorStop(1, "rgba(255,180,84,0)");
+
+  // The map only changes when the player moves or turns; redraw at most at
+  // ~12 Hz and skip entirely while standing still.
+  const MIN_INTERVAL = 80; // ms
+  let lastT = -Infinity,
+    lastX = Infinity,
+    lastZ = Infinity,
+    lastYaw = Infinity;
+
   function update(px, pz, yaw) {
+    const now = performance.now();
+    const dx = px - lastX,
+      dz = pz - lastZ;
+    const moved = dx * dx + dz * dz > 0.09 || Math.abs(yaw - lastYaw) > 0.01;
+    if (!moved || now - lastT < MIN_INTERVAL) return;
+    lastT = now;
+    lastX = px;
+    lastZ = pz;
+    lastYaw = yaw;
+
     // ---- static part in world coordinates
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#1f2a2a";
@@ -158,7 +188,18 @@ export function createMinimap(city, terrain, canvas) {
     for (const i of scratch) {
       const r = city.roads[i];
       const cls = classes[r.k];
-      const col = ROAD_STYLE[cls.name];
+      let col = ROAD_STYLE[cls.name];
+      if (cls.name === "track") {
+        // match the 3D surfaces: grade2 gravel, grade3/4 dirt, grade5 soft
+        col =
+          r.tt === 2
+            ? "#a09580"
+            : r.tt === 5
+              ? "#6f7a52"
+              : r.tt >= 3
+                ? "#8a7458"
+                : "#8a8170";
+      }
       if (!col) continue;
       const w = r.w || cls.width;
       ctx.strokeStyle = col;
@@ -169,10 +210,7 @@ export function createMinimap(city, terrain, canvas) {
 
     // ---- screen-space overlays
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    const g = ctx.createRadialGradient(SIZE / 2, SIZE / 2, SIZE * 0.36, SIZE / 2, SIZE / 2, SIZE * 0.74);
-    g.addColorStop(0, "rgba(0,0,0,0)");
-    g.addColorStop(1, "rgba(0,0,0,0.42)");
-    ctx.fillStyle = g;
+    ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, SIZE, SIZE);
 
     // player: view cone + arrow (forward is up after rotating by -yaw)
@@ -180,9 +218,6 @@ export function createMinimap(city, terrain, canvas) {
     ctx.translate(SIZE / 2, SIZE / 2);
     ctx.rotate(-yaw);
 
-    const cone = ctx.createRadialGradient(0, 0, 2, 0, 0, 56);
-    cone.addColorStop(0, "rgba(255,180,84,0.45)");
-    cone.addColorStop(1, "rgba(255,180,84,0)");
     ctx.fillStyle = cone;
     ctx.beginPath();
     ctx.moveTo(0, 0);

@@ -28,7 +28,7 @@ export const CITY_NAME = "Čadca";
 // densest cluster of buildings is used instead.
 export const SPAWN_HINT = { lat: 49.4373, lon: 18.7888 };
 
-export const R_EARTH = 6378137;
+const R_EARTH = 6378137;
 export const lat0 = (BBOX.minLat + BBOX.maxLat) / 2;
 export const lon0 = (BBOX.minLon + BBOX.maxLon) / 2;
 export const M_PER_DEG_LAT = (Math.PI / 180) * R_EARTH;
@@ -41,7 +41,7 @@ export const project = (lat, lon) => [
 
 // Terrain grid: bbox + 300 m margin, sampled on a 1024² grid (~12.6 × 13.7 m).
 // The margin keeps the horizon filled out around the playable bbox.
-export const MARGIN = 300;
+const MARGIN = 300;
 export const NX = 1024,
   NZ = 1024;
 export const T_X0 = (BBOX.minLon - lon0) * M_PER_DEG_LON - MARGIN;

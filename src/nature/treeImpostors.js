@@ -12,7 +12,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 const DEFAULT_URL = "models/trees.glb";
 const DEFAULT_SIZE = 512;
 // Matches the visual height of the old procedural crowns (~1.25-1.3 * h).
-export const IMPOSTOR_HEIGHT = 1.25;
+const IMPOSTOR_HEIGHT = 1.25;
 
 function sourceNameOf(node) {
   const raw = node.userData?.name || node.name || "";
@@ -198,6 +198,28 @@ export async function prepareTreeImpostors(opts = {}) {
     ctx.drawImage(glCanvas, 0, 0);
     gradeBakedCanvas(ctx, size);
 
+    // Average linear albedo of the visible crown: the far canopy uses it to
+    // match the colour the near trees actually render as.
+    const px = ctx.getImageData(0, 0, size, size).data;
+    let ar = 0,
+      ag = 0,
+      ab = 0,
+      an = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3] < 128) continue;
+      ar += px[i];
+      ag += px[i + 1];
+      ab += px[i + 2];
+      an++;
+    }
+    const toLin = (v) => {
+      v /= 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    const avgColor = an
+      ? [toLin(ar / an), toLin(ag / an), toLin(ab / an)]
+      : [0.05, 0.09, 0.03];
+
     const texture = new THREE.CanvasTexture(canvas);
     texture.name = `tree-impostor-${kind}-${name}`;
     texture.colorSpace = THREE.SRGBColorSpace;
@@ -216,6 +238,7 @@ export async function prepareTreeImpostors(opts = {}) {
       kind,
       sourceName: name,
       texture,
+      avgColor,
       side: sideWorld * scale,
       baseY: -marginWorld * scale,
     });
@@ -231,11 +254,29 @@ export async function prepareTreeImpostors(opts = {}) {
   for (const g of geometries) g.dispose();
   for (const t of sourceTextures) t.dispose();
 
+  // One representative crown colour for the far canopy, blended across the
+  // variants with the rough forest mix around Čadca (spruce dominates).
+  const kindWeight = { spruce: 0.6, pine: 0.15, deciduous: 0.25 };
+  const crownColor = [0, 0, 0];
+  let wsum = 0;
+  for (const [kind, list] of Object.entries(byKind)) {
+    if (!list.length) continue;
+    const w = (kindWeight[kind] ?? 0.2) / list.length;
+    for (const v of list) {
+      crownColor[0] += v.avgColor[0] * w;
+      crownColor[1] += v.avgColor[1] * w;
+      crownColor[2] += v.avgColor[2] * w;
+      wsum += w;
+    }
+  }
+  if (wsum > 0) for (let i = 0; i < 3; i++) crownColor[i] /= wsum;
+
   console.log(
     "[trees] baked impostors:",
     Object.entries(byKind)
       .map(([k, v]) => `${k}=${v.length}`)
       .join(", "),
+    "crown", crownColor.map((v) => v.toFixed(3)).join(" "),
   );
-  return { byKind, url, counts };
+  return { byKind, url, counts, crownColor };
 }

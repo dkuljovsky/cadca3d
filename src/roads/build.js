@@ -1,7 +1,15 @@
 // Assembles the road, path, rail, bridge, embankment, and tunnel meshes for the city.
 
 import * as THREE from "three";
-import { makeRoadTexture, makeRoadBump, makePathTexture, makePathBump, makeBallastMaps } from "../textures.js";
+import {
+  makeRoadTexture,
+  makeRoadBump,
+  makeCobbleMaps,
+  makeUnpavedRoadMaps,
+  makePathTexture,
+  makePathBump,
+  makeBallastMaps,
+} from "../textures/index.js";
 import { PATH_CLASSES, MAJOR_CLASSES, subdivideFlat, addSteps, addRibbon, ribbonGeometry } from "./ribbons.js";
 import { computeElevatedLevels } from "./corridor.js";
 import { bridgeDecks, addBridgeStructure } from "./bridges.js";
@@ -11,8 +19,24 @@ import { buildTunnels } from "./tunnels.js";
 // ------------------------------------------------------------------ assembly
 
 export function buildRoads(city, terrain, anisotropy = 8) {
-  const vehicle = { pos: [], uv: [], idx: [] };
+  // vehicle roads are bucketed by surface + painted markings (see below)
+  const roadBuckets = new Map();
+  const roadBucket = (surface, marking) => {
+    const key = surface + ":" + marking;
+    let b = roadBuckets.get(key);
+    if (!b)
+      roadBuckets.set(
+        key,
+        (b = { pos: [], uv: [], idx: [], surface, marking }),
+      );
+    return b;
+  };
   const paths = { pos: [], uv: [], idx: [] };
+  // tracks split by OSM tracktype: grade2 = gravel, grade3/4 = dirt,
+  // grade5 = soft/overgrown
+  const pathGravel = { pos: [], uv: [], idx: [] };
+  const pathDirt = { pos: [], uv: [], idx: [] };
+  const pathSoft = { pos: [], uv: [], idx: [] };
   const ballast = { pos: [], uv: [], idx: [] };
   const steel = { pos: [], uv: [], idx: [] };
   const concrete = { pos: [], idx: [] };
@@ -45,9 +69,13 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     (i) => (i < nRoad ? roadBaseY(roadWays[i]) : 0.17),
     terrain,
   );
-  const vehicleOneWay = { pos: [], uv: [], idx: [] };
-  const service = { pos: [], uv: [], idx: [] };
-  const serviceOneWay = { pos: [], uv: [], idx: [] };
+  const serviceBuckets = new Map(); // marking -> buffer (service roads keep their own offset/order)
+  const serviceBucket = (marking) => {
+    let b = serviceBuckets.get(marking);
+    if (!b)
+      serviceBuckets.set(marking, (b = { pos: [], uv: [], idx: [], marking }));
+    return b;
+  };
 
   // ---- corridor levels for elevated roads (see corridor.js)
   const elevatedLevel = computeElevatedLevels(roadWays, classes, decks, terrain);
@@ -59,17 +87,65 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     const isPath = PATH_CLASSES.has(cls.name);
     const isSteps = cls.name === "steps";
     const isService = cls.name === "service";
-    const width = r.w || cls.width;
+    // lanes (when tagged) drive the width: wider lanes plus shoulders on the
+    // major roads; residential, unclassified and service default to a single
+    // lane unless OSM says otherwise
+    const major = MAJOR_CLASSES.has(cls.name) || cls.name.endsWith("_link");
+    const lanes =
+      r.ln ||
+      (cls.name === "residential" ||
+      cls.name === "unclassified" ||
+      cls.name === "service"
+        ? 1
+        : 0);
+    const width =
+      r.w ||
+      (lanes
+        ? Math.min(
+            30,
+            Math.max(
+              major ? 6 : 3.5,
+              lanes * (major ? 3.75 : 3.2) +
+                (major
+                  ? 4.0
+                  : cls.name === "secondary" || cls.name === "tertiary"
+                    ? 1.2
+                    : 0.6),
+            ),
+          )
+        : cls.width);
     const oneWay = !!r.ow;
+    // track surface: grade1 (and untagged) stays as before, grade2 gravel,
+    // grade3/4 dirt, grade5 soft ground
+    const trackGrade = isPath && cls.name === "track" ? r.tt || 1 : 0;
+    // road surface: asphalt with painted markings, or cobble / unpaved without.
+    // Tagged lanes decide the markings even on one-way roads (a one-way road
+    // with 2+ lanes still has dashed lane dividers); untagged one-way roads
+    // stay unmarked.
+    const surface = r.sf || 0;
+    const marking =
+      surface !== 0
+        ? 0
+        : lanes >= 4
+          ? 2
+          : lanes >= 2
+            ? 1
+            : lanes === 1
+              ? 0
+              : oneWay
+                ? 0
+                : 1;
     const out = isPath
-      ? paths
+      ? trackGrade === 2
+        ? pathGravel
+        : trackGrade === 5
+          ? pathSoft
+          : trackGrade >= 3
+            ? pathDirt
+            : paths
       : isService
-        ? oneWay
-          ? serviceOneWay
-          : service
-        : oneWay
-          ? vehicleOneWay
-          : vehicle;
+        ? serviceBucket(marking)
+        : roadBucket(surface, marking);
     const bd = decks.get(idx);
     if (bd) {
       addRibbon(
@@ -256,90 +332,98 @@ export function buildRoads(city, terrain, anisotropy = 8) {
   const group = new THREE.Group();
   group.name = "roads";
 
-  const roadMat = new THREE.MeshStandardMaterial({
-    map: makeRoadTexture(anisotropy),
-    bumpMap: makeRoadBump(anisotropy),
-    bumpScale: 0.9,
-    roughness: 0.93,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -4,
-  });
-  const roadMesh = new THREE.Mesh(ribbonGeometry(vehicle), roadMat);
-  roadMesh.receiveShadow = true;
-  roadMesh.name = "roads-vehicle";
-  group.add(roadMesh);
-
-  const oneWayMat = new THREE.MeshStandardMaterial({
-    map: makeRoadTexture(anisotropy, { centerLine: false }),
-    bumpMap: makeRoadBump(anisotropy),
-    bumpScale: 0.9,
-    roughness: 0.93,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -4,
-  });
-  const oneWayMesh = new THREE.Mesh(ribbonGeometry(vehicleOneWay), oneWayMat);
-  oneWayMesh.receiveShadow = true;
-  oneWayMesh.name = "roads-vehicle-oneway";
-  group.add(oneWayMesh);
-
-  const pathMat = new THREE.MeshStandardMaterial({
-    map: makePathTexture(anisotropy),
-    bumpMap: makePathBump(anisotropy),
-    bumpScale: 0.7,
-    roughness: 0.97,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -2,
-  });
-  const pathMesh = new THREE.Mesh(ribbonGeometry(paths), pathMat);
-  pathMesh.receiveShadow = true;
-  pathMesh.name = "roads-paths";
-  group.add(pathMesh);
-
-  const serviceMat = new THREE.MeshStandardMaterial({
-    map: makeRoadTexture(anisotropy),
-    bumpMap: makeRoadBump(anisotropy),
-    bumpScale: 0.9,
-    roughness: 0.92,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -4,
-    polygonOffsetUnits: -8,
-  });
-  const serviceMesh = new THREE.Mesh(ribbonGeometry(service), serviceMat);
-  serviceMesh.receiveShadow = true;
-  serviceMesh.renderOrder = 3;
-  serviceMesh.name = "roads-service";
-  group.add(serviceMesh);
-
-  const serviceOneWayMat = new THREE.MeshStandardMaterial({
-    map: makeRoadTexture(anisotropy, { centerLine: false }),
-    bumpMap: makeRoadBump(anisotropy),
-    bumpScale: 0.9,
-    roughness: 0.92,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -4,
-    polygonOffsetUnits: -8,
-  });
-  const serviceOneWayMesh = new THREE.Mesh(
-    ribbonGeometry(serviceOneWay),
-    serviceOneWayMat,
+  // One mesh per vehicle surface bucket: asphalt (with centre line / lane
+  // dividers), cobblestone and unpaved each get their own material.
+  let roadMat = null;
+  for (const b of roadBuckets.values()) {
+    if (!b.idx.length) continue;
+    let map, bumpMap;
+    if (b.surface === 1) {
+      ({ map, bumpMap } = makeCobbleMaps(anisotropy));
+    } else if (b.surface >= 2) {
+      ({ map, bumpMap } = makeUnpavedRoadMaps(anisotropy));
+    } else {
+      map = makeRoadTexture(anisotropy, {
+        centerLine: b.marking >= 1,
+        lanes: b.marking === 2 ? 4 : 2,
+      });
+      bumpMap = makeRoadBump(anisotropy);
+    }
+    const mat = new THREE.MeshStandardMaterial({
+      map,
+      bumpMap,
+      bumpScale: 0.9,
+      roughness: 0.93,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4,
+    });
+    const mesh = new THREE.Mesh(ribbonGeometry(b), mat);
+    mesh.receiveShadow = true;
+    mesh.name = `roads-vehicle-${b.surface}-${b.marking}`;
+    group.add(mesh);
+    if (!roadMat) roadMat = mat;
+  }
+  console.info(
+    `[roads] vehicle quads: ${[...roadBuckets.values()]
+      .map((b) => `s${b.surface}m${b.marking}=${b.idx.length / 6}`)
+      .join(" ")}`,
   );
-  serviceOneWayMesh.receiveShadow = true;
-  serviceOneWayMesh.renderOrder = 3;
-  serviceOneWayMesh.name = "roads-service-oneway";
-  group.add(serviceOneWayMesh);
+
+  // One mesh per path surface: concrete (footways + track grade1), gravel
+  // (track grade2) and dirt (track grade3/4).
+  const addPathMesh = (buf, variant, name) => {
+    if (!buf.idx.length) return null;
+    const mat = new THREE.MeshStandardMaterial({
+      map: makePathTexture(anisotropy, variant),
+      bumpMap: makePathBump(anisotropy, variant),
+      bumpScale: 0.7,
+      roughness: 0.97,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(ribbonGeometry(buf), mat);
+    mesh.receiveShadow = true;
+    mesh.name = name;
+    group.add(mesh);
+    return mesh;
+  };
+  const pathMat = addPathMesh(paths, "default", "roads-paths")?.material || null;
+  addPathMesh(pathGravel, "gravel", "roads-paths-gravel");
+  addPathMesh(pathDirt, "dirt", "roads-paths-dirt");
+  addPathMesh(pathSoft, "soft", "roads-paths-soft");
+  console.info(
+    `[roads] path quads: concrete=${paths.idx.length / 6} gravel=${pathGravel.idx.length / 6} ` +
+      `dirt=${pathDirt.idx.length / 6} soft=${pathSoft.idx.length / 6}`,
+  );
+
+  // Service roads: same marking logic as the other roads (default one lane =
+  // unmarked), but drawn last with a stronger polygon offset so they sit on
+  // top of the roads they branch from.
+  for (const [marking, buf] of serviceBuckets) {
+    if (!buf.idx.length) continue;
+    const mat = new THREE.MeshStandardMaterial({
+      map: makeRoadTexture(anisotropy, { centerLine: marking >= 1 }),
+      bumpMap: makeRoadBump(anisotropy),
+      bumpScale: 0.9,
+      roughness: 0.92,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -8,
+    });
+    const mesh = new THREE.Mesh(ribbonGeometry(buf), mat);
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 3;
+    mesh.name = `roads-service-${marking}`;
+    group.add(mesh);
+  }
 
   if (ballast.idx.length) {
     const railGroup = new THREE.Group();
@@ -406,7 +490,7 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     group.add(skirtMesh);
   }
 
-  const tunnels = buildTunnels(city, terrain, classes);
+  const tunnels = buildTunnels(city, terrain, classes, anisotropy);
   group.add(tunnels.group);
 
   const surfaceAt = makeRoadSurfaceAt(deckSegs, groundSegs);
@@ -420,7 +504,10 @@ export function buildRoads(city, terrain, anisotropy = 8) {
     tunnelExclusion: tunnels.isNearTunnel,
     tunnels,
     stats: {
-      roadTriangles: vehicle.idx.length / 3,
+      roadTriangles: [...roadBuckets.values()].reduce(
+        (n, b) => n + b.idx.length / 3,
+        0,
+      ),
       pathTriangles: paths.idx.length / 3,
       bridgeWays: decks.size,
       bridgeTriangles: concrete.idx.length / 3,

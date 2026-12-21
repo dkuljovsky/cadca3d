@@ -3,7 +3,7 @@
 
 import * as THREE from "three";
 import { pointInPoly, polyBBox } from "./geo.js";
-import { makeGrassTexture } from "./textures.js";
+import { makeGrassTexture } from "./textures/index.js";
 
 export function createTerrain(meta, buffer) {
   const t = meta.terrain;
@@ -86,7 +86,7 @@ export function paintTerrain(terrain, city, opts = {}) {
   for (const g of city.greens) {
     const t = city.meta.greenTypes[g.k];
     const b = BAKE[t];
-    if (b) bakeList.push({ p: g.p, rgb: lin(b.col), frac: b.frac });
+    if (b) bakeList.push({ p: g.p, rgb: lin(b.col), frac: b.frac, farm: t === "farmland", forest: t === "forest" });
     else if (t === "park" || t === "garden" || t === "grass" || t === "cemetery" || t === "orchard" || t === "pitch" || t === "landfill") overlayGreens.push(g.p);
   }
 
@@ -262,6 +262,53 @@ export function paintTerrain(terrain, city, opts = {}) {
   const span = Math.max(1, eMax - eMin);
   const spanBase = eMin + span * 0.18, invSpan = 1 / (span * 0.72);
 
+  // Forest interiors: a chamfer distance field from the forest edge lets the
+  // floor blend from the dark green rim into brown a few metres in
+  // (slowroads-style). Baked into the vertex colours, so it costs nothing at
+  // runtime.
+  const forestMask = new Uint8Array(N);
+  for (let k = 0; k < N; k++) {
+    const bi = bakeMask[k];
+    if (bi && bakeList[bi - 1].forest) forestMask[k] = 1;
+  }
+  const FAR = 1e6;
+  const edgeDist = new Float32Array(N);
+  for (let k = 0; k < N; k++) edgeDist[k] = forestMask[k] ? FAR : 0;
+  const D1 = 1, D2 = Math.SQRT2;
+  for (let j = 0; j < nz; j++) {
+    for (let i = 0; i < nx; i++) {
+      const k = j * nx + i;
+      let d = edgeDist[k];
+      if (i > 0 && edgeDist[k - 1] + D1 < d) d = edgeDist[k - 1] + D1;
+      if (j > 0) {
+        if (edgeDist[k - nx] + D1 < d) d = edgeDist[k - nx] + D1;
+        if (i > 0 && edgeDist[k - nx - 1] + D2 < d) d = edgeDist[k - nx - 1] + D2;
+        if (i < nx - 1 && edgeDist[k - nx + 1] + D2 < d) d = edgeDist[k - nx + 1] + D2;
+      }
+      edgeDist[k] = d;
+    }
+  }
+  for (let j = nz - 1; j >= 0; j--) {
+    for (let i = nx - 1; i >= 0; i--) {
+      const k = j * nx + i;
+      let d = edgeDist[k];
+      if (i < nx - 1 && edgeDist[k + 1] + D1 < d) d = edgeDist[k + 1] + D1;
+      if (j < nz - 1) {
+        if (edgeDist[k + nx] + D1 < d) d = edgeDist[k + nx] + D1;
+        if (i < nx - 1 && edgeDist[k + nx + 1] + D2 < d) d = edgeDist[k + nx + 1] + D2;
+        if (i > 0 && edgeDist[k + nx - 1] + D2 < d) d = edgeDist[k + nx - 1] + D2;
+      }
+      edgeDist[k] = d;
+    }
+  }
+  const cellM = (SX + SZ) * 0.5;
+  const FOREST_FLOOR = lin(0x725c3d); // brown forest floor under the canopy
+  const forestBlend = (k) => {
+    const t = Math.min(1, Math.max(0, (edgeDist[k] * cellM - 2) / 12));
+    return t * t * (3 - 2 * t);
+  };
+
+
   for (let j = 0; j < nz; j++) {
     const z = Z0 + j * SZ;
     for (let i = 0; i < nx; i++) {
@@ -320,16 +367,27 @@ export function paintTerrain(terrain, city, opts = {}) {
       // baked green areas (forest, farmland, meadow, scrub)
       const bi = bakeMask[k];
       if (bi) {
-        const col = bakeList[bi - 1].rgb, f = bakeList[bi - 1].frac;
-        r += (col[0] - r) * f; g += (col[1] - g) * f; b += (col[2] - b) * f;
+        const entry = bakeList[bi - 1];
+        let fr = entry.rgb[0], fg = entry.rgb[1], fb = entry.rgb[2];
+        if (entry.forest) {
+          // dark green rim blending into the brown floor a few metres in
+          const t = forestBlend(k);
+          fr += (FOREST_FLOOR[0] - fr) * t;
+          fg += (FOREST_FLOOR[1] - fg) * t;
+          fb += (FOREST_FLOOR[2] - fb) * t;
+        }
+        const f = entry.frac;
+        r += (fr - r) * f; g += (fg - g) * f; b += (fb - b) * f;
         const m = 0.92 + 0.16 * n2;
         r *= m; g *= m; b *= m;
       }
 
       // Land-cover raster (Copernicus/LCM): force green where the source says green.
       // Skip urban paved fabric (roads/yards inside mapped urban areas) so the city
-      // stays readable; OSM parks/forests/water are already handled above.
-      if (lcm && !paveMask[k]) {
+      // stays readable, and skip mapped forest: OSM already places it, and the
+      // override would wipe the forest-floor shading baked above.
+      const inForest = bi && bakeList[bi - 1].forest;
+      if (lcm && !paveMask[k] && !inForest) {
         const lc = lcm[k];
         if (lc) {
           let lr, lg, lb, lf;
@@ -355,10 +413,23 @@ export function paintTerrain(terrain, city, opts = {}) {
       colors[o] = r; colors[o + 1] = g; colors[o + 2] = b;
     }
   }
-  return { colors, pave: paveMask };
+
+  // Farmland mask for the ground shader: blends the field detail map in on
+  // top of the generic grass grain. The forest mask carries the same
+  // edge→interior blend used for the floor colour, so the litter texture only
+  // takes over inside the woods.
+  const farmMask = new Float32Array(N);
+  const forestMaskOut = new Float32Array(N);
+  for (let k = 0; k < N; k++) {
+    const bi = bakeMask[k];
+    if (!bi) continue;
+    if (bakeList[bi - 1].farm) farmMask[k] = 1;
+    else if (bakeList[bi - 1].forest) forestMaskOut[k] = forestBlend(k);
+  }
+  return { colors, pave: paveMask, farm: farmMask, forest: forestMaskOut };
 }
 
-export function buildTerrainMesh(terrain, colors, pave = null) {
+export function buildTerrainMesh(terrain, colors, pave = null, farm = null, forest = null) {
   const { nx, nz, heights, x0, z0, stepX, stepZ } = terrain;
   const count = nx * nz;
   const pos = new Float32Array(count * 3);
@@ -389,6 +460,8 @@ export function buildTerrainMesh(terrain, colors, pave = null) {
   geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   geo.setAttribute("aPave", new THREE.BufferAttribute(pave || new Float32Array(count), 1));
+  geo.setAttribute("aFarm", new THREE.BufferAttribute(farm || new Float32Array(count), 1));
+  geo.setAttribute("aForest", new THREE.BufferAttribute(forest || new Float32Array(count), 1));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
