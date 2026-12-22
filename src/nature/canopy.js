@@ -194,6 +194,11 @@ export async function buildForestCanopy(
     }
 
     for (let iz = z0; iz < z1; iz++) {
+      if (performance.now() - lastYield > 30) {
+        onProgress?.(Math.min(1, polygonsDone / totalForest));
+        await yieldToBrowser();
+        lastYield = performance.now();
+      }
       for (let ix = x0; ix < x1; ix++) {
         if (!occupied(ix, iz)) continue;
 
@@ -295,6 +300,12 @@ export async function buildForestCanopy(
 
   for (const c of chunks.values()) {
     if (!c.pos.length) continue;
+    // Turn the accumulated chunk arrays into GPU-ready geometry in slices so
+    // finalisation doesn't become one long blocking task.
+    if (performance.now() - lastYield > 20) {
+      await yieldToBrowser();
+      lastYield = performance.now();
+    }
 
     const geo = new THREE.BufferGeometry();
 

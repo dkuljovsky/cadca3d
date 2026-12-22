@@ -2,6 +2,7 @@
 // vertex colours.
 
 import { makeCanvas, canvasTex, speckle, mulberry, wrapBlotch } from "./core.js";
+import { createTimeSlicer } from "../coop.js";
 
 /**
  * Neutral grass ground texture, tiled every ~9 m and multiplied with the
@@ -9,8 +10,13 @@ import { makeCanvas, canvasTex, speckle, mulberry, wrapBlotch } from "./core.js"
  * dry patches and a little bare soil so meadows read as vegetation rather
  * than flat green paint. Kept light and low-saturation so the green comes
  * from the vertex colours.
+ *
+ * Async/cooperative: the drawing loops issue ~85k canvas strokes, which is a
+ * visible main-thread hitch at startup. Yielding between batches keeps the
+ * page responsive without changing the RNG sequence or the resulting pixels.
  */
-export function makeGrassTexture(anisotropy = 8) {
+export async function makeGrassTexture(anisotropy = 8) {
+  const slice = createTimeSlicer();
   const S = 1024;
   const rnd = mulberry(7319);
   const [c, ctx] = makeCanvas(S, S);
@@ -30,7 +36,7 @@ export function makeGrassTexture(anisotropy = 8) {
   };
 
   // soft tonal patches, drawn 3x3 so the tile wraps seamlessly
-  const blotch = (n, rMin, rMax, color, alpha) => {
+  const blotch = async (n, rMin, rMax, color, alpha) => {
     for (let i = 0; i < n; i++) {
       const px = rnd() * S, py = rnd() * S, r = rMin + rnd() * (rMax - rMin);
       for (let ty = -1; ty <= 1; ty++) {
@@ -43,12 +49,13 @@ export function makeGrassTexture(anisotropy = 8) {
           ctx.fillRect(x - r, y - r, r * 2, r * 2);
         }
       }
+      if ((i & 15) === 15) await slice();
     }
   };
-  blotch(120, 24, 100, "rgba(78,102,58,ALPHA)", 0.10);   // dark green clumps
-  blotch(90, 18, 70, "rgba(176,192,128,ALPHA)", 0.10);   // sunlit yellow-green
-  blotch(50, 8, 28, "rgba(124,112,82,ALPHA)", 0.07);     // dry/bare soil spots
-  blotch(64, 10, 40, "rgba(106,136,82,ALPHA)", 0.08);    // mid green variation
+  await blotch(120, 24, 100, "rgba(78,102,58,ALPHA)", 0.10);   // dark green clumps
+  await blotch(90, 18, 70, "rgba(176,192,128,ALPHA)", 0.10);   // sunlit yellow-green
+  await blotch(50, 8, 28, "rgba(124,112,82,ALPHA)", 0.07);     // dry/bare soil spots
+  await blotch(64, 10, 40, "rgba(106,136,82,ALPHA)", 0.08);    // mid green variation
 
   // ground shadow / thatch, mostly horizontal debris
   for (let i = 0; i < 10000; i++) {
@@ -64,6 +71,7 @@ export function makeGrassTexture(anisotropy = 8) {
       ctx.lineTo(xx + dx, yy + dy);
       ctx.stroke();
     });
+    if ((i & 255) === 255) await slice();
   }
 
   // clumped tufts: blades fan out from a shared root, which is what makes
@@ -89,6 +97,7 @@ export function makeGrassTexture(anisotropy = 8) {
         ctx.stroke();
       }
     });
+    if ((i & 7) === 7) await slice();
   }
 
   // coarser standalone blades so the pattern still reads a few metres away
@@ -107,6 +116,7 @@ export function makeGrassTexture(anisotropy = 8) {
       ctx.quadraticCurveTo(xx + lean * 0.4, yy - len * 0.6, xx + lean, yy - len);
       ctx.stroke();
     });
+    if ((i & 127) === 127) await slice();
   }
 
   // fine grass blades
@@ -137,6 +147,7 @@ export function makeGrassTexture(anisotropy = 8) {
         ctx.stroke();
       }
     });
+    if ((i & 255) === 255) await slice();
   }
 
   // tiny highlights / dry tips
@@ -144,6 +155,7 @@ export function makeGrassTexture(anisotropy = 8) {
     const x = rnd() * S, y = rnd() * S;
     ctx.fillStyle = `rgba(${170 + ((rnd() * 40) | 0)},${175 + ((rnd() * 45) | 0)},${90 + ((rnd() * 30) | 0)},${0.10 + rnd() * 0.12})`;
     ctx.fillRect(x, y, 1, 1 + rnd() * 2);
+    if ((i & 255) === 255) await slice();
   }
 
   // occasional tiny flowers / dry stalks
@@ -153,8 +165,10 @@ export function makeGrassTexture(anisotropy = 8) {
       ? "rgba(244,238,180,0.55)"
       : "rgba(250,250,250,0.45)";
     ctx.fillRect(x, y, 1.6, 1.6);
+    if ((i & 127) === 127) await slice();
   }
 
+  await slice();
   speckle(ctx, S, S, 6);
   return canvasTex(c, { anisotropy });
 }

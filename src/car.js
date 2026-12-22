@@ -658,32 +658,35 @@ export class ChaseCamera {
     const speed = car.speedMs;
     const k = (rate) => 1 - Math.exp(-dt * rate);
 
-    // direction the camera looks along: mix of heading and velocity direction
-    const velYaw = speed > 2 ? Math.atan2(car.velocity.x, car.velocity.z) : car.rotation;
+    // Direction the camera looks along: blend heading toward velocity direction
+    // smoothly (no hard speed threshold, which caused snaps around ~2 m/s).
+    const velYaw = Math.atan2(car.velocity.x, car.velocity.z);
     const dv = angDiff(velYaw, car.rotation);
-    const follow = car.u < -1 ? 0 : 0.55 * smooth(3, 14, speed);
+    const velTrust = smooth(1.5, 6, speed); // 0 when nearly stopped, 1 when moving
+    const reverseBlend = smooth(-0.5, 2.0, car.u); // 0 in reverse, 1 moving forward
+    const follow = 0.55 * smooth(3, 14, speed) * velTrust * reverseBlend;
     const targetYaw = car.rotation + dv * follow;
     if (!this.ready) {
       this.yaw = targetYaw;
       this.pos.copy(car.position);
       this.fov = this.baseFov;
     }
-    this.yaw += angDiff(targetYaw, this.yaw) * k(this.mode === "hood" ? 12 : 4.2);
+    this.yaw += angDiff(targetYaw, this.yaw) * k(this.mode === "hood" ? 10 : 3.2);
 
     const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
     let camPos, lookAt;
     if (this.mode === "hood") {
       const sn = Math.sin(car.rotation), cs = Math.cos(car.rotation);
       camPos = new THREE.Vector3(car.position.x + sn * 0.55 + cs * 0.38, car.position.y + 1.2 + car.bounce, car.position.z + cs * 0.55 - sn * 0.38);
-      lookAt = new THREE.Vector3(camPos.x + sy * 30, camPos.y - 0.4 - car.pitchS * 20 * 0 + Math.tan(car.pitchS) * 30, camPos.z + cy * 30);
+      lookAt = new THREE.Vector3(camPos.x + sy * 30, camPos.y - 0.4 + Math.tan(car.pitchS) * 30, camPos.z + cy * 30);
     } else {
       const dist = 6.4 + Math.min(speed, 45) * 0.045;
       const height = 2.15 + Math.min(speed, 45) * 0.012;
-      // the camera follows the car's position rigidly (no positional lag that
-      // shows up as the car sliding about) and only swings in yaw
-      this.pos.x = car.position.x;
-      this.pos.z = car.position.z;
-      this.pos.y += (car.position.y - this.pos.y) * (this.ready ? k(7) : 1);
+      // Smooth the anchor (including XZ) to avoid frame-to-frame snapping.
+      const posK = this.ready ? k(9) : 1;
+      this.pos.x += (car.position.x - this.pos.x) * posK;
+      this.pos.z += (car.position.z - this.pos.z) * posK;
+      this.pos.y += (car.position.y - this.pos.y) * (this.ready ? k(6) : 1);
       camPos = new THREE.Vector3(this.pos.x - sy * dist, this.pos.y + height, this.pos.z - cy * dist);
       lookAt = new THREE.Vector3(this.pos.x + sy * 7, this.pos.y + 1.1 + Math.min(speed, 40) * 0.01, this.pos.z + cy * 7);
       // keep above the ground / road / deck
@@ -692,8 +695,8 @@ export class ChaseCamera {
     }
 
     if (!this.ready) cam.position.copy(camPos);
-    else cam.position.lerp(camPos, this.mode === "hood" ? 1 : k(14));
-    this.look.copy(this.ready ? this.look.lerp(lookAt, k(10)) : lookAt);
+    else cam.position.lerp(camPos, this.mode === "hood" ? 1 : k(8));
+    this.look.copy(this.ready ? this.look.lerp(lookAt, k(7)) : lookAt);
     cam.up.set(0, 1, 0);
     cam.lookAt(this.look);
 

@@ -8,15 +8,15 @@ const tbuf = fs.readFileSync("public/data/terrain.bin").buffer;
 const lcmBuf = fs.readFileSync("public/data/lcm.bin");
 const lcm = new Uint8Array(lcmBuf.buffer, lcmBuf.byteOffset, lcmBuf.byteLength);
 
-const time = (label, fn) => {
+const time = async (label, fn) => {
   const t0 = performance.now();
-  const out = fn();
+  const out = await fn();
   console.log(label.padEnd(28), (performance.now() - t0).toFixed(0) + " ms");
   return out;
 };
 
-const terrain = time("createTerrain", () => createTerrain(city.meta, tbuf));
-time("smoothRoadBeds", () => smoothRoadBeds(terrain, city));
+const terrain = await time("createTerrain", () => createTerrain(city.meta, tbuf));
+await time("smoothRoadBeds", () => smoothRoadBeds(terrain, city));
 const summarise = (label, out) => {
   let mean = 0;
   for (let i = 0; i < out.colors.length; i++) mean += out.colors[i];
@@ -35,9 +35,9 @@ const summarise = (label, out) => {
 };
 summarise(
   "stats (no lcm)",
-  time("paintTerrain (no lcm)", () => paintTerrain(terrain, city, {})),
+  await time("paintTerrain (no lcm)", () => paintTerrain(terrain, city, {})),
 );
 summarise(
   "stats (lcm)",
-  time("paintTerrain (lcm)", () => paintTerrain(terrain, city, { lcm })),
+  await time("paintTerrain (lcm)", () => paintTerrain(terrain, city, { lcm })),
 );

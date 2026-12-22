@@ -7,8 +7,9 @@ import { addRibbon, subdivideFlat } from "../roads/index.js";
 import { makeAsphaltTexture } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 import { surfaceMesh } from "./surfaces.js";
+import { createTimeSlicer } from "../coop.js";
 
-export function buildBusStationAreas(city, terrain, anisotropy = 8) {
+export async function buildBusStationAreas(city, terrain, anisotropy = 8) {
   const items = (city.busStationAreas || []).map((p) => ({ p }));
   if (!items.length) return null;
   // plain tiling asphalt: the lane-marked road texture reads wrong when
@@ -22,7 +23,7 @@ export function buildBusStationAreas(city, terrain, anisotropy = 8) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
-  const mesh = surfaceMesh(items, terrain, 0.22, (x, z) => [x / 8, z / 8], mat, "bus-stations");
+  const mesh = await surfaceMesh(items, terrain, 0.22, (x, z) => [x / 8, z / 8], mat, "bus-stations");
   if (mesh) mesh.receiveShadow = true;
   return mesh;
 }
@@ -145,7 +146,8 @@ export function buildPlatforms(city, terrain) {
   return group;
 }
 
-export function buildCrossings(city, terrain, roadSurfaceAt = null) {
+export async function buildCrossings(city, terrain, roadSurfaceAt = null) {
+  const slice = createTimeSlicer();
   const pts = city.crossings || [];
   if (!pts.length) return null;
   const classes = city.meta?.roadClasses || [];
@@ -158,7 +160,9 @@ export function buildCrossings(city, terrain, roadSurfaceAt = null) {
     const seg={ax,az,bx,bz,hw};
     for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){ const k=i+","+j; let a=roadGrid.get(k); if(!a) roadGrid.set(k,(a=[])); a.push(seg); }
   };
+  let rCount = 0;
   for (const r of (city.roads || [])) {
+    if ((rCount++ & 7) === 0) await slice();
     const cls = classes[r.k]; if (!cls || PATH.has(cls.name)) continue;
     if (r.b > 0 || r.tu) continue; // skip bridge decks / tunnels
     const hw = (r.w || cls.width) / 2;
@@ -181,6 +185,7 @@ export function buildCrossings(city, terrain, roadSurfaceAt = null) {
   const out={pos:[],uv:[],idx:[]};
   let count=0;
   for (let i=0;i<pts.length;i++) {
+    if ((i & 7) === 7) await slice();
     const x=pts[i][0], z=pts[i][1];
     const hit = nearest(x,z);
     if(!hit) continue;
@@ -240,46 +245,96 @@ export function buildShelters(city, terrain) {
   const group = new THREE.Group();
   group.name = "shelters";
 
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0x9a9a96, roughness: 0.75, metalness: 0.2 });
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x7a7a78, roughness: 0.7, metalness: 0.25 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0xc8d8df, roughness: 0.2, metalness: 0.1, transparent: true, opacity: 0.45 });
-  const benchMat = new THREE.MeshStandardMaterial({ color: 0x7a5a3a, roughness: 0.9, metalness: 0.05 });
-
-  const n = items.length;
-  const roof = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, 0.12, 1.2), roofMat, n);
-  const post = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 2.0, 0.08), postMat, n * 4);
-  const back = new THREE.InstancedMesh(new THREE.BoxGeometry(2.2, 1.2, 0.04), glassMat, n);
-  const seat = new THREE.InstancedMesh(new THREE.BoxGeometry(1.4, 0.06, 0.32), benchMat, n);
-  for (const m of [roof, post, back, seat]) { m.castShadow = true; m.receiveShadow = true; }
+  // Bus-stop/public-transport shelters only (amenity=shelter + shelter_type=public_transport).
+  const pt = [];
+  const cabins = [];
+  for (const s of items) {
+    const t = String(s.t || "").toLowerCase();
+    if (t === "public_transport") pt.push(s);
+    else cabins.push(s); // forest/picnic/basic_hut/unknown -> wooden cabin
+  }
 
   const dummy = new THREE.Object3D();
-  for (let i = 0; i < n; i++) {
-    const s = items[i];
-    const y = terrain.heightAt(s.x, s.z);
-    const rot = hash01(i * 5.3 + s.x * 0.01) * Math.PI * 2;
-    const isPT = s.t === "pt";
-    const scaleZ = isPT ? 1 : 0.9;
-    const scaleX = isPT ? 1 : 0.85;
-    dummy.position.set(s.x, y + 2.1, s.z); dummy.rotation.set(0, rot, 0); dummy.scale.set(scaleX,1,scaleZ); dummy.updateMatrix(); roof.setMatrixAt(i, dummy.matrix);
-    const px = [ -1.05*scaleX, 1.05*scaleX, -1.05*scaleX, 1.05*scaleX ];
-    const pz = [ -0.48*scaleZ, -0.48*scaleZ, 0.48*scaleZ, 0.48*scaleZ ];
-    for (let p=0;p<4;p++){
-      const ox = Math.cos(rot)*px[p] - Math.sin(rot)*pz[p];
-      const oz = Math.sin(rot)*px[p] + Math.cos(rot)*pz[p];
-      dummy.position.set(s.x + ox, y + 1.0, s.z + oz); dummy.rotation.set(0,rot,0); dummy.scale.set(1,1,1); dummy.updateMatrix(); post.setMatrixAt(i*4+p, dummy.matrix);
+
+  if (pt.length) {
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x9a9a96, roughness: 0.75, metalness: 0.2 });
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x7a7a78, roughness: 0.7, metalness: 0.25 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0xc8d8df, roughness: 0.2, metalness: 0.1, transparent: true, opacity: 0.45 });
+    const benchMat = new THREE.MeshStandardMaterial({ color: 0x7a5a3a, roughness: 0.9, metalness: 0.05 });
+    const n = pt.length;
+    const roof = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, 0.12, 1.2), roofMat, n);
+    const post = new THREE.InstancedMesh(new THREE.BoxGeometry(0.08, 2.0, 0.08), postMat, n * 4);
+    const back = new THREE.InstancedMesh(new THREE.BoxGeometry(2.2, 1.2, 0.04), glassMat, n);
+    const seat = new THREE.InstancedMesh(new THREE.BoxGeometry(1.4, 0.06, 0.32), benchMat, n);
+    for (const m of [roof, post, back, seat]) { m.castShadow = true; m.receiveShadow = true; }
+    for (let i = 0; i < n; i++) {
+      const s = pt[i];
+      const y = terrain.heightAt(s.x, s.z);
+      const rot = hash01(i * 5.3 + s.x * 0.01) * Math.PI * 2;
+      const scaleZ = 1, scaleX = 1;
+      dummy.position.set(s.x, y + 2.1, s.z); dummy.rotation.set(0, rot, 0); dummy.scale.set(scaleX,1,scaleZ); dummy.updateMatrix(); roof.setMatrixAt(i, dummy.matrix);
+      const px = [ -1.05*scaleX, 1.05*scaleX, -1.05*scaleX, 1.05*scaleX ];
+      const pz = [ -0.48*scaleZ, -0.48*scaleZ, 0.48*scaleZ, 0.48*scaleZ ];
+      for (let p=0;p<4;p++){
+        const ox = Math.cos(rot)*px[p] - Math.sin(rot)*pz[p];
+        const oz = Math.sin(rot)*px[p] + Math.cos(rot)*pz[p];
+        dummy.position.set(s.x + ox, y + 1.0, s.z + oz); dummy.rotation.set(0,rot,0); dummy.scale.set(1,1,1); dummy.updateMatrix(); post.setMatrixAt(i*4+p, dummy.matrix);
+      }
+      const bx = Math.sin(rot) * (-0.5*scaleZ);
+      const bz = Math.cos(rot) * (-0.5*scaleZ);
+      dummy.position.set(s.x + bx, y + 1.25, s.z + bz); dummy.rotation.set(0,rot,0); dummy.scale.set(scaleX,1,1); dummy.updateMatrix(); back.setMatrixAt(i, dummy.matrix);
+      const sx = Math.sin(rot) * (-0.15*scaleZ);
+      const sz = Math.cos(rot) * (-0.15*scaleZ);
+      dummy.position.set(s.x + sx, y + 0.45, s.z + sz); dummy.rotation.set(0,rot,0); dummy.scale.set(scaleX,1,1); dummy.updateMatrix(); seat.setMatrixAt(i, dummy.matrix);
     }
-    const bx = Math.sin(rot) * (-0.5*scaleZ);
-    const bz = Math.cos(rot) * (-0.5*scaleZ);
-    dummy.position.set(s.x + bx, y + 1.25, s.z + bz); dummy.rotation.set(0,rot,0); dummy.scale.set(scaleX,1,1); dummy.updateMatrix(); back.setMatrixAt(i, dummy.matrix);
-    const sx = Math.sin(rot) * (-0.15*scaleZ);
-    const sz = Math.cos(rot) * (-0.15*scaleZ);
-    dummy.position.set(s.x + sx, y + 0.45, s.z + sz); dummy.rotation.set(0,rot,0); dummy.scale.set(scaleX,1,1); dummy.updateMatrix(); seat.setMatrixAt(i, dummy.matrix);
+    for (const m of [roof, post, back, seat]) { m.instanceMatrix.needsUpdate = true; group.add(m); }
   }
-  for (const m of [roof, post, back, seat]) { m.instanceMatrix.needsUpdate = true; group.add(m); }
+
+  if (cabins.length) {
+    // Simple wooden cabin for forest/picnic/basic shelters.
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5a3a, roughness: 0.95, metalness: 0.02 });
+    const woodDarkMat = new THREE.MeshStandardMaterial({ color: 0x5a3f28, roughness: 0.95, metalness: 0.02 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.95, metalness: 0.02 });
+    const n = cabins.length;
+    const floor = new THREE.InstancedMesh(new THREE.BoxGeometry(2.6, 0.12, 1.8), woodDarkMat, n);
+    const backWall = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, 1.5, 0.12), woodMat, n);
+    const leftWall = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.5, 1.6), woodMat, n);
+    const rightWall = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.5, 1.6), woodMat, n);
+    const roof = new THREE.InstancedMesh(new THREE.BoxGeometry(2.9, 0.14, 2.1), roofMat, n);
+    const beam = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 1.8, 0.14), woodDarkMat, n * 2);
+    for (const m of [floor, backWall, leftWall, rightWall, roof, beam]) { m.castShadow = true; m.receiveShadow = true; }
+
+    for (let i = 0; i < n; i++) {
+      const s = cabins[i];
+      const y = terrain.heightAt(s.x, s.z);
+      const rot = hash01(i * 7.1 + s.x * 0.02 + s.z * 0.02) * Math.PI * 2;
+      const place = (mesh, idx, ox, oy, oz, sx, sy, sz, rx = 0) => {
+        const wx = Math.cos(rot) * ox - Math.sin(rot) * oz;
+        const wz = Math.sin(rot) * ox + Math.cos(rot) * oz;
+        dummy.position.set(s.x + wx, y + oy, s.z + wz);
+        dummy.rotation.set(rx, rot, 0);
+        dummy.scale.set(sx, sy, sz);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(idx, dummy.matrix);
+      };
+
+      place(floor, i, 0, 0.06, 0, 1, 1, 1);
+      place(backWall, i, 0, 0.87, -0.74, 1, 1, 1);
+      place(leftWall, i, -1.14, 0.87, 0, 1, 1, 1);
+      place(rightWall, i, 1.14, 0.87, 0, 1, 1, 1);
+      place(roof, i, 0, 1.78, 0, 1, 1, 1, 0.12); // slight pitch
+      place(beam, i * 2, -1.05, 0.9, 0.78, 1, 1, 1);
+      place(beam, i * 2 + 1, 1.05, 0.9, 0.78, 1, 1, 1);
+    }
+    for (const m of [floor, backWall, leftWall, rightWall, roof, beam]) { m.instanceMatrix.needsUpdate = true; group.add(m); }
+  }
+
   return group;
 }
 
-export function buildBusStops(city, terrain) {
+
+export async function buildBusStops(city, terrain) {
+  const slice = createTimeSlicer();
   const stops = city.busStops || [];
   if (!stops.length) return null;
   const group = new THREE.Group();
@@ -296,7 +351,9 @@ export function buildBusStops(city, terrain) {
     const seg={ax,az,bx,bz,hw};
     for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){ const k=i+","+j; let a=roadGrid.get(k); if(!a) roadGrid.set(k,(a=[])); a.push(seg); }
   };
+  let rCount = 0;
   for (const r of (city.roads || [])) {
+    if ((rCount++ & 7) === 0) await slice();
     const cls = roadClasses[r.k]; if (!cls || PATH.has(cls.name)) continue;
     if (r.b > 0 || r.tu) continue;
     const hw = (r.w || cls.width) / 2;
@@ -370,6 +427,7 @@ export function buildBusStops(city, terrain) {
   };
 
   for (let i = 0; i < stops.length; i++) {
+    if ((i & 7) === 7) await slice();
     const s = stops[i];
     const y = terrain.heightAt(s.x, s.z);
     const { rot } = stopOrient(s, i);
@@ -379,16 +437,16 @@ export function buildBusStops(city, terrain) {
   }
   for (const m of [poleMesh,signMesh,faceMesh]) { m.instanceMatrix.needsUpdate = true; group.add(m); }
 
-  const place = (mesh, arr, fn) => {
-    for (let j=0;j<arr.length;j++){ const i=arr[j]; const s=stops[i]; const y=terrain.heightAt(s.x,s.z); const o=stopOrient(s,i); fn(dummy, s, y, o.rot, o); dummy.updateMatrix(); mesh.setMatrixAt(j,dummy.matrix); }
+  const place = async (mesh, arr, fn) => {
+    for (let j=0;j<arr.length;j++){ if ((j & 15) === 15) await slice(); const i=arr[j]; const s=stops[i]; const y=terrain.heightAt(s.x,s.z); const o=stopOrient(s,i); fn(dummy, s, y, o.rot, o); dummy.updateMatrix(); mesh.setMatrixAt(j,dummy.matrix); }
     mesh.instanceMatrix.needsUpdate = true; group.add(mesh);
   };
-  place(shelterRoof, shelterIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9, y+2.1, s.z + Math.sin(rot)*0.9); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
-  place(shelterWall, shelterIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9 + Math.sin(rot)*0.5, y+1.05, s.z + Math.sin(rot)*0.9 + Math.cos(rot)*0.5); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
-  place(shelterSide, shelterIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*1.95, y+1.05, s.z + Math.sin(rot)*1.95); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
-  place(benchSeat, benchIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9, y+0.45, s.z + Math.sin(rot)*0.9); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
-  place(benchLeg1, benchIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9 - Math.sin(rot)*0.4, y+0.21, s.z + Math.sin(rot)*0.9 - Math.cos(rot)*0.4); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
-  place(benchLeg2, benchIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9 + Math.sin(rot)*0.4, y+0.21, s.z + Math.sin(rot)*0.9 + Math.cos(rot)*0.4); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
+  await place(shelterRoof, shelterIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9, y+2.1, s.z + Math.sin(rot)*0.9); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
+  await place(shelterWall, shelterIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9 + Math.sin(rot)*0.5, y+1.05, s.z + Math.sin(rot)*0.9 + Math.cos(rot)*0.5); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
+  await place(shelterSide, shelterIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*1.95, y+1.05, s.z + Math.sin(rot)*1.95); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
+  await place(benchSeat, benchIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9, y+0.45, s.z + Math.sin(rot)*0.9); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
+  await place(benchLeg1, benchIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9 - Math.sin(rot)*0.4, y+0.21, s.z + Math.sin(rot)*0.9 - Math.cos(rot)*0.4); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
+  await place(benchLeg2, benchIdx, (d,s,y,rot)=>{ d.position.set(s.x - Math.cos(rot)*0.9 + Math.sin(rot)*0.4, y+0.21, s.z + Math.sin(rot)*0.9 + Math.cos(rot)*0.4); d.rotation.set(0,rot,0); d.scale.set(1,1,1); });
 
   return group;
 }

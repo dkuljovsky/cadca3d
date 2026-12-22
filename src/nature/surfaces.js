@@ -4,19 +4,23 @@ import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
 import { makeParkingTexture, makePathTexture, makePathBump } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
+import { createTimeSlicer } from "../coop.js";
 
 // ------------------------------------------------------------------ parking lots & paved squares
 
 const STALL_W = 2.7;   // metres per parking bay (texture tile width)
 const PARK_TILE = 12.2; // bay 5.2 m + drive aisle 7.0 m (texture tile height)
 
-export function surfaceMesh(items, terrain, yOff, uvFn, mat, name) {
+export async function surfaceMesh(items, terrain, yOff, uvFn, mat, name) {
+  const slice = createTimeSlicer();
   const pos = [], uv = [], col = [], idx = [];
   const c = new THREE.Color();
   let count = 0;
   const MAX_EDGE = 6; // subdivide so surface follows terrain curvature
 
-  for (const item of items) {
+  for (let itemIdx = 0; itemIdx < items.length; itemIdx++) {
+    if ((itemIdx & 7) === 7) await slice();
+    const item = items[itemIdx];
     const p = item.p || item;
     if (Math.abs(ringArea(p)) < 20) continue;
     const tri = triangulateRing(p);
@@ -93,7 +97,7 @@ export function surfaceMesh(items, terrain, yOff, uvFn, mat, name) {
 }
 
 /** Parking lots (marked bays) and paved pedestrian squares draped on the terrain. */
-export function buildSurfaces(city, terrain, anisotropy = 8) {
+export async function buildSurfaces(city, terrain, anisotropy = 8) {
   const group = new THREE.Group();
   group.name = "surfaces";
 
@@ -111,7 +115,7 @@ export function buildSurfaces(city, terrain, anisotropy = 8) {
   });
 
   if (city.parkings && city.parkings.length) {
-    const mesh = surfaceMesh(
+    const mesh = await surfaceMesh(
       city.parkings, terrain, 0.2,
       (x, z, lot) => {
         const a = lot.a || 0, ca = Math.cos(a), sa = Math.sin(a);
@@ -126,7 +130,7 @@ export function buildSurfaces(city, terrain, anisotropy = 8) {
   if (city.paved && city.paved.length) {
     // pedestrian squares are highway=pedestrian area=yes: same sett paving
     // as the pedestrian ribbons
-    const mesh = surfaceMesh(
+    const mesh = await surfaceMesh(
       city.paved, terrain, 0.2,
       (x, z) => [x / 3, z / 3],
       surfMat(makePathTexture(anisotropy, "cobble"), makePathBump(anisotropy, "cobble")),

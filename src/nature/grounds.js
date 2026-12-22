@@ -4,8 +4,10 @@
 import * as THREE from "three";
 import { pointInPoly, ringArea, hash01 } from "../geo.js";
 import { triangulateRing, mulberry32, distToSegSq } from "./util.js";
+import { createTimeSlicer } from "../coop.js";
 
-export function buildCemeteries(city, terrain) {
+export async function buildCemeteries(city, terrain) {
+  const slice = createTimeSlicer();
   const types = city.meta.greenTypes || [];
   const cemeteries = (city.greens || []).filter((g) => types[g.k] === "cemetery");
   if (!cemeteries.length) return null;
@@ -48,13 +50,16 @@ export function buildCemeteries(city, terrain) {
 
   const stones = [];
   for (let ci = 0; ci < cemeteries.length; ci++) {
+    await slice();
     const p = cemeteries[ci].p;
     // bbox
     let minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity;
     for (let i=0;i<p.length;i+=2){ const x=p[i], z=p[i+1]; if(x<minX)minX=x; if(x>maxX)maxX=x; if(z<minZ)minZ=z; if(z>maxZ)maxZ=z; }
     const rng = mulberry32(ci * 9173 + 42);
     const spacing = 2.6;
+    let col = 0;
     for (let x = minX + 1.2; x <= maxX - 1.2; x += spacing) {
+      if ((col++ & 3) === 3) await slice();
       for (let z = minZ + 1.2; z <= maxZ - 1.2; z += spacing) {
         const jx = x + (rng() - 0.5) * 0.9;
         const jz = z + (rng() - 0.5) * 0.9;
@@ -94,9 +99,10 @@ export function buildCemeteries(city, terrain) {
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
 
-  const place = (mesh, list, scaleFn, yFn, colorize=true) => {
+  const place = async (mesh, list, scaleFn, yFn, colorize=true) => {
     if (!list.length) return;
     for (let i=0;i<list.length;i++){
+      if ((i & 1023) === 1023) await slice();
       const s=list[i];
       const y = terrain.heightAt(s.x, s.z);
       const sc = scaleFn(s);
@@ -114,10 +120,10 @@ export function buildCemeteries(city, terrain) {
     group.add(mesh);
   };
 
-  place(baseMesh, stones, (s)=>[s.w*1.2, 0.08, s.t*2.2], ()=>0.04, false);
-  place(slabMesh, slabs, (s)=>[s.w, s.h, s.t], (s)=>0.08 + s.h/2, true);
-  place(crossVMesh, crossesV, (s)=>[s.w*0.55, s.h*1.15, s.t], (s)=>0.08 + (s.h*1.15)/2, true);
-  place(crossHMesh, crossesH, (s)=>[s.w*1.0, s.w*0.28, s.t], (s)=>0.08 + s.h*0.78, true);
+  await place(baseMesh, stones, (s)=>[s.w*1.2, 0.08, s.t*2.2], ()=>0.04, false);
+  await place(slabMesh, slabs, (s)=>[s.w, s.h, s.t], (s)=>0.08 + s.h/2, true);
+  await place(crossVMesh, crossesV, (s)=>[s.w*0.55, s.h*1.15, s.t], (s)=>0.08 + (s.h*1.15)/2, true);
+  await place(crossHMesh, crossesH, (s)=>[s.w*1.0, s.w*0.28, s.t], (s)=>0.08 + s.h*0.78, true);
 
   group.userData.count = stones.length;
   return group;

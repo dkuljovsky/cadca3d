@@ -1,7 +1,9 @@
 // Street lamps along roads tagged lit=yes: instanced posts with an arm over
-// the carriageway, a glowing head and an additive light pool on the road
-// surface. Switched on at dusk via userData.setNight() from the time-of-day
-// presets (real per-lamp lights would be hundreds of draw calls).
+// the carriageway, a glowing head, a warm halo sprite and an additive light
+// pool on the road surface. A small fixed pool of PointLights follows the
+// nearest lamps (updated every frame), giving real local illumination on the
+// road, pavements, walls and vehicles without hundreds of draw calls / lights.
+// Switched on at dusk via userData.setNight() from the time-of-day presets.
 
 import * as THREE from "three";
 
@@ -10,6 +12,17 @@ const MAX_LAMPS = 1600;
 const POLE_H = 6.6;
 const ARM_LEN = 1.6;
 
+// Dynamic local lights: only the nearest few are active, repositioned to the
+// closest lamps each frame. Their cutoff keeps distant lamps at zero.
+const DEFAULT_LIGHTS = 8;
+const LIGHT_RANGE = 42;
+const LIGHT_INTENSITY = 42; // candela (physical units)
+const LIGHT_DECAY = 1.9;
+const LIGHT_COLOR = 0xffce9a;
+const LIGHT_Y_OFFSET = POLE_H - 0.5;
+
+const HALO_SIZE = 0.85; // world-space diameter of the glow sprite (metres)
+
 function makePoolTexture() {
   const S = 128;
   const c = document.createElement("canvas");
@@ -17,8 +30,9 @@ function makePoolTexture() {
   c.height = S;
   const ctx = c.getContext("2d");
   const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
-  g.addColorStop(0, "rgba(255,214,150,0.95)");
-  g.addColorStop(0.45, "rgba(255,200,130,0.38)");
+  g.addColorStop(0, "rgba(255,230,185,0.85)");
+  g.addColorStop(0.28, "rgba(255,214,155,0.55)");
+  g.addColorStop(0.62, "rgba(255,196,130,0.18)");
   g.addColorStop(1, "rgba(255,190,120,0)");
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, S, S);
@@ -27,9 +41,46 @@ function makePoolTexture() {
   return t;
 }
 
+const haloVertexShader = /* glsl */ `
+  uniform float uProjScale;
+  attribute float aSize;
+  varying float vFade;
+
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    float depth = max(-mv.z, 0.5);
+    gl_PointSize = clamp(aSize * uProjScale / depth, 2.0, 180.0);
+    // Fade a little in the last few metres so a lamp right overhead does not
+    // become a huge solid disc.
+    vFade = smoothstep(1.5, 5.0, depth);
+  }
+`;
+
+const haloFragmentShader = /* glsl */ `
+  uniform float uNight;
+  varying float vFade;
+
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 > 1.0) discard;
+    float core = exp(-r2 * 8.5);
+    float halo = exp(-r2 * 3.0) * 0.16;
+    float edge = 1.0 - smoothstep(0.72, 1.0, r2);
+    float shape = (core + halo) * edge / 1.16;
+    vec3 col = vec3(1.0, 0.78, 0.48) * (shape * 0.9 * uNight * vFade);
+    gl_FragColor = vec4(col, 1.0);
+
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
 export function buildStreetLights(city, terrain, opts = {}) {
   const roadAt = opts.roadAt || null;
   const offRoad = opts.offRoad || null;
+  const lightSlots = Math.max(1, Math.min(12, opts.lightCount ?? DEFAULT_LIGHTS));
   const classes = city.meta?.roadClasses || [];
   // ---- lamp positions: evenly spaced along every lit road, sides alternating
   const lamps = [];
@@ -105,17 +156,21 @@ export function buildStreetLights(city, terrain, opts = {}) {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -6,
-    polygonOffsetUnits: -12,
+    polygonOffsetFactor: -8,
+    polygonOffsetUnits: -16,
   });
 
   const poles = new THREE.InstancedMesh(poleGeo, poleMat, n);
   const arms = new THREE.InstancedMesh(armGeo, poleMat, n);
   const heads = new THREE.InstancedMesh(headGeo, headMat, n);
-  const poolGeo = new THREE.CircleGeometry(3.4, 18);
+  const poolGeo = new THREE.CircleGeometry(4.6, 24);
   poolGeo.rotateX(-Math.PI / 2);
   const pools = new THREE.InstancedMesh(poolGeo, poolMat, n);
   pools.renderOrder = 6;
+
+  // Per-lamp world positions for the head halo sprites and dynamic lights.
+  const haloPositions = new Float32Array(n * 3);
+  const haloMeters = new Float32Array(n);
 
   const dummy = new THREE.Object3D();
   for (let i = 0; i < n; i++) {
@@ -129,11 +184,20 @@ export function buildStreetLights(city, terrain, opts = {}) {
     poles.setMatrixAt(i, dummy.matrix);
     arms.setMatrixAt(i, dummy.matrix);
     heads.setMatrixAt(i, dummy.matrix);
-    // pool centred under the lamp head, on the road surface
+
     const hx = L.x + L.dirX * ARM_LEN,
       hz = L.z + L.dirZ * ARM_LEN;
+    L.lx = hx;
+    L.ly = base + LIGHT_Y_OFFSET;
+    L.lz = hz;
+    haloPositions[i * 3] = hx;
+    haloPositions[i * 3 + 1] = base + POLE_H - 0.18;
+    haloPositions[i * 3 + 2] = hz;
+    haloMeters[i] = HALO_SIZE;
+
+    // pool centred under the lamp head, on the road surface
     const ry = roadAt ? roadAt(hx, hz, 9999) : -Infinity;
-    const py = (ry > -Infinity ? ry : terrain.heightAt(hx, hz)) + 0.05;
+    const py = (ry > -Infinity ? ry : terrain.heightAt(hx, hz)) + 0.06;
     dummy.position.set(hx, py, hz);
     dummy.rotation.set(0, 0, 0);
     dummy.updateMatrix();
@@ -145,12 +209,99 @@ export function buildStreetLights(city, terrain, opts = {}) {
     group.add(m);
   }
 
+  // ---- glowing halo sprites at the lamp heads (additive, depth-tested)
+  const haloGeo = new THREE.BufferGeometry();
+  haloGeo.setAttribute("position", new THREE.BufferAttribute(haloPositions, 3));
+  haloGeo.setAttribute("aSize", new THREE.BufferAttribute(haloMeters, 1));
+  haloGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(-600, 440, 400), 4000);
+  const haloUniforms = {
+    uNight: { value: 0 },
+    uProjScale: { value: 1200 },
+  };
+  const haloMat = new THREE.ShaderMaterial({
+    name: "LampHaloShader",
+    uniforms: haloUniforms,
+    vertexShader: haloVertexShader,
+    fragmentShader: haloFragmentShader,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.AdditiveBlending,
+    toneMapped: true,
+    fog: false,
+  });
+  const halos = new THREE.Points(haloGeo, haloMat);
+  halos.name = "lamp-halos";
+  halos.frustumCulled = false;
+  halos.renderOrder = 5;
+  group.add(halos);
+
+  // ---- fixed pool of local lights following the nearest lamps
+  const localLights = [];
+  for (let i = 0; i < lightSlots; i++) {
+    const light = new THREE.PointLight(
+      LIGHT_COLOR,
+      0,
+      LIGHT_RANGE,
+      LIGHT_DECAY,
+    );
+    light.position.set(0, -10000, 0);
+    light.castShadow = false;
+    group.add(light);
+    localLights.push(light);
+  }
+  const nearestIdx = new Int32Array(lightSlots);
+  const nearestD2 = new Float64Array(lightSlots);
+  const range2 = LIGHT_RANGE * LIGHT_RANGE;
+  let nightLevel = 0;
+
   group.userData.count = n;
   group.userData.setNight = (v) => {
     const k = Math.max(0, Math.min(1, v));
-    headMat.emissiveIntensity = k * 1.6;
-    poolMat.opacity = k * 0.45;
+    nightLevel = k;
+    headMat.emissiveIntensity = k * 1.9;
+    poolMat.opacity = k * 0.4;
     pools.visible = k > 0.01;
+    haloUniforms.uNight.value = k;
+    halos.visible = k > 0.01;
+    if (k <= 0.001) for (const light of localLights) light.intensity = 0;
+  };
+  // Called every frame from the main loop: camera position + viewport/projection
+  // info used to size the head halos in physical pixels.
+  group.userData.update = (camPos, viewportHeightPx, projectionY) => {
+    haloUniforms.uProjScale.value = viewportHeightPx * projectionY * 0.5;
+    if (nightLevel <= 0.001) return;
+
+    nearestIdx.fill(-1);
+    nearestD2.fill(range2);
+    const last = lightSlots - 1;
+    for (let i = 0; i < n; i++) {
+      const L = lamps[i];
+      const dx = L.lx - camPos.x,
+        dy = L.ly - camPos.y,
+        dz = L.lz - camPos.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= nearestD2[last]) continue;
+      let j = last;
+      while (j > 0 && d2 < nearestD2[j - 1]) {
+        nearestD2[j] = nearestD2[j - 1];
+        nearestIdx[j] = nearestIdx[j - 1];
+        j--;
+      }
+      nearestD2[j] = d2;
+      nearestIdx[j] = i;
+    }
+    for (let j = 0; j < lightSlots; j++) {
+      const light = localLights[j];
+      const idx = nearestIdx[j];
+      if (idx < 0) {
+        light.intensity = 0;
+        continue;
+      }
+      const L = lamps[idx];
+      light.position.set(L.lx, L.ly, L.lz);
+      light.intensity = nightLevel * LIGHT_INTENSITY;
+    }
   };
   return group;
 }

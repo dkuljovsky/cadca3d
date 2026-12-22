@@ -7,6 +7,7 @@
 // Local times (real sunrise 05:07, solar noon 12:41, sunset 20:16):
 // Day 14:00, Sunset 19:45 (golden hour, 31 min before sunset),
 // Night 23:30, Sunrise 05:38 (golden hour, 31 min after sunrise).
+// `stars` is the star-field visibility for each preset (0 = hidden).
 
 export const TIMES = [
   {
@@ -27,6 +28,7 @@ export const TIMES = [
     rayleigh: 1.65,
     turbidity: 4.8,
     lamp: 0,
+    stars: 0,
   },
   {
     name: "Sunset",
@@ -46,25 +48,27 @@ export const TIMES = [
     rayleigh: 2.2,
     turbidity: 8,
     lamp: 0.6,
+    stars: 0.42, // faint dusk: only the brighter stars, away from the sun
   },
   {
     name: "Night",
     at: "2026-05-15T21:30:00Z", // 23:30 CEST, sun 19.7° below the horizon
-    sun: 0.1,
+    sun: 0.06,
     sunCol: 0x9fb6ff,
-    hemi: 0.5,
-    hemiSky: 0x3a5188,
-    hemiGround: 0x1a2233,
-    amb: 0.32,
+    hemi: 0.22,
+    hemiSky: 0x2c3d66,
+    hemiGround: 0x0f1520,
+    amb: 0.13,
     ambCol: 0x8ea4d8,
-    fog: 0x101827,
+    fog: 0x0b1220,
     fogD: 0.00034,
-    emissive: 0.85,
-    treeEmissive: 0.04,
+    emissive: 0.9,
+    treeEmissive: 0.025,
     exposure: 1.0,
     rayleigh: 0.9,
     turbidity: 2,
     lamp: 1,
+    stars: 1,
   },
   {
     name: "Sunrise",
@@ -84,5 +88,6 @@ export const TIMES = [
     rayleigh: 1.8,
     turbidity: 7.5,
     lamp: 0.5,
+    stars: 0,
   },
 ];

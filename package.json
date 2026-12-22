@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "fetch": "node scripts/fetch-city.mjs",
-    "trees": "node scripts/extract-trees.mjs"
+    "trees": "node scripts/extract-trees.mjs .cache/vegetation.glb public/models/trees.glb --season summer"
   },
   "dependencies": {
     "three": "^0.187.0"

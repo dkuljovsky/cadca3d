@@ -4,6 +4,7 @@
 import * as THREE from "three";
 import { pointInPoly, polyBBox } from "./geo.js";
 import { makeGrassTexture } from "./textures/index.js";
+import { createTimeSlicer } from "./coop.js";
 
 export function createTerrain(meta, buffer) {
   const t = meta.terrain;
@@ -122,7 +123,8 @@ function fillRing(nx, nz, X0, Z0, SX, SZ, p, mark) {
   }
 }
 
-export function paintTerrain(terrain, city, opts = {}) {
+export async function paintTerrain(terrain, city, opts = {}) {
+  const slice = createTimeSlicer();
   const lcm = opts.lcm || null;
   const { nx, nz, heights } = terrain;
   const { x0: X0, z0: Z0, stepX: SX, stepZ: SZ } = terrain;
@@ -154,24 +156,28 @@ export function paintTerrain(terrain, city, opts = {}) {
   // vertices instead costs seconds at 1024².) The first polygon in OSM/bake
   // order that contains a vertex wins, matching the old per-vertex pass.
   const urbanMask = new Uint8Array(N);
-  for (const p of city.urban || []) {
-    fillRing(nx, nz, X0, Z0, SX, SZ, p, (k) => {
+  const urban = city.urban || [];
+  for (let ui = 0; ui < urban.length; ui++) {
+    fillRing(nx, nz, X0, Z0, SX, SZ, urban[ui], (k) => {
       urbanMask[k] = 1;
     });
+    if ((ui & 7) === 7) await slice();
   }
   const bakeMask = new Int16Array(N);
   for (let pi = 0; pi < bakeList.length; pi++) {
     fillRing(nx, nz, X0, Z0, SX, SZ, bakeList[pi].p, (k) => {
       if (!bakeMask[k]) bakeMask[k] = pi + 1;
     });
+    if ((pi & 15) === 15) await slice();
   }
   // Overlay greens (parks/gardens/grass/pitches/cemetery/orchard): keep terrain from
   // being painted as pavement under them so grass reads through.
   const overlayMask = new Uint8Array(N);
-  for (const p of overlayGreens) {
-    fillRing(nx, nz, X0, Z0, SX, SZ, p, (k) => {
+  for (let oi = 0; oi < overlayGreens.length; oi++) {
+    fillRing(nx, nz, X0, Z0, SX, SZ, overlayGreens[oi], (k) => {
       overlayMask[k] = 1;
     });
+    if ((oi & 15) === 15) await slice();
   }
 
   // River / pond beds: painted silty/muddy so the carved channels read as
@@ -182,6 +188,7 @@ export function paintTerrain(terrain, city, opts = {}) {
     fillRing(nx, nz, X0, Z0, SX, SZ, waters[wi], (k) => {
       if (!waterMask[k]) waterMask[k] = wi + 1;
     });
+    if ((wi & 3) === 3) await slice();
   }
 
   // ---- built-up paving: the land between buildings is hard-surfaced, not lawn.
@@ -227,11 +234,13 @@ export function paintTerrain(terrain, city, opts = {}) {
   for (let bi = 0; bi < bld.length; bi++) {
     const bb = polyBBox(bld[bi].p);
     bldBoxes[bi] = bb;
+    if ((bi & 255) === 255) await slice();
     if (bb.maxX + PAVE_R_URBAN < X0 || bb.minX - PAVE_R_URBAN > T_MAX_X) continue;
     if (bb.maxZ + PAVE_R_URBAN < Z0 || bb.minZ - PAVE_R_URBAN > T_MAX_Z) continue;
     near.push(bi);
   }
   for (let n = 0; n < near.length; n++) {
+    if ((n & 15) === 0) await slice();
     const bi = near[n], bb = bldBoxes[bi];
     const i0 = iMin(bb.minX - PAVE_R_URBAN), i1 = iMax(bb.maxX + PAVE_R_URBAN);
     const j0 = jMin(bb.minZ - PAVE_R_URBAN), j1 = jMax(bb.maxZ + PAVE_R_URBAN);
@@ -258,9 +267,14 @@ export function paintTerrain(terrain, city, opts = {}) {
   // wherever Copernicus says tree cover / grass / scrub the ground stays natural instead of
   // being paved just because a building is nearby. (Cells classified built-up stay paved.)
   if (lcm) {
-    for (let k = 0; k < N; k++) {
-      const lc = lcm[k];
-      if (lc >= 1 && lc <= 3) paveMask[k] = 0;
+    const STEP = 65536;
+    for (let k0 = 0; k0 < N; k0 += STEP) {
+      const k1 = Math.min(N, k0 + STEP);
+      for (let k = k0; k < k1; k++) {
+        const lc = lcm[k];
+        if (lc >= 1 && lc <= 3) paveMask[k] = 0;
+      }
+      await slice();
     }
   }
 
@@ -297,13 +311,21 @@ export function paintTerrain(terrain, city, opts = {}) {
   // (slowroads-style). Baked into the vertex colours, so it costs nothing at
   // runtime.
   const forestMask = new Uint8Array(N);
-  for (let k = 0; k < N; k++) {
-    const bi = bakeMask[k];
-    if (bi && bakeList[bi - 1].forest) forestMask[k] = 1;
+  for (let k0 = 0; k0 < N; k0 += 65536) {
+    const k1 = Math.min(N, k0 + 65536);
+    for (let k = k0; k < k1; k++) {
+      const bi = bakeMask[k];
+      if (bi && bakeList[bi - 1].forest) forestMask[k] = 1;
+    }
+    await slice();
   }
   const FAR = 1e6;
   const edgeDist = new Float32Array(N);
-  for (let k = 0; k < N; k++) edgeDist[k] = forestMask[k] ? FAR : 0;
+  for (let k0 = 0; k0 < N; k0 += 65536) {
+    const k1 = Math.min(N, k0 + 65536);
+    for (let k = k0; k < k1; k++) edgeDist[k] = forestMask[k] ? FAR : 0;
+    await slice();
+  }
   const D1 = 1, D2 = Math.SQRT2;
   for (let j = 0; j < nz; j++) {
     for (let i = 0; i < nx; i++) {
@@ -317,6 +339,7 @@ export function paintTerrain(terrain, city, opts = {}) {
       }
       edgeDist[k] = d;
     }
+    if ((j & 7) === 7) await slice();
   }
   for (let j = nz - 1; j >= 0; j--) {
     for (let i = nx - 1; i >= 0; i--) {
@@ -330,6 +353,7 @@ export function paintTerrain(terrain, city, opts = {}) {
       }
       edgeDist[k] = d;
     }
+    if ((j & 7) === 7) await slice();
   }
   const cellM = (SX + SZ) * 0.5;
   const FOREST_FLOOR = lin(0x725c3d); // brown forest floor under the canopy
@@ -442,6 +466,7 @@ export function paintTerrain(terrain, city, opts = {}) {
       const o = k * 3;
       colors[o] = r; colors[o + 1] = g; colors[o + 2] = b;
     }
+    if ((j & 7) === 7) await slice();
   }
 
   // Farmland mask for the ground shader: blends the field detail map in on
@@ -451,12 +476,16 @@ export function paintTerrain(terrain, city, opts = {}) {
   const farmMask = new Float32Array(N);
   const forestMaskOut = new Float32Array(N);
   const landfillMask = new Float32Array(N);
-  for (let k = 0; k < N; k++) {
-    const bi = bakeMask[k];
-    if (!bi) continue;
-    if (bakeList[bi - 1].farm) farmMask[k] = 1;
-    else if (bakeList[bi - 1].forest) forestMaskOut[k] = forestBlend(k);
-    else if (bakeList[bi - 1].landfill) landfillMask[k] = 1;
+  for (let k0 = 0; k0 < N; k0 += 65536) {
+    const k1 = Math.min(N, k0 + 65536);
+    for (let k = k0; k < k1; k++) {
+      const bi = bakeMask[k];
+      if (!bi) continue;
+      if (bakeList[bi - 1].farm) farmMask[k] = 1;
+      else if (bakeList[bi - 1].forest) forestMaskOut[k] = forestBlend(k);
+      else if (bakeList[bi - 1].landfill) landfillMask[k] = 1;
+    }
+    await slice();
   }
   return {
     colors,
@@ -467,7 +496,8 @@ export function paintTerrain(terrain, city, opts = {}) {
   };
 }
 
-export function buildTerrainMesh(terrain, colors, pave = null, farm = null, forest = null, landfill = null) {
+export async function buildTerrainMesh(terrain, colors, pave = null, farm = null, forest = null, landfill = null) {
+  const slice = createTimeSlicer();
   const { nx, nz, heights, x0, z0, stepX, stepZ } = terrain;
   const count = nx * nz;
   const pos = new Float32Array(count * 3);
@@ -483,6 +513,7 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
       uv[k * 2] = x * UV_SCALE;
       uv[k * 2 + 1] = z * UV_SCALE;
     }
+    if ((j & 7) === 7) await slice();
   }
   const idx = new Uint32Array((nx - 1) * (nz - 1) * 6);
   let p = 0;
@@ -492,6 +523,7 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
       idx[p++] = a; idx[p++] = c; idx[p++] = b;
       idx[p++] = b; idx[p++] = c; idx[p++] = d;
     }
+    if ((j & 7) === 7) await slice();
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -502,11 +534,13 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
   geo.setAttribute("aForest", new THREE.BufferAttribute(forest || new Float32Array(count), 1));
   geo.setAttribute("aLfill", new THREE.BufferAttribute(landfill || new Float32Array(count), 1));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
-  geo.computeVertexNormals();
-  if (terrain.fine && terrain.fineRef) addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE);
-  geo.computeBoundingSphere();
+  await computeIndexedNormals(geo, pos, count, idx, slice);
+  if (terrain.fine && terrain.fineRef)
+    await addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE, slice);
+  // Each chunk gets explicit bounds below, so the full mesh never needs a
+  // bounding sphere computed over every vertex.
 
-  const grassTex = makeGrassTexture(8);
+  const grassTex = await makeGrassTexture(8);
   grassTex.repeat.set(1, 1); // UVs already in world-scale units
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -560,9 +594,11 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
   };
 
   // First pass: count indices per chunk, allowing compact typed index buffers.
+  let passTris = 0;
   for (let p = 0; p < indices.length; p += 3) {
     const ci = chunkForTriangle(indices[p], indices[p + 1], indices[p + 2]);
     counts[ci] += 3;
+    if ((++passTris & 4095) === 0) await slice();
   }
 
   const chunkIndices = new Array(chunkCount);
@@ -570,6 +606,7 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
   for (let i = 0; i < chunkCount; i++) chunkIndices[i] = new Uint32Array(counts[i]);
 
   // Second pass: distribute triangles. No vertices are rebuilt or altered.
+  passTris = 0;
   for (let p = 0; p < indices.length; p += 3) {
     const a = indices[p], b = indices[p + 1], c = indices[p + 2];
     const ci = chunkForTriangle(a, b, c);
@@ -577,6 +614,7 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
     let q = cursors[ci];
     out[q++] = a; out[q++] = b; out[q++] = c;
     cursors[ci] = q;
+    if ((++passTris & 4095) === 0) await slice();
   }
 
   const sharedAttributes = {};
@@ -587,6 +625,7 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
     for (let cx = 0; cx < cols; cx++) {
       const ci = cz * cols + cx;
       if (!counts[ci]) continue;
+      await slice();
       const xMin = x0 + cx * CHUNK_CELLS * stepX;
       const xMax = x0 + Math.min(nx - 1, (cx + 1) * CHUNK_CELLS) * stepX;
       const zMin = z0 + cz * CHUNK_CELLS * stepZ;
@@ -634,11 +673,47 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
   return group;
 }
 
+// Cooperative equivalent of BufferGeometry.computeVertexNormals for indexed
+// geometry: same face-normal accumulation and normalization, but split into
+// time slices so the 1024² terrain doesn't block the main thread for ~0.3 s.
+async function computeIndexedNormals(geo, pos, count, idx, slice) {
+  const nor = new Float32Array(count * 3);
+  const triCount = idx.length / 3;
+  const TRI_CHUNK = 8192;
+  for (let t0 = 0; t0 < triCount; t0 += TRI_CHUNK) {
+    const t1 = Math.min(triCount, t0 + TRI_CHUNK);
+    for (let t = t0; t < t1; t++) {
+      const a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+      const cbx = pos[c] - pos[b], cby = pos[c + 1] - pos[b + 1], cbz = pos[c + 2] - pos[b + 2];
+      const abx = pos[a] - pos[b], aby = pos[a + 1] - pos[b + 1], abz = pos[a + 2] - pos[b + 2];
+      // cb × ab, matching Vector3.cross(cb, ab) in three.js.
+      const nx = cby * abz - cbz * aby;
+      const ny = cbz * abx - cbx * abz;
+      const nz = cbx * aby - cby * abx;
+      nor[a] += nx; nor[a + 1] += ny; nor[a + 2] += nz;
+      nor[b] += nx; nor[b + 1] += ny; nor[b + 2] += nz;
+      nor[c] += nx; nor[c + 1] += ny; nor[c + 2] += nz;
+    }
+    await slice();
+  }
+  for (let i0 = 0; i0 < count; i0 += 16384) {
+    const i1 = Math.min(count, i0 + 16384);
+    for (let i = i0; i < i1; i++) {
+      const o = i * 3;
+      const x = nor[o], y = nor[o + 1], z = nor[o + 2];
+      const s = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      nor[o] = x * s; nor[o + 1] = y * s; nor[o + 2] = z * s;
+    }
+    await slice();
+  }
+  geo.setAttribute("normal", new THREE.BufferAttribute(nor, 3));
+}
+
 // Road-refined cells (terrain.fine, built by roads/design.js): the coarse triangles of these cells are
 // dropped and replaced by S x S sub-cells that follow the road. Border vertices lie exactly on the
 // coarse cell edges, so the mesh stays watertight. Attributes are interpolated from the coarse nodes;
 // normals come from the surface itself so the seams don't show.
-function addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE) {
+async function addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE, slice) {
   const { nx, nz, x0, z0, stepX, stepZ, fine, fineRef, heights } = terrain;
   const S = fine.S, S1 = S + 1, nCells = fine.n;
   const nV = nCells * S1 * S1;
@@ -646,33 +721,54 @@ function addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE) {
   const n0 = pos0.count;
   const pos = new Float32Array((n0 + nV) * 3), nor = new Float32Array((n0 + nV) * 3), uv = new Float32Array((n0 + nV) * 2);
   const col = new Float32Array((n0 + nV) * 3), aP = new Float32Array(n0 + nV), aF = new Float32Array(n0 + nV), aR = new Float32Array(n0 + nV);
-  pos.set(pos0.array); nor.set(nor0.array); uv.set(uv0.array); col.set(colors);
-  if (pave) aP.set(pave); if (farm) aF.set(farm); if (forest) aR.set(forest);
-  const newIdx = [];
+  await slice();
+  // Copy the existing coarse attributes one buffer at a time (~120 MB total)
+  // so the copies are split across slices instead of one blocking task.
+  pos.set(pos0.array); await slice();
+  nor.set(nor0.array); await slice();
+  uv.set(uv0.array); await slice();
+  col.set(colors); await slice();
+  if (pave) { aP.set(pave); await slice(); }
+  if (farm) { aF.set(farm); await slice(); }
+  if (forest) { aR.set(forest); await slice(); }
+  // Preallocate the index buffer: pouring ~10M indices through a plain JS
+  // array and copying it to a typed array at the end was a ~0.4 s blocking
+  // task by itself.
+  const totalCells = (nx - 1) * (nz - 1);
+  const newIdx = new Uint32Array(((totalCells - nCells) + nCells * S * S) * 6);
+  let ip = 0;
   const e = 2.5;
-  for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
-    const k = j * nx + i, r = fineRef[k];
-    const a = k, b = k + 1, c = k + nx, d = c + 1;
-    if (!r) { newIdx.push(a, c, b, b, c, d); continue; }
-    const base = n0 + (r - 1) * S1 * S1;
-    for (let sj = 0; sj <= S; sj++) for (let si = 0; si <= S; si++) {
-      const tx = si / S, tz = sj / S, v = base + sj * S1 + si;
-      const x = x0 + (i + tx) * stepX, z = z0 + (j + tz) * stepZ;
-      pos[v * 3] = x; pos[v * 3 + 1] = fine.H[(r - 1) * S1 * S1 + sj * S1 + si]; pos[v * 3 + 2] = z;
-      uv[v * 2] = x * UV_SCALE; uv[v * 2 + 1] = z * UV_SCALE;
-      const w0 = (1 - tx) * (1 - tz), w1 = tx * (1 - tz), w2 = (1 - tx) * tz, w3 = tx * tz;
-      for (let q = 0; q < 3; q++) col[v * 3 + q] = colors[a * 3 + q] * w0 + colors[b * 3 + q] * w1 + colors[c * 3 + q] * w2 + colors[d * 3 + q] * w3;
-      if (pave) aP[v] = pave[a] * w0 + pave[b] * w1 + pave[c] * w2 + pave[d] * w3;
-      if (farm) aF[v] = farm[a] * w0 + farm[b] * w1 + farm[c] * w2 + farm[d] * w3;
-      if (forest) aR[v] = forest[a] * w0 + forest[b] * w1 + forest[c] * w2 + forest[d] * w3;
-      const hl = terrain.heightAt(x - e, z), hr = terrain.heightAt(x + e, z), hd = terrain.heightAt(x, z - e), hu = terrain.heightAt(x, z + e);
-      const nl = Math.hypot(hl - hr, 2 * e, hd - hu) || 1;
-      nor[v * 3] = (hl - hr) / nl; nor[v * 3 + 1] = 2 * e / nl; nor[v * 3 + 2] = (hd - hu) / nl;
+  for (let j = 0; j < nz - 1; j++) {
+    for (let i = 0; i < nx - 1; i++) {
+      const k = j * nx + i, r = fineRef[k];
+      const a = k, b = k + 1, c = k + nx, d = c + 1;
+      if (!r) {
+        newIdx[ip++] = a; newIdx[ip++] = c; newIdx[ip++] = b;
+        newIdx[ip++] = b; newIdx[ip++] = c; newIdx[ip++] = d;
+        continue;
+      }
+      const base = n0 + (r - 1) * S1 * S1;
+      for (let sj = 0; sj <= S; sj++) for (let si = 0; si <= S; si++) {
+        const tx = si / S, tz = sj / S, v = base + sj * S1 + si;
+        const x = x0 + (i + tx) * stepX, z = z0 + (j + tz) * stepZ;
+        pos[v * 3] = x; pos[v * 3 + 1] = fine.H[(r - 1) * S1 * S1 + sj * S1 + si]; pos[v * 3 + 2] = z;
+        uv[v * 2] = x * UV_SCALE; uv[v * 2 + 1] = z * UV_SCALE;
+        const w0 = (1 - tx) * (1 - tz), w1 = tx * (1 - tz), w2 = (1 - tx) * tz, w3 = tx * tz;
+        for (let q = 0; q < 3; q++) col[v * 3 + q] = colors[a * 3 + q] * w0 + colors[b * 3 + q] * w1 + colors[c * 3 + q] * w2 + colors[d * 3 + q] * w3;
+        if (pave) aP[v] = pave[a] * w0 + pave[b] * w1 + pave[c] * w2 + pave[d] * w3;
+        if (farm) aF[v] = farm[a] * w0 + farm[b] * w1 + farm[c] * w2 + farm[d] * w3;
+        if (forest) aR[v] = forest[a] * w0 + forest[b] * w1 + forest[c] * w2 + forest[d] * w3;
+        const hl = terrain.heightAt(x - e, z), hr = terrain.heightAt(x + e, z), hd = terrain.heightAt(x, z - e), hu = terrain.heightAt(x, z + e);
+        const nl = Math.hypot(hl - hr, 2 * e, hd - hu) || 1;
+        nor[v * 3] = (hl - hr) / nl; nor[v * 3 + 1] = 2 * e / nl; nor[v * 3 + 2] = (hd - hu) / nl;
+      }
+      for (let sj = 0; sj < S; sj++) for (let si = 0; si < S; si++) {
+        const va = base + sj * S1 + si, vb = va + 1, vc = va + S1, vd = vc + 1;
+        newIdx[ip++] = va; newIdx[ip++] = vc; newIdx[ip++] = vb;
+        newIdx[ip++] = vb; newIdx[ip++] = vc; newIdx[ip++] = vd;
+      }
     }
-    for (let sj = 0; sj < S; sj++) for (let si = 0; si < S; si++) {
-      const va = base + sj * S1 + si, vb = va + 1, vc = va + S1, vd = vc + 1;
-      newIdx.push(va, vc, vb, vb, vc, vd);
-    }
+    await slice();
   }
   void heights; void idx;
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -682,5 +778,5 @@ function addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE) {
   geo.setAttribute("aPave", new THREE.BufferAttribute(aP, 1));
   geo.setAttribute("aFarm", new THREE.BufferAttribute(aF, 1));
   geo.setAttribute("aForest", new THREE.BufferAttribute(aR, 1));
-  geo.setIndex(new THREE.BufferAttribute(new Uint32Array(newIdx), 1));
+  geo.setIndex(new THREE.BufferAttribute(newIdx, 1));
 }

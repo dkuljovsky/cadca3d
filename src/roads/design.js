@@ -9,616 +9,113 @@
 // later vehicles driving on it, all see the same surface.
 //
 // designRoads(terrain, city, { roadWays, decks, nRoad }) runs after smoothRoadBeds() and the
-// bridge deck solve, before paintTerrain()/buildTerrainMesh().
-import { PATH_CLASSES } from "./ribbons.js";
+// bridge deck solve, before paintTerrain()/buildTerrainMesh(). The heavy numeric solve lives in
+// designCore.js and runs in a Web Worker, so it never blocks the main thread.
+import { designRoadsCore } from "./designCore.js";
 
-const DS = 5; // node spacing along a road, m
-const W_TIE = 120; // junction / anchor tie weight
-const TIE_R = 3.0; // an end this close to another road is a junction
-const BED = 0.0;
-const FINE_S = 3; // road-refined terrain cells are split S x S
-const BED_T = 0.45; // terrain is graded this far below the designed road base (the ribbon sits on top)
-
-const GROUPS = {
-  // lambda (curvature) is 1; wt is the pull towards the existing terrain; g is the grade limit
-  motorway: { wt: 1 / 4000, g: 0.055 },
-  trunk: { wt: 1 / 3000, g: 0.06 },
-  motorway_link: { wt: 1 / 1500, g: 0.075 },
-  trunk_link: { wt: 1 / 1500, g: 0.075 },
-  primary: { wt: 1 / 1000, g: 0.075 },
-  primary_link: { wt: 1 / 800, g: 0.08 },
-  secondary: { wt: 1 / 600, g: 0.09 },
-  secondary_link: { wt: 1 / 600, g: 0.09 },
-  tertiary: { wt: 1 / 400, g: 0.1 },
-  tertiary_link: { wt: 1 / 400, g: 0.1 },
-  unclassified: { wt: 1 / 250, g: 0.13 },
-  residential: { wt: 1 / 200, g: 0.13 },
-  living_street: { wt: 1 / 200, g: 0.13 },
-  service: { wt: 1 / 150, g: 0.14 },
-};
-
-export function designRoads(terrain, city, { roadWays, decks, nRoad }) {
-  const { nx: NX, nz: NZ, x0, z0, stepX, stepZ, heights } = terrain;
-  const classes = city.meta.roadClasses;
-  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-  const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
-
-  // ------------------------------------------------------------ ways -> nodes
-  const ways = [];
-  let N = 0;
-  roadWays.forEach((r, idx) => {
-    if (r.b > 0 || r.tu || !r.p || r.p.length < 4) return;
-    const name = classes[r.k].name;
-    const grp = GROUPS[name];
-    if (!grp || PATH_CLASSES.has(name)) return;
-    const p = r.p, m = p.length / 2;
-    const cum = [0];
-    for (let i = 1; i < m; i++) cum.push(cum[i - 1] + Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]));
-    const L = cum[m - 1];
-    if (L < 2) return;
-    const n = Math.max(1, Math.round(L / DS));
-    const xs = new Float64Array(n + 1), zs = new Float64Array(n + 1), arc = new Float64Array(n + 1);
-    let j = 0;
-    for (let k = 0; k <= n; k++) {
-      const s = (L * k) / n;
-      while (j < m - 2 && cum[j + 1] < s) j++;
-      const seg = cum[j + 1] - cum[j] || 1, t = (s - cum[j]) / seg;
-      xs[k] = p[j * 2] + (p[j * 2 + 2] - p[j * 2]) * t;
-      zs[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
-      arc[k] = s;
-    }
-    ways.push({ idx, name, grp, w: Math.min(30, r.w || classes[r.k].width), n: n + 1, v0: N, xs, zs, arc, L });
-    N += n + 1;
-  });
-  if (!ways.length) return null;
-
-  const T = new Float64Array(N); // current terrain height at each node
-  const wayOfNode = new Int32Array(N);
-  ways.forEach((w, wi) => {
-    for (let k = 0; k < w.n; k++) { T[w.v0 + k] = terrain.heightAt(w.xs[k], w.zs[k]); wayOfNode[w.v0 + k] = wi; }
-  });
-
-  // ------------------------------------------------------------ spatial index of way segments
-  const CELL = 12;
-  const grid = new Map();
-  const gkey = (cx, cz) => cx * 73856093 ^ cz * 19349663;
-  const segs = []; // {wi,k}
-  ways.forEach((w, wi) => {
-    for (let k = 0; k < w.n - 1; k++) {
-      const id = segs.length;
-      segs.push([wi, k]);
-      const x0s = Math.min(w.xs[k], w.xs[k + 1]), x1s = Math.max(w.xs[k], w.xs[k + 1]);
-      const z0s = Math.min(w.zs[k], w.zs[k + 1]), z1s = Math.max(w.zs[k], w.zs[k + 1]);
-      for (let cx = Math.floor((x0s - TIE_R) / CELL); cx <= Math.floor((x1s + TIE_R) / CELL); cx++)
-        for (let cz = Math.floor((z0s - TIE_R) / CELL); cz <= Math.floor((z1s + TIE_R) / CELL); cz++) {
-          const key = gkey(cx, cz);
-          let a = grid.get(key);
-          if (!a) grid.set(key, (a = []));
-          a.push(id);
-        }
-    }
-  });
-  const nearestSeg = (x, z, skipWay, rad, skipFn) => {
-    let best = null, bd = rad;
-    const a = grid.get(gkey(Math.floor(x / CELL), Math.floor(z / CELL)));
-    if (!a) return null;
-    for (const id of a) {
-      const [wi, k] = segs[id];
-      if (wi === skipWay) continue;
-      const w = ways[wi];
-      const sx = w.xs[k + 1] - w.xs[k], sz = w.zs[k + 1] - w.zs[k], l2 = sx * sx + sz * sz;
-      let u = l2 > 0 ? ((x - w.xs[k]) * sx + (z - w.zs[k]) * sz) / l2 : 0;
-      u = clamp(u, 0, 1);
-      const d = Math.hypot(w.xs[k] + sx * u - x, w.zs[k] + sz * u - z);
-      if (d < bd && !(skipFn && skipFn(wi, k, u))) { bd = d; best = { wi, k, u, d }; }
-    }
-    return best;
-  };
-
-  // ------------------------------------------------------------ terms
-  const terms = { va: [], vb: [], vc: [], ca: [], cb: [], cc: [], t: [], w: [] };
-  const addTerm = (va, ca, vb, cb, vc, cc, t, w) => {
-    terms.va.push(va); terms.ca.push(ca);
-    terms.vb.push(vb); terms.cb.push(cb);
-    terms.vc.push(vc); terms.cc.push(cc);
-    terms.t.push(t); terms.w.push(w);
-  };
-  for (const w of ways) {
-    for (let k = 0; k < w.n; k++) {
-      const v = w.v0 + k;
-      addTerm(v, 1, -1, 0, -1, 0, T[v], w.grp.wt);
-      if (k > 0 && k < w.n - 1) addTerm(v - 1, 1, v, -2, v + 1, 1, 0, 1);
-    }
-  }
-  let nTies = 0, nAnch = 0;
-  const addTie = (v, x, z, wi, k, u) => {
-    // y[v] = (1-u) y[a] + u y[a+1]
-    const a = ways[wi].v0 + k;
-    addTerm(v, 1, a, -(1 - u), a + 1, -u, 0, W_TIE);
-    nTies++;
-  };
-  // bridge / tunnel heads are anchors (bridge decks are solved before; the approach adapts to them)
-  const anchors = []; // {x,z,y}
-  const bridgeSegs = []; // for clearance: {ax,az,bx,bz,ya,yb,hw,lenToEnd...}
-  roadWays.forEach((r, idx) => {
-    if (!(r.b > 0) || r.tu || !r.p || r.p.length < 4) return;
-    const bd = decks.get(idx);
-    if (!bd) return;
-    const m = r.p.length / 2;
-    const hw = Math.min(30, r.w || classes[r.k].width) / 2;
-    const off = PATH_CLASSES.has(classes[r.k].name) ? 0.16 : 0.2;
-    anchors.push({ x: r.p[0], z: r.p[1], y: bd.deck[0] - off - BED });
-    anchors.push({ x: r.p[m * 2 - 2], z: r.p[m * 2 - 1], y: bd.deck[m - 1] - off - BED });
-    for (let i = 0; i < m - 1; i++)
-      bridgeSegs.push({ ax: r.p[i * 2], az: r.p[i * 2 + 1], bx: r.p[i * 2 + 2], bz: r.p[i * 2 + 3], ya: bd.deck[i], yb: bd.deck[i + 1], hw, m, i, ex0: r.p[0], ez0: r.p[1], ex1: r.p[m * 2 - 2], ez1: r.p[m * 2 - 1] });
-  });
-  const anchorNear = (x, z) => {
-    let best = null, bd = TIE_R;
-    for (const a of anchors) { const d = Math.hypot(a.x - x, a.z - z); if (d < bd) { bd = d; best = a; } }
-    return best;
-  };
-  for (const w of ways) {
-    for (const k of [0, w.n - 1]) {
-      const v = w.v0 + k, x = w.xs[k], z = w.zs[k];
-      const an = anchorNear(x, z);
-      if (an) { addTerm(v, 1, -1, 0, -1, 0, an.y, W_TIE); nAnch++; continue; }
-      const s = nearestSeg(x, z, -1, TIE_R, (wi, kk, u) => wi === ways.indexOf(w));
-      if (s) addTie(v, x, z, s.wi, s.k, s.u);
-    }
-  }
-  // parallel roads (dual carriageways, ramps running next to the main line) must stay level with
-  // each other: a soft tie between nodes of different ways that run side by side
-  const PAR_R = 10, W_PAR = 10;
-  let nPar = 0;
-  for (let wi = 0; wi < ways.length; wi++) {
-    const w = ways[wi];
-    for (let k = 1; k < w.n - 1; k++) {
-      const x = w.xs[k], z = w.zs[k];
-      const dx = w.xs[k + 1] - w.xs[k - 1], dz = w.zs[k + 1] - w.zs[k - 1], dl = Math.hypot(dx, dz) || 1;
-      const s = nearestSeg(x, z, wi, PAR_R, (wj, kk) => {
-        if (wj < wi) return true; // each pair once
-        const o = ways[wj];
-        const ox = o.xs[kk + 1] - o.xs[kk], oz = o.zs[kk + 1] - o.zs[kk], ol = Math.hypot(ox, oz) || 1;
-        return Math.abs((dx * ox + dz * oz) / (dl * ol)) < 0.85;
-      });
-      if (!s) continue;
-      const a = ways[s.wi].v0 + s.k;
-      addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, W_PAR);
-      nPar++;
-    }
-  }
-  // roads whose footprints overlap (merges, hairpins next to a main road, crossings at grade) share one
-  // surface there whatever their direction, otherwise one of them is buried or floats
-  const OVL_R = 4.5, W_OVL = 40;
-  let nOvl = 0;
-  for (let wi = 0; wi < ways.length; wi++) {
-    const w = ways[wi];
-    for (let k = 1; k < w.n - 1; k++) {
-      const s = nearestSeg(w.xs[k], w.zs[k], wi, OVL_R, (wj) => wj < wi);
-      if (!s) continue;
-      const a = ways[s.wi].v0 + s.k;
-      addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, W_OVL);
-      nOvl++;
-    }
-  }
-  // interior nodes of a way sitting on another way's end (T junctions where the side road ends on this
-  // road are already handled from the side road); nodes next to an anchor follow it too
-  for (const a of anchors) {
-    const s = nearestSeg(a.x, a.z, -1, TIE_R);
-    if (!s) continue;
-    const w = ways[s.wi], v = w.v0 + s.k + (s.u > 0.5 ? 1 : 0);
-    addTerm(v, 1, -1, 0, -1, 0, a.y, W_TIE);
-    nAnch++;
-  }
-
-  // ------------------------------------------------------------ clearance under bridges
-  const CLEAR = 6.2; // deck surface to road surface below
-  const ub = new Float64Array(N).fill(Infinity);
-  for (const w of ways) {
-    for (let k = 0; k < w.n; k++) {
-      const x = w.xs[k], z = w.zs[k];
-      for (const b of bridgeSegs) {
-        if (x < Math.min(b.ax, b.bx) - b.hw - 3 || x > Math.max(b.ax, b.bx) + b.hw + 3 || z < Math.min(b.az, b.bz) - b.hw - 3 || z > Math.max(b.az, b.bz) + b.hw + 3) continue;
-        const sx = b.bx - b.ax, sz = b.bz - b.az, l2 = sx * sx + sz * sz;
-        const u = l2 > 0 ? clamp(((x - b.ax) * sx + (z - b.az) * sz) / l2, 0, 1) : 0;
-        const d = Math.hypot(b.ax + sx * u - x, b.az + sz * u - z);
-        if (d > b.hw + 1.5) continue;
-        // near the bridge's own ends the road is the approach, not an underpass
-        if ((b.i <= 3 && Math.hypot(b.ex0 - x, b.ez0 - z) < 16) || (b.i >= b.m - 5 && Math.hypot(b.ex1 - x, b.ez1 - z) < 16)) continue;
-        const yDeck = b.ya + (b.yb - b.ya) * u;
-        const v = w.v0 + k;
-        // only a real underpass: the existing ground is well below the deck
-        if (T[v] < yDeck - 3) ub[v] = Math.min(ub[v], yDeck - CLEAR);
-      }
-    }
-  }
-
-  // ------------------------------------------------------------ solver
-  const nT0 = terms.va.length;
-  const va = Int32Array.from(terms.va), vb = Int32Array.from(terms.vb), vc = Int32Array.from(terms.vc);
-  const ca = Float64Array.from(terms.ca), cb = Float64Array.from(terms.cb), cc = Float64Array.from(terms.cc);
-  const tg = Float64Array.from(terms.t), wt = Float64Array.from(terms.w);
-
-  // dynamic terms (grade limit, clearance) are rebuilt every round
-  let dyn = { a: [], b: [], d: [], w: [], c: [], ct: [], cw: [] };
-  const y = Float64Array.from(T);
-  const diag = new Float64Array(N);
-  const rhs = new Float64Array(N);
-  const Mx = (x, out) => {
-    out.fill(0);
-    for (let t = 0; t < nT0; t++) {
-      let s = ca[t] * x[va[t]];
-      if (vb[t] >= 0) s += cb[t] * x[vb[t]];
-      if (vc[t] >= 0) s += cc[t] * x[vc[t]];
-      const f = wt[t] * s;
-      out[va[t]] += f * ca[t];
-      if (vb[t] >= 0) out[vb[t]] += f * cb[t];
-      if (vc[t] >= 0) out[vc[t]] += f * cc[t];
-    }
-    for (let e = 0; e < dyn.a.length; e++) {
-      const f = dyn.w[e] * (x[dyn.b[e]] - x[dyn.a[e]]);
-      out[dyn.b[e]] += f; out[dyn.a[e]] -= f;
-    }
-    for (let e = 0; e < dyn.c.length; e++) out[dyn.c[e]] += dyn.cw[e] * x[dyn.c[e]];
-  };
-  const buildSystem = () => {
-    diag.fill(0); rhs.fill(0);
-    for (let t = 0; t < nT0; t++) {
-      const w = wt[t];
-      diag[va[t]] += w * ca[t] * ca[t];
-      rhs[va[t]] += w * tg[t] * ca[t];
-      if (vb[t] >= 0) { diag[vb[t]] += w * cb[t] * cb[t]; rhs[vb[t]] += w * tg[t] * cb[t]; }
-      if (vc[t] >= 0) { diag[vc[t]] += w * cc[t] * cc[t]; rhs[vc[t]] += w * tg[t] * cc[t]; }
-    }
-    for (let e = 0; e < dyn.a.length; e++) {
-      const w = dyn.w[e];
-      diag[dyn.a[e]] += w; diag[dyn.b[e]] += w;
-      rhs[dyn.b[e]] += w * dyn.d[e]; rhs[dyn.a[e]] -= w * dyn.d[e];
-    }
-    for (let e = 0; e < dyn.c.length; e++) { diag[dyn.c[e]] += dyn.cw[e]; rhs[dyn.c[e]] += dyn.cw[e] * dyn.ct[e]; }
-  };
-  const cg = (iters, tol) => {
-    const r = new Float64Array(N), z = new Float64Array(N), p = new Float64Array(N), Ap = new Float64Array(N);
-    Mx(y, Ap);
-    let rz = 0;
-    for (let i = 0; i < N; i++) { r[i] = rhs[i] - Ap[i]; z[i] = r[i] / diag[i]; p[i] = z[i]; rz += r[i] * z[i]; }
-    let rr0 = 0; for (let i = 0; i < N; i++) rr0 += r[i] * r[i];
-    for (let it = 0; it < iters; it++) {
-      Mx(p, Ap);
-      let pAp = 0; for (let i = 0; i < N; i++) pAp += p[i] * Ap[i];
-      if (pAp <= 0) break;
-      const al = rz / pAp;
-      let rr = 0;
-      for (let i = 0; i < N; i++) { y[i] += al * p[i]; r[i] -= al * Ap[i]; rr += r[i] * r[i]; }
-      if (rr < tol * tol * Math.max(1, rr0)) break;
-      let rzn = 0;
-      for (let i = 0; i < N; i++) { z[i] = r[i] / diag[i]; rzn += r[i] * z[i]; }
-      const be = rzn / rz; rz = rzn;
-      for (let i = 0; i < N; i++) p[i] = z[i] + be * p[i];
-    }
-  };
-
-  let rounds = 0, worstBefore = 0;
-  for (let round = 0; round < 24; round++) {
-    rounds = round + 1;
-    const dyn2 = { a: [], b: [], d: [], w: [], c: [], ct: [], cw: [] };
-    let viol = 0, worst = 0;
-    const Wg = 4 * Math.pow(1.45, round);
-    for (const w of ways) {
-      for (let k = 0; k < w.n - 1; k++) {
-        const a = w.v0 + k, b = a + 1, ds = w.arc[k + 1] - w.arc[k];
-        const lim = w.grp.g * ds * (round < 20 ? 0.93 : 0.97), d = y[b] - y[a];
-        if (Math.abs(d) > w.grp.g * ds) viol++;
-        worst = Math.max(worst, Math.abs(d) / ds);
-        if (Math.abs(d) > lim) { dyn2.a.push(a); dyn2.b.push(b); dyn2.d.push(Math.sign(d) * lim); dyn2.w.push(Wg); }
-      }
-    }
-    for (let v = 0; v < N; v++) if (y[v] > ub[v]) { dyn2.c.push(v); dyn2.ct.push(ub[v]); dyn2.cw.push(Wg * 2); }
-    if (round === 0) worstBefore = worst;
-    // keep earlier constraints that are still close to active: accumulate (monotone tightening)
-    dyn = dyn2;
-    buildSystem();
-    cg(round < 3 ? 800 : 400, 1e-9);
-    if (round > 5 && viol <= 3 && dyn.c.length === 0) break;
-  }
-  // final hard clamp of anything still above its clearance bound (tiny residuals)
-  for (let v = 0; v < N; v++) if (y[v] > ub[v]) y[v] = ub[v];
-
-  // anchor residuals (how well bridge heads are met)
-  const anchorRes = [];
-  for (let t = 0; t < nT0; t++) if (vb[t] < 0 && wt[t] === W_TIE) anchorRes.push([+(y[va[t]] - tg[t]).toFixed(2), va[t], +tg[t].toFixed(1)]);
-  anchorRes.sort((a, b) => Math.abs(b[0]) - Math.abs(a[0]));
-  const anchorWorst = anchorRes.slice(0, 12).map(([d, v, tt]) => { const w = ways[wayOfNode[v]]; const k = v - w.v0; return [d, w.idx, w.name, Math.round(w.xs[k]), Math.round(w.zs[k]), tt]; });
-
-  // ------------------------------------------------------------ statistics
-  let worst = 0, over = 0, tot = 0;
-  for (const w of ways) for (let k = 0; k < w.n - 1; k++) {
-    const ds = w.arc[k + 1] - w.arc[k], g = Math.abs(y[w.v0 + k + 1] - y[w.v0 + k]) / ds;
-    tot += ds; if (g > w.grp.g * 1.05) over += ds; worst = Math.max(worst, g);
-  }
-
-  // ------------------------------------------------------------ profile lookup + terrain grading
-  const profileOf = (w) => (arcv) => {
-    const k = clamp(Math.floor((arcv / w.L) * (w.n - 1)), 0, w.n - 2);
-    const t = clamp((arcv - w.arc[k]) / ((w.arc[k + 1] - w.arc[k]) || 1), 0, 1);
-    return y[w.v0 + k] * (1 - t) + y[w.v0 + k + 1] * t;
-  };
-
-  const profiles = new Map();
-  for (const w of ways) profiles.set(w.idx, profileOf(w));
-
-  const orig = new Float32Array(heights);
-  const inf = new Float32Array(heights.length), sw = new Float32Array(heights.length), swy = new Float64Array(heights.length);
-  for (const w of ways) {
-    const prof = profileOf(w);
-    const hw = w.w / 2 + 7;
-    for (let k = 0; k < w.n; k++) {
-      const sx = w.xs[k], sz = w.zs[k], target = y[w.v0 + k];
-      const dyAbs = Math.abs(target - T[w.v0 + k]);
-      const blend = Math.max(8, w.w / 2, 1.8 * dyAbs); // cut/fill side slopes scale with the height change
-      const reach = hw + blend;
-      const i0 = Math.max(0, Math.floor((sx - reach - x0) / stepX)), i1 = Math.min(NX - 1, Math.ceil((sx + reach - x0) / stepX));
-      const j0 = Math.max(0, Math.floor((sz - reach - z0) / stepZ)), j1 = Math.min(NZ - 1, Math.ceil((sz + reach - z0) / stepZ));
-      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-        const d = Math.hypot(x0 + i * stepX - sx, z0 + j * stepZ - sz);
-        if (d > reach) continue;
-        const wgt = d <= hw ? 1 : smooth(1 - (d - hw) / blend);
-        if (wgt <= 0) continue;
-        const key = j * NX + i;
-        // nearer roads dominate the node's target (two roads on a steep slope must not average)
-        const wn = wgt / (1 + (d / 5) * (d / 5));
-        sw[key] += wn; swy[key] += wn * (target - BED_T);
-        if (wgt > inf[key]) inf[key] = wgt;
-      }
-    }
-    void prof;
-  }
-  let graded = 0;
-  for (let i = 0; i < heights.length; i++) {
-    if (inf[i] <= 0) continue;
-    const gy = swy[i] / sw[i], dy = clamp(gy - orig[i], -14, 12);
-    heights[i] = orig[i] + dy * inf[i];
-    graded++;
-  }
-
-  // Hard guarantee: no road surface may ever sit below the terrain. The road (centre line and edges,
-  // every ~1.5 m) is sampled; wherever the bilinear terrain is above the designed surface the four
-  // surrounding grid nodes are pushed down by the minimum-norm amount (projection), repeated until
-  // all samples are satisfied. Last pass is a plain min-cap, so the result is always clip-free.
-  const CAP_CLEAR = 0.15;
-  const sCell = [], sFx = [], sFz = [], sY = [];
-  for (const w of ways) {
-    const hwR = w.w / 2 + 0.4;
-    for (let k = 0; k < w.n - 1; k++) {
-      const ax = w.xs[k], az = w.zs[k], bx = w.xs[k + 1], bz = w.zs[k + 1];
-      const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz) || 1;
-      const nx_ = -dz / len, nz_ = dx / len;
-      const ya = y[w.v0 + k], yb = y[w.v0 + k + 1];
-      const steps = Math.max(1, Math.ceil(len / 1.5));
-      for (let s = 0; s <= steps; s++) {
-        const t = s / steps, px = ax + dx * t, pz = az + dz * t, ymax = ya + (yb - ya) * t - CAP_CLEAR;
-        for (let o = -2; o <= 2; o++) {
-          const fi = (px + nx_ * hwR * (o / 2) - x0) / stepX, fj = (pz + nz_ * hwR * (o / 2) - z0) / stepZ;
-          const i = Math.floor(fi), j = Math.floor(fj);
-          if (i < 0 || j < 0 || i >= NX - 1 || j >= NZ - 1) continue;
-          sCell.push(j * NX + i); sFx.push(fi - i); sFz.push(fj - j); sY.push(ymax);
-        }
-      }
-    }
-  }
-  const nS = sY.length;
-  const before = new Float32Array(heights);
-  // Least-squares fit of the terrain nodes to the road surface. A road with a constant cross level and
-  // a constant slope is a plane, which the triangles represent exactly, so after this the terrain
-  // under the road follows the road (steep or not) instead of the road needing an embankment skirt.
-  // (Conflicts between two roads sharing a cell are compromised here; the pass below keeps it clip-free.)
-  {
-    const nodeId = new Int32Array(heights.length).fill(-1);
-    const nodes = [];
-    for (let s = 0; s < nS; s++) {
-      const c = sCell[s];
-      for (const k of [c, c + 1, c + NX, c + NX + 1]) if (nodeId[k] < 0) { nodeId[k] = nodes.length; nodes.push(k); }
-    }
-    const M = nodes.length;
-    const sI = new Int32Array(nS * 4), sW = new Float32Array(nS * 4), sT = new Float32Array(nS);
-    for (let s = 0; s < nS; s++) {
-      const c = sCell[s], fx = sFx[s], fz = sFz[s], lo = fx + fz <= 1;
-      sI[s * 4] = nodeId[c]; sI[s * 4 + 1] = nodeId[c + 1]; sI[s * 4 + 2] = nodeId[c + NX]; sI[s * 4 + 3] = nodeId[c + NX + 1];
-      sW[s * 4] = lo ? 1 - fx - fz : 0; sW[s * 4 + 1] = lo ? fx : 1 - fz; sW[s * 4 + 2] = lo ? fz : 1 - fx; sW[s * 4 + 3] = lo ? 0 : fx + fz - 1;
-      sT[s] = sY[s] + CAP_CLEAR - BED_T;
-    }
-    const MU = 1.0;
-    const h0 = new Float64Array(M), h = new Float64Array(M), diag = new Float64Array(M).fill(MU);
-    for (let n = 0; n < M; n++) h0[n] = h[n] = heights[nodes[n]];
-    for (let s = 0; s < nS * 4; s++) diag[sI[s]] += sW[s] * sW[s];
-    const apply = (v, out) => {
-      for (let n = 0; n < M; n++) out[n] = MU * v[n];
-      for (let s = 0; s < nS; s++) {
-        const o = s * 4;
-        const r = sW[o] * v[sI[o]] + sW[o + 1] * v[sI[o + 1]] + sW[o + 2] * v[sI[o + 2]] + sW[o + 3] * v[sI[o + 3]];
-        out[sI[o]] += sW[o] * r; out[sI[o + 1]] += sW[o + 1] * r; out[sI[o + 2]] += sW[o + 2] * r; out[sI[o + 3]] += sW[o + 3] * r;
-      }
-    };
-    const b = new Float64Array(M);
-    for (let n = 0; n < M; n++) b[n] = MU * h0[n];
-    for (let s = 0; s < nS; s++) { const o = s * 4, t = sT[s]; b[sI[o]] += sW[o] * t; b[sI[o + 1]] += sW[o + 1] * t; b[sI[o + 2]] += sW[o + 2] * t; b[sI[o + 3]] += sW[o + 3] * t; }
-    const Ah = new Float64Array(M), r = new Float64Array(M), z = new Float64Array(M), pv = new Float64Array(M), Ap = new Float64Array(M);
-    apply(h, Ah);
-    let rz = 0;
-    for (let n = 0; n < M; n++) { r[n] = b[n] - Ah[n]; z[n] = r[n] / diag[n]; pv[n] = z[n]; rz += r[n] * z[n]; }
-    const rz0 = rz;
-    for (let it = 0; it < 80 && rz > rz0 * 1e-8; it++) {
-      apply(pv, Ap);
-      let pAp = 0; for (let n = 0; n < M; n++) pAp += pv[n] * Ap[n];
-      const al = rz / pAp; let rzn = 0;
-      for (let n = 0; n < M; n++) { h[n] += al * pv[n]; r[n] -= al * Ap[n]; z[n] = r[n] / diag[n]; rzn += r[n] * z[n]; }
-      const be = rzn / rz; rz = rzn;
-      for (let n = 0; n < M; n++) pv[n] = z[n] + be * pv[n];
-    }
-    for (let n = 0; n < M; n++) heights[nodes[n]] = h[n];
-  }
-  for (let pass = 0; pass < 12; pass++) {
-    let moved = 0;
-    for (let s = 0; s < nS; s++) {
-      const c = sCell[s], fx = sFx[s], fz = sFz[s];
-      // same triangulation as terrain.heightAt: (a,b,c) below the anti-diagonal, (b,c,d) above
-      const lo = fx + fz <= 1;
-      const w00 = lo ? 1 - fx - fz : 0, w10 = lo ? fx : 1 - fz, w01 = lo ? fz : 1 - fx, w11 = lo ? 0 : fx + fz - 1;
-      const h = heights[c] * w00 + heights[c + 1] * w10 + heights[c + NX] * w01 + heights[c + NX + 1] * w11;
-      const ex = h - sY[s];
-      if (ex <= 0) continue;
-      const nrm = w00 * w00 + w10 * w10 + w01 * w01 + w11 * w11;
-      const f = (ex * 1.02) / nrm;
-      heights[c] -= f * w00; heights[c + 1] -= f * w10; heights[c + NX] -= f * w01; heights[c + NX + 1] -= f * w11;
-      moved++;
-    }
-    if (!moved) break;
-  }
-  // safety net: anything still above its surface gets its nodes min-capped
-  for (let s = 0; s < nS; s++) {
-    const c = sCell[s], fx = sFx[s], fz = sFz[s];
-    const lo = fx + fz <= 1;
-    const h = lo ? heights[c] + (heights[c + 1] - heights[c]) * fx + (heights[c + NX] - heights[c]) * fz
-      : heights[c + NX + 1] + (heights[c + NX] - heights[c + NX + 1]) * (1 - fx) + (heights[c + 1] - heights[c + NX + 1]) * (1 - fz);
-    if (h > sY[s]) for (const k of (lo ? [c, c + 1, c + NX] : [c + 1, c + NX, c + NX + 1])) if (heights[k] > sY[s]) heights[k] = sY[s];
-  }
-  // ---------------------------------------------------------------- refined cells along the roads
-  // The 13 m grid cannot hold two roads at different levels (or a steep road with a cross slope), which
-  // is what forced embankment skirts. Cells touched by a road get S x S sub-cells whose heights are
-  // fitted to the road surface (least squares, then clip-free projection). Sub-nodes on the border to
-  // an unrefined cell stay on the coarse edge, so the mesh has no cracks.
-  const S = FINE_S, S1 = S + 1;
-  const refCell = new Uint8Array(NX * NZ);
-  const markCell = (x, z) => {
-    const i = Math.floor((x - x0) / stepX), j = Math.floor((z - z0) / stepZ);
-    if (i >= 0 && j >= 0 && i < NX - 1 && j < NZ - 1) refCell[j * NX + i] = 1;
-  };
-  for (const w of ways) {
-    const hwM = w.w / 2 + 4;
-    for (let k = 0; k < w.n - 1; k++) {
-      const ax = w.xs[k], az = w.zs[k], bx = w.xs[k + 1], bz = w.zs[k + 1];
-      const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz) || 1, nx_ = -dz / len, nz_ = dx / len;
-      const steps = Math.max(1, Math.ceil(len / 3));
-      for (let s = 0; s <= steps; s++) {
-        const px = ax + dx * (s / steps), pz = az + dz * (s / steps);
-        markCell(px, pz); markCell(px + nx_ * hwM, pz + nz_ * hwM); markCell(px - nx_ * hwM, pz - nz_ * hwM);
-      }
-    }
-  }
-  const fineRef = new Int32Array(NX * NZ);
-  let nFine = 0;
-  for (let k = 0; k < refCell.length; k++) if (refCell[k]) fineRef[k] = ++nFine;
-  if (nFine > 0) {
-    const WF = (NX - 1) * S + 1, HF = (NZ - 1) * S + 1;
-    const nodeId = new Int32Array(WF * HF).fill(-1);
-    const nodeKey = [];
-    const cellOf = (ci, cj) => (ci < 0 || cj < 0 || ci >= NX - 1 || cj >= NZ - 1 ? 0 : refCell[cj * NX + ci]);
-    for (let cj = 0; cj < NZ - 1; cj++) for (let ci = 0; ci < NX - 1; ci++) {
-      if (!refCell[cj * NX + ci]) continue;
-      for (let b = 0; b <= S; b++) for (let a = 0; a <= S; a++) {
-        const key = (cj * S + b) * WF + ci * S + a;
-        if (nodeId[key] < 0) { nodeId[key] = nodeKey.length; nodeKey.push(key); }
-      }
-    }
-    const M = nodeKey.length;
-    const fH = new Float64Array(M), fH0 = new Float64Array(M), fixed = new Uint8Array(M);
-    for (let n = 0; n < M; n++) {
-      const key = nodeKey[n], FI = key % WF, FJ = (key - FI) / WF;
-      fH[n] = fH0[n] = terrain.heightAt(x0 + (FI / S) * stepX, z0 + (FJ / S) * stepZ);
-      const cis = FI % S === 0 ? [FI / S - 1, FI / S] : [Math.floor(FI / S)];
-      const cjs = FJ % S === 0 ? [FJ / S - 1, FJ / S] : [Math.floor(FJ / S)];
-      for (const cj of cjs) for (const ci of cis) {
-        if (ci < 0 || cj < 0 || ci >= NX - 1 || cj >= NZ - 1) continue; // map edge: leave as is
-        if (!refCell[cj * NX + ci]) fixed[n] = 1;
-      }
-    }
-    // fine sample weights
-    const fI = new Int32Array(nS * 4), fW = new Float32Array(nS * 4), fT = new Float32Array(nS);
-    for (let s = 0; s < nS; s++) {
-      const c = sCell[s], ci = c % NX, cj = (c - ci) / NX;
-      let u = sFx[s] * S, v = sFz[s] * S, a = Math.min(S - 1, u | 0), b = Math.min(S - 1, v | 0);
-      u -= a; v -= b;
-      const k0 = (cj * S + b) * WF + ci * S + a, lo = u + v <= 1;
-      fI[s * 4] = nodeId[k0]; fI[s * 4 + 1] = nodeId[k0 + 1]; fI[s * 4 + 2] = nodeId[k0 + WF]; fI[s * 4 + 3] = nodeId[k0 + WF + 1];
-      fW[s * 4] = lo ? 1 - u - v : 0; fW[s * 4 + 1] = lo ? u : 1 - v; fW[s * 4 + 2] = lo ? v : 1 - u; fW[s * 4 + 3] = lo ? 0 : u + v - 1;
-      fT[s] = sY[s] + CAP_CLEAR - BED_T;
-    }
-    // least squares over the free sub-nodes (fixed ones act as constants)
-    const MU2 = 0.3;
-    const diag = new Float64Array(M).fill(MU2);
-    for (let s = 0; s < nS * 4; s++) diag[fI[s]] += fW[s] * fW[s];
-    const applyF = (v, out) => {
-      for (let n = 0; n < M; n++) out[n] = fixed[n] ? v[n] : MU2 * v[n];
-      for (let s = 0; s < nS; s++) {
-        const o = s * 4;
-        let r = 0;
-        for (let q = 0; q < 4; q++) { const n = fI[o + q]; if (!fixed[n]) r += fW[o + q] * v[n]; }
-        for (let q = 0; q < 4; q++) { const n = fI[o + q]; if (!fixed[n]) out[n] += fW[o + q] * r; }
-      }
-    };
-    const bb = new Float64Array(M);
-    for (let n = 0; n < M; n++) bb[n] = fixed[n] ? fH[n] : MU2 * fH0[n];
-    for (let s = 0; s < nS; s++) {
-      const o = s * 4; let fixedPart = 0;
-      for (let q = 0; q < 4; q++) if (fixed[fI[o + q]]) fixedPart += fW[o + q] * fH[fI[o + q]];
-      const t = fT[s] - fixedPart;
-      for (let q = 0; q < 4; q++) { const n = fI[o + q]; if (!fixed[n]) bb[n] += fW[o + q] * t; }
-    }
-    // (fixed nodes: identity rows, handled by zeroing their search direction)
-    const dg = (n) => (fixed[n] ? 1 : diag[n]);
-    const Ah = new Float64Array(M), r = new Float64Array(M), z = new Float64Array(M), pv = new Float64Array(M), Ap = new Float64Array(M);
-    const hv = new Float64Array(fH);
-    applyF(hv, Ah);
-    let rz = 0;
-    for (let n = 0; n < M; n++) { r[n] = fixed[n] ? 0 : bb[n] - Ah[n]; z[n] = r[n] / dg(n); pv[n] = z[n]; rz += r[n] * z[n]; }
-    const rz0 = rz || 1;
-    for (let it = 0; it < 120 && rz > rz0 * 1e-8; it++) {
-      applyF(pv, Ap);
-      let pAp = 0; for (let n = 0; n < M; n++) { if (fixed[n]) Ap[n] = 0; pAp += pv[n] * Ap[n]; }
-      const al = rz / (pAp || 1); let rzn = 0;
-      for (let n = 0; n < M; n++) { if (fixed[n]) continue; hv[n] += al * pv[n]; r[n] -= al * Ap[n]; z[n] = r[n] / dg(n); rzn += r[n] * z[n]; }
-      const be = rzn / rz; rz = rzn;
-      for (let n = 0; n < M; n++) pv[n] = fixed[n] ? 0 : z[n] + be * pv[n];
-    }
-    // never above the surface (projection on free nodes, then min-cap)
-    const evalS = (s) => fW[s * 4] * hv[fI[s * 4]] + fW[s * 4 + 1] * hv[fI[s * 4 + 1]] + fW[s * 4 + 2] * hv[fI[s * 4 + 2]] + fW[s * 4 + 3] * hv[fI[s * 4 + 3]];
-    for (let pass = 0; pass < 12; pass++) {
-      let moved = 0;
-      for (let s = 0; s < nS; s++) {
-        const ex = evalS(s) - sY[s];
-        if (ex <= 0) continue;
-        const o = s * 4; let nrm = 0;
-        for (let q = 0; q < 4; q++) if (!fixed[fI[o + q]]) nrm += fW[o + q] * fW[o + q];
-        if (nrm < 1e-6) continue;
-        const f = (ex * 1.02) / nrm;
-        for (let q = 0; q < 4; q++) if (!fixed[fI[o + q]]) hv[fI[o + q]] -= f * fW[o + q];
-        moved++;
-      }
-      if (!moved) break;
-    }
-    for (let s = 0; s < nS; s++) {
-      if (evalS(s) > sY[s]) for (let q = 0; q < 4; q++) { const n = fI[s * 4 + q]; if (!fixed[n] && hv[n] > sY[s]) hv[n] = sY[s]; }
-    }
-    // store per cell
-    const H = new Float32Array(nFine * S1 * S1);
-    for (let cj = 0; cj < NZ - 1; cj++) for (let ci = 0; ci < NX - 1; ci++) {
-      const r1 = fineRef[cj * NX + ci]; if (!r1) continue;
-      for (let b = 0; b <= S; b++) for (let a = 0; a <= S; a++) H[(r1 - 1) * S1 * S1 + b * S1 + a] = hv[nodeId[(cj * S + b) * WF + ci * S + a]];
-    }
-    terrain.setFine({ S, n: nFine, H }, fineRef);
-  }
-  let capped = 0;
-  for (let i = 0; i < heights.length; i++) if (heights[i] < before[i] - 1e-4) capped++;
+function buildResult(core, terrain, decks, nRoad) {
+  const { heights, fine, fineRef, y, wayProfiles, ...stats } = core;
+  if (heights && terrain.heights !== heights) terrain.heights.set(heights);
+  if (fine) terrain.setFine(fine, fineRef);
 
   // road ramps of the bridge solver are superseded by the designed approach
-  let ramps = 0;
-  for (const key of [...decks.ramps.keys()]) if (key < nRoad) { decks.ramps.delete(key); ramps++; }
+  let rampsRemoved = 0;
+  for (const key of [...decks.ramps.keys()])
+    if (key < nRoad) {
+      decks.ramps.delete(key);
+      rampsRemoved++;
+    }
 
-  const viols = [];
-  for (const w of ways) for (let k = 0; k < w.n - 1; k++) {
-    const ds = w.arc[k + 1] - w.arc[k], g = Math.abs(y[w.v0 + k + 1] - y[w.v0 + k]) / ds;
-    if (g > w.grp.g * 1.15) viols.push([+g.toFixed(2), w.idx, w.name, Math.round(w.xs[k]), Math.round(w.zs[k]), +T[w.v0 + k].toFixed(1), +y[w.v0 + k].toFixed(1)]);
+  const profiles = new Map();
+  for (const w of wayProfiles) {
+    const { idx, v0, n, arc, L } = w;
+    profiles.set(idx, (arcv) => {
+      const k = Math.min(n - 2, Math.max(0, Math.floor((arcv / L) * (n - 1))));
+      const t = Math.min(1, Math.max(0, (arcv - arc[k]) / ((arc[k + 1] - arc[k]) || 1)));
+      return y[v0 + k] * (1 - t) + y[v0 + k + 1] * t;
+    });
   }
-  viols.sort((a, b) => b[0] - a[0]);
-  return { anchorWorst, viols: viols.slice(0, 25), ways: ways.length, nodes: N, ties: nTies, parallel: nPar, overlap: nOvl, anchors: nAnch, rounds, worstBefore, worst, overFrac: over / tot, graded, rampsRemoved: ramps, capped, fineCells: nFine, profile: (wayIdx) => profiles.get(wayIdx) || null };
+  return {
+    ...stats,
+    rampsRemoved,
+    profile: (wayIdx) => profiles.get(wayIdx) || null,
+  };
+}
+
+/** Synchronous fallback (no Worker available, e.g. Node tooling). */
+export function designRoadsSync(terrain, city, pre) {
+  return buildResult(designRoadsCore(terrain, city, pre), terrain, pre.decks, pre.nRoad);
+}
+
+let worker = null;
+let nextId = 1;
+const pending = new Map();
+
+function getDesignWorker() {
+  if (worker) return worker;
+  const w = new Worker(new URL("./design.worker.js", import.meta.url), { type: "module" });
+  w.onmessage = (event) => {
+    const msg = event.data;
+    if (!msg) return;
+    const p = pending.get(msg.id);
+    if (!p) return;
+    if (msg.type === "progress") {
+      p.onProgress?.(msg.f);
+      return;
+    }
+    pending.delete(msg.id);
+    if (msg.ok) p.resolve(msg.result);
+    else p.reject(new Error(msg.error || "road design worker failed"));
+  };
+  w.onerror = (event) => {
+    const err = new Error(event.message || "road design worker error");
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+    worker = null;
+    try {
+      w.terminate();
+    } catch {
+      /* already gone */
+    }
+  };
+  worker = w;
+  return w;
+}
+
+export async function designRoads(terrain, city, pre, opts = {}) {
+  if (typeof Worker === "undefined") return designRoadsSync(terrain, city, pre);
+  const { roadWays, decks, nRoad } = pre;
+  const heights = new Float32Array(terrain.heights);
+  const bridgeDecks = [];
+  for (const [idx, bd] of decks) if (bd && bd.deck) bridgeDecks.push([idx, bd.deck]);
+  const payload = {
+    type: "design",
+    terrain: {
+      nx: terrain.nx,
+      nz: terrain.nz,
+      x0: terrain.x0,
+      z0: terrain.z0,
+      stepX: terrain.stepX,
+      stepZ: terrain.stepZ,
+    },
+    heights,
+    roadClasses: city.meta.roadClasses,
+    roadWays: roadWays.map((r) => ({ k: r.k, w: r.w, b: r.b, tu: r.tu, p: r.p })),
+    bridgeDecks,
+    nRoad,
+  };
+  const id = nextId++;
+  let core;
+  try {
+    const w = getDesignWorker();
+    core = await new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject, onProgress: opts.onProgress });
+      w.postMessage({ ...payload, id }, [heights.buffer]);
+    });
+  } catch (err) {
+    pending.delete(id);
+    console.warn("[roads] road design worker failed, running on main thread:", err);
+    return designRoadsSync(terrain, city, pre);
+  }
+  return buildResult(core, terrain, decks, nRoad);
 }

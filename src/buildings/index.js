@@ -12,12 +12,14 @@ import {
 } from "./roofs.js";
 import { addBalconies, addAwnings } from "./details.js";
 import { addLandmarkDeco } from "./landmarks.js";
+import { createTimeSlicer } from "../coop.js";
 
 const COLLISION_CELL = 32;
 const DETAIL_CHUNK = 192;   // metres per spatial bucket of roof/facade detail
 const METAL_ROOF_MATS = new Set(["metal", "metal_sheet", "sheet_metal", "tin", "zinc", "copper"]);
 
-export function buildBuildings(city, terrain, anisotropy = 8) {
+export async function buildBuildings(city, terrain, anisotropy = 8) {
+  const slice = createTimeSlicer();
   const WALL_STYLES = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government"];
   // Walls and roofs are bucketed into spatial chunks instead of a few
   // city-wide meshes: merged geometry can never be culled, so the whole town
@@ -49,6 +51,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   const v2 = new THREE.Vector2();
 
   for (let bi = 0; bi < city.buildings.length; bi++) {
+    if ((bi & 15) === 0) await slice();
     const b = city.buildings[bi];
     const p = b.p;
     const n = p.length / 2 - 1; // last point repeats the first
@@ -420,6 +423,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     mesh.updateMatrix();
   };
 
+  await slice();
   const facadeSet = makeFacadeSet(anisotropy);
   const lodChunkMap = new Map();
   const lodChunkFor = (key) => {
@@ -432,6 +436,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   let totalWallVerts = 0;
   let totalWallTris = 0;
   for (const st of WALL_STYLES) {
+    await slice();
     const tex = facadeSet[st] || facadeSet.default;
     const wallMat = new THREE.MeshStandardMaterial({
       map: tex.map,
@@ -481,6 +486,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     wallMats.push(wallMat);
     for (const [key, W] of walls[st]) {
       if (!W.idx.length) continue;
+      await slice();
       const wallGeo = makeGeo(W);
       const wallMesh = new THREE.Mesh(wallGeo, wallMat);
       wallMesh.castShadow = true;
@@ -496,11 +502,13 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   const wallMesh = wallMeshes[0] || null;
   const wallMat = wallMats[0] || null;
 
+  await slice();
   const roofSet = makeRoofMaps(anisotropy);
   const roofMeshes = [];
   let roofMesh = null;
   let roofTriangles = 0;
   for (const kind of ["tile", "metal", "flat"]) {
+    await slice();
     const tex = roofSet[kind] || roofSet.tile;
     const roofMat = new THREE.MeshStandardMaterial({
       map: tex.map,
@@ -513,6 +521,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     });
     for (const [key, R] of roofs[kind]) {
       if (!R.idx.length) continue;
+      await slice();
       const roofGeo = makeGeo(R);
       const mesh = new THREE.Mesh(roofGeo, roofMat);
       mesh.castShadow = true;
@@ -526,6 +535,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     }
   }
 
+  await slice();
   const farMeshes = [];
   const farMat = new THREE.MeshLambertMaterial({
     vertexColors: true,
@@ -534,6 +544,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   });
   for (const [key, buf] of buildingLod) {
     if (!buf.idx.length) continue;
+    await slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(buf.pos, 3));
     geo.setAttribute("color", new THREE.Float32BufferAttribute(buf.col, 3));
@@ -560,6 +571,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   const detailChunkMeshes = [];
   let detailTriangles = detail.idx.length / 3;
   if (detail.idx.length || detailChunks.size) {
+    await slice();
     const dMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.86,
@@ -574,6 +586,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       detailMesh.name = "building-details-structural";
     }
     for (const [key, buf] of detailChunks) {
+      await slice();
       const g = makeDetailGeo(buf);
       const mesh = new THREE.Mesh(g, dMat);
       mesh.castShadow = true;
@@ -591,6 +604,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
 
   let landmarkMesh = null;
   if (deco.idx.length) {
+    await slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(deco.pos, 3));
     geo.setAttribute("normal", new THREE.Float32BufferAttribute(deco.nor, 3));

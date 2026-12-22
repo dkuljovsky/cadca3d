@@ -3,6 +3,7 @@
 
 import * as THREE from "three";
 import { Sky } from "three/addons/objects/Sky.js";
+import { createStars } from "./stars.js";
 import { TIMES } from "./times.js";
 import { applyCustomOverlay, loadCustomModels } from "./customModels.js";
 import { createDprController, createStatsOverlay } from "./perf.js";
@@ -42,6 +43,7 @@ import { smoothRoadBeds } from "./roads/roadbeds.js";
 import { createPostFX } from "./postfx.js";
 import { solarPosition, sunVector, CADCA } from "./sun.js";
 import { setupTouch } from "./touch.js";
+import { yieldToBrowser } from "./coop.js";
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -55,16 +57,49 @@ function setLoading(pct, text) {
   loadingFill.style.width = pct + "%";
   if (text) loadingDetail.textContent = text;
 }
+// Let the browser paint the loading screen between build phases. Background
+// tabs can pause requestAnimationFrame indefinitely, so fall back to a timer
+// rather than stalling startup on a paint that cannot happen.
 const nextFrame = () =>
-  new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
-// Hand control back to the browser without waiting for a whole animation
-// frame: keeps long builds responsive at close to full speed.
-const yieldToBrowser = () =>
-  globalThis.scheduler?.yield
-    ? globalThis.scheduler.yield()
-    : new Promise((r) => setTimeout(r, 0));
+  new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    requestAnimationFrame(() => setTimeout(finish, 0));
+    setTimeout(finish, 100);
+  });
+const BOOT_LOG = params.get("bootlog") === "1";
+const __bootStart = performance.now();
+if (BOOT_LOG && typeof PerformanceObserver !== "undefined") {
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        console.info(
+          `[boot] longtask ${e.duration.toFixed(0)} ms at ${(e.startTime - __bootStart).toFixed(0)} ms`,
+        );
+      }
+    }).observe({ type: "longtask", buffered: true });
+  } catch {
+    /* longtask timing unavailable */
+  }
+}
 
 async function boot() {
+  let __t = __bootStart;
+  const __mark = BOOT_LOG
+    ? (label) => {
+        const now = performance.now();
+        console.info(`[boot] ${label}: ${(now - __t).toFixed(0)} ms`);
+        __t = now;
+      }
+    : () => {};
+  const pauseFrame = async () => {
+    await nextFrame();
+    __t = performance.now();
+  };
   // ---------------------------------------------------------- renderer
   const canvas = $("#scene");
   const renderer = new THREE.WebGLRenderer({
@@ -126,14 +161,23 @@ async function boot() {
     /* optional */
   }
   document.title = `${city.meta.name} 3D — walkable map`;
+  __mark("load map data");
 
   setLoading(15, "shaping terrain");
-  await nextFrame();
+  await pauseFrame();
   const terrain = createTerrain(city.meta, tbuf);
-  smoothRoadBeds(terrain, city);
-  // network-wide road design: smooth, grade-limited profiles; terrain is cut/filled to match
-  const roadPre = prepareBridgeDecks(city, terrain);
-  const roadDesign = designRoads(terrain, city, roadPre);
+  __mark("createTerrain");
+  await smoothRoadBeds(terrain, city);
+  __mark("smoothRoadBeds");
+  // network-wide road design: smooth, grade-limited profiles; terrain is cut/filled to match.
+  // The numeric solver runs in a Web Worker so the loading screen stays responsive.
+  const roadPre = await prepareBridgeDecks(city, terrain);
+  __mark("prepareBridgeDecks");
+  setLoading(16, "designing streets & slopes");
+  const roadDesign = await designRoads(terrain, city, roadPre, {
+    onProgress: (f) => setLoading(16 + f * 15),
+  });
+  __mark("designRoads");
   roadPre.design = roadDesign;
   if (roadDesign) console.info("road design", { ways: roadDesign.ways, nodes: roadDesign.nodes, rounds: roadDesign.rounds, maxGrade: +roadDesign.worst.toFixed(3), overLimit: +(roadDesign.overFrac * 100).toFixed(2) + "%" });
   let chm = null;
@@ -185,19 +229,21 @@ async function boot() {
   } catch {
     /* optional */
   }
+  __mark("fetch history/lcm");
   const {
     colors: terrainColors,
     pave: paveMask,
     farm: farmMask,
     forest: forestMask,
     landfill: landfillMask,
-  } = paintTerrain(terrain, city, { lcm });
+  } = await paintTerrain(terrain, city, { lcm });
+  __mark("paintTerrain");
   terrain.colors = terrainColors;
   terrain.pave = paveMask;
   terrain.farm = farmMask;
   terrain.forest = forestMask;
   terrain.landfill = landfillMask;
-  const terrainMesh = buildTerrainMesh(
+  const terrainMesh = await buildTerrainMesh(
     terrain,
     terrainColors,
     paveMask,
@@ -205,6 +251,7 @@ async function boot() {
     forestMask,
     landfillMask,
   );
+  __mark("buildTerrainMesh");
   // Ground material: vertex colours pick the hue, five tiled detail maps
   // supply the surface — grass blades/patches for meadows, concrete
   // grain/joints for paved town ground, ploughed furrows on farmland, leaf
@@ -216,6 +263,7 @@ async function boot() {
   const farmTex = makeFarmlandTexture(maxAniso);
   const forestTex = makeForestFloorTexture(maxAniso);
   const lfillTex = makeRubbleTexture(maxAniso);
+  __mark("ground textures");
   const terrainMat = terrainMesh.material;
   terrainMat.map = grassTex;
   terrainMat.onBeforeCompile = (shader) => {
@@ -269,8 +317,9 @@ async function boot() {
     32,
     `extruding ${city.buildings.length.toLocaleString("en")} buildings`,
   );
-  await nextFrame();
-  const bld = buildBuildings(city, terrain, maxAniso);
+  await pauseFrame();
+  const bld = await buildBuildings(city, terrain, maxAniso);
+  __mark("buildBuildings");
   for (const m of bld.wallMeshes || (bld.wallMesh ? [bld.wallMesh] : []))
     scene.add(m);
   for (const m of bld.roofMeshes || (bld.roofMesh ? [bld.roofMesh] : []))
@@ -285,8 +334,9 @@ async function boot() {
   if (bld.landmarkMesh) scene.add(bld.landmarkMesh);
 
   setLoading(58, "laying streets & rails");
-  await nextFrame();
-  const roads = buildRoads(city, terrain, maxAniso, roadPre);
+  await pauseFrame();
+  const roads = await buildRoads(city, terrain, maxAniso, roadPre);
+  __mark("buildRoads");
   scene.add(roads.group);
   // Tunnel bore walls join the building collision hash so you can't walk
   // through the lining into the hillside.
@@ -393,28 +443,34 @@ async function boot() {
   }
 
   setLoading(70, "planting parks, rivers & forests");
-  await nextFrame();
-  const greens = buildGreens(city, terrain, maxAniso);
+  await pauseFrame();
+  const greens = await buildGreens(city, terrain, maxAniso);
   if (greens) scene.add(greens);
-  const water = buildWater(city, terrain);
+  __mark("greens");
+  const water = await buildWater(city, terrain);
   if (water) scene.add(water);
-  const surfaces = buildSurfaces(city, terrain, maxAniso);
+  __mark("water");
+  const surfaces = await buildSurfaces(city, terrain, maxAniso);
   if (surfaces) scene.add(surfaces);
+  __mark("surfaces");
   const streetLights = buildStreetLights(city, terrain, {
     roadAt: roads.roadAt,
     offRoad: roads.offCarriageway,
+    lightCount: LOW ? 4 : 8,
   });
   if (streetLights) scene.add(streetLights);
+  __mark("streetLights");
   setLoading(78, "baking tree impostors");
-  await nextFrame();
+  await pauseFrame();
   let treeImpostors = null;
   try {
     treeImpostors = await prepareTreeImpostors({ maxAnisotropy: maxAniso });
   } catch (err) {
     console.warn("[trees] impostor bake failed, using procedural trees:", err);
   }
+  __mark("prepareTreeImpostors");
   setLoading(80, "growing forests");
-  await nextFrame();
+  await pauseFrame();
   const trees = buildTrees(city, terrain, {
     collision: bld.collision,
     tunnelExclusion: roads.tunnelExclusion,
@@ -443,6 +499,7 @@ async function boot() {
       await yieldToBrowser();
     }
   }
+  __mark("stream forest chunks");
   const osmTrees = buildPointTrees(city, terrain, {
     collision: bld.collision,
     tunnelExclusion: roads.tunnelExclusion,
@@ -451,6 +508,7 @@ async function boot() {
     impostors: treeImpostors,
   });
   if (osmTrees) scene.add(osmTrees);
+  __mark("buildPointTrees");
   // The far canopy is fully removed in low-performance mode. It is built on
   // demand: at boot only when not low, or in the background when the quality
   // toggle goes back up.
@@ -477,39 +535,38 @@ async function boot() {
     }
   }
   if (!LOW) await growCanopy();
-  await nextFrame();
+  __mark("canopy");
+  await pauseFrame();
   // const forestCanopy = null;
-  const cemeteries = buildCemeteries(city, terrain);
-  if (cemeteries) scene.add(cemeteries);
-  const fuel = buildGasStations(city, terrain, { collision: bld.collision });
-  if (fuel) scene.add(fuel);
-  const signals = buildTrafficSignals(city, terrain);
-  if (signals) scene.add(signals);
-  const busStops = buildBusStops(city, terrain);
-  if (busStops) scene.add(busStops);
-  const fountains = buildFountains(city, terrain);
-  if (fountains) scene.add(fountains);
-  const memorials = buildMemorials(city, terrain);
-  if (memorials) scene.add(memorials);
-  const crossings = buildCrossings(city, terrain, roads.roadAt);
-  if (crossings) scene.add(crossings);
-  await nextFrame();
-  const fences = buildFences(city, terrain, {
-    roadAt: roads.roadAt,
-    tunnelExclusion: roads.tunnelExclusion,
-    deckAt: roads.bridgeInterior,
-  });
-  if (fences) scene.add(fences);
-  const shelters = buildShelters(city, terrain);
-  if (shelters) scene.add(shelters);
-  const platforms = buildPlatforms(city, terrain);
-  if (platforms) scene.add(platforms);
-  const busStationAreas = buildBusStationAreas(city, terrain);
-  if (busStationAreas) scene.add(busStationAreas);
-  const roofOnly = buildRoofOnly(city, terrain);
-  if (roofOnly) scene.add(roofOnly);
-  const swimmingPools = buildSwimmingPools(city, terrain);
-  if (swimmingPools) scene.add(swimmingPools);
+  const addBuilt = async (label, make) => {
+    const t0 = BOOT_LOG ? performance.now() : 0;
+    const obj = await make();
+    if (BOOT_LOG)
+      console.info(`[boot]   ${label}: ${(performance.now() - t0).toFixed(0)} ms`);
+    if (obj) scene.add(obj);
+  };
+  await addBuilt("cemeteries", () => buildCemeteries(city, terrain));
+  await addBuilt("gas stations", () => buildGasStations(city, terrain, { collision: bld.collision }));
+  await addBuilt("signals", () => buildTrafficSignals(city, terrain));
+  await addBuilt("bus stops", () => buildBusStops(city, terrain));
+  await addBuilt("fountains", () => buildFountains(city, terrain));
+  await addBuilt("memorials", () => buildMemorials(city, terrain));
+  await addBuilt("crossings", () => buildCrossings(city, terrain, roads.roadAt));
+  __mark("misc A");
+  await pauseFrame();
+  await addBuilt("fences", () =>
+    buildFences(city, terrain, {
+      roadAt: roads.roadAt,
+      tunnelExclusion: roads.tunnelExclusion,
+      deckAt: roads.bridgeInterior,
+    }),
+  );
+  await addBuilt("shelters", () => buildShelters(city, terrain));
+  await addBuilt("platforms", () => buildPlatforms(city, terrain));
+  await addBuilt("bus station areas", () => buildBusStationAreas(city, terrain));
+  await addBuilt("roof only", () => buildRoofOnly(city, terrain));
+  await addBuilt("swimming pools", () => buildSwimmingPools(city, terrain));
+  __mark("misc B");
   // Church-yard custom fence/trees removed by request.
   // const grounds = buildLandmarkGrounds(city, terrain, bld.collision);
   // if (grounds) scene.add(grounds);
@@ -518,8 +575,9 @@ async function boot() {
   await loadCustomModels(city, terrain, scene, bld.collision);
 
   setLoading(93, "drawing the minimap");
-  await nextFrame();
+  await pauseFrame();
   const minimap = createMinimap(city, terrain);
+  __mark("minimap");
 
   // ---------------------------------------------------------- sky & lights
   const sky = new Sky();
@@ -528,6 +586,9 @@ async function boot() {
   const skyU = sky.material.uniforms;
   skyU.mieCoefficient.value = 0.006;
   skyU.mieDirectionalG.value = 0.82;
+
+  const stars = createStars();
+  scene.add(stars.points);
 
   const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
   scene.add(hemi);
@@ -578,6 +639,8 @@ async function boot() {
     skyU.sunPosition.value.copy(sunVec);
     skyU.rayleigh.value = P.rayleigh;
     skyU.turbidity.value = P.turbidity;
+    stars.setSunDirection(sunVec);
+    stars.setVisibility(P.stars ?? 0);
 
     sunLight.color.setHex(P.sunCol);
     sunLight.intensity = P.sun;
@@ -936,8 +999,19 @@ async function boot() {
     // the pixel ratio)
     dpr.update(dt, ADAPTIVE_DPR && !lowQuality);
 
-    // sky dome follows the camera
+    // sky dome and star field follow the camera
     sky.position.copy(camera.position);
+    stars.points.position.copy(camera.position);
+    stars.update(
+      now * 0.001,
+      renderer.getPixelRatio() *
+        Math.min(2.2, Math.max(0.8, window.innerHeight / 1080)),
+    );
+    streetLights?.userData.update?.(
+      camera.position,
+      renderer.domElement.height,
+      camera.projectionMatrix.elements[5],
+    );
 
     // shadow box follows the active view, biased toward where it looks; the
     // map is only re-rendered when the box moves or the time of day changed
@@ -990,6 +1064,7 @@ async function boot() {
     }
   }
   renderer.setAnimationLoop(frame);
+  __mark("setup+first frame");
 
   // ---------------------------------------------------------- done
   setLoading(100, "ready");
@@ -998,7 +1073,7 @@ async function boot() {
     hud.classList.add("hidden");
     mmWrap.classList.add("hidden");
   }
-  await nextFrame();
+  await pauseFrame();
   $("#loading").classList.add("done");
   setTimeout(() => $("#loading").remove(), 700);
 
@@ -1011,6 +1086,7 @@ async function boot() {
     camera,
     renderer,
     applyTime,
+    stars,
     bld,
     roads,
     trees,

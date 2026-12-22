@@ -205,8 +205,18 @@ function makeImpostorGeometries(v) {
       g.translate(0, baseY + side * 0.5, 0);
       return g;
     });
-  const lo = mergeGeometries(planes([0, Math.PI / 2]));
-  const hi = mergeGeometries(planes([Math.PI / 4, (3 * Math.PI) / 4]));
+  // Bushes are seen up close from eye level, so use three crossed planes for
+  // a fuller silhouette; trees keep the cheaper two-plane cross.
+  const loAngles =
+    v.kind === "bush"
+      ? [0, Math.PI / 3, (2 * Math.PI) / 3]
+      : [0, Math.PI / 2];
+  const hiAngles =
+    v.kind === "bush"
+      ? [Math.PI / 6, Math.PI / 2, (5 * Math.PI) / 6]
+      : [Math.PI / 4, (3 * Math.PI) / 4];
+  const lo = mergeGeometries(planes(loAngles));
+  const hi = mergeGeometries(planes(hiAngles));
   for (const g of [lo, hi]) {
     g.computeVertexNormals();
     g.computeBoundingSphere();
@@ -671,8 +681,7 @@ export function buildTrees(city, terrain, opts = {}) {
     return false;
   };
 
-  // Forest stays dense; everything else is a third of the previous rate so
-  // parks and scrub read as open landscape with occasional trees.
+  // Forest stays dense; scrub gets low bushes (not trees); others are sparse.
   // 5 = land-cover tree cover inside town (yards, street greenery), 6 = land-cover grass in town
   // 7 = land-cover tree cover outside urban/forest polygons (yards, roadside, small patches)
   const NON_FOREST_TREE_DENSITY = 10; // trees/ha for land-cover trees outside contiguous forest
@@ -680,7 +689,7 @@ export function buildTrees(city, terrain, opts = {}) {
     k === 1
       ? 180
       : k === 0
-        ? 22
+        ? 180
         : k === 3
           ? 2.5
           : k === 5
@@ -763,7 +772,7 @@ export function buildTrees(city, terrain, opts = {}) {
     }
     const seed = ((cx * 73856093) ^ (cz * 19349663) ^ 0x9e3779b9) >>> 0;
     const rng = mulberry32(seed || 1);
-    const lists = { spruce: [], pine: [], deciduous: [] };
+    const lists = { spruce: [], pine: [], deciduous: [], bush: [] };
     const x0 = cx * TREE_CHUNK,
       z0 = cz * TREE_CHUNK;
     const tries = Math.round(
@@ -838,15 +847,31 @@ export function buildTrees(city, terrain, opts = {}) {
       if (urbanGreen)
         kind = rng() < 0.82 ? "deciduous" : rng() < 0.5 ? "pine" : "spruce";
       const chmH = chm ? chm.sample(x, z) : 0;
+      // Scrub is mostly low bushes, with a few young trees mixed in.
+      const scrubTree = scrub && rng() < (chmH > 2.2 ? 0.45 : 0.09);
+      const scrubBush = scrub && !scrubTree;
+      if (scrubBush) kind = "deciduous"; // tint fallback uses the broadleaf palette
       let h;
-      if (chmH > 2.5) {
+      if (scrubBush) {
+        // Low rounded bushes / shrubs. The baked impostors already carry the
+        // model's natural aspect ratio, so keep the extra scaling mild.
+        h = 0.8 + rng() * 0.8;
+        if (chmH > 0.8 && chmH < 4)
+          h = Math.max(0.8, Math.min(2.0, chmH * (0.65 + rng() * 0.3)));
+      } else if (scrubTree) {
+        // Small saplings / young trees scattered through the scrub.
+        h =
+          chmH > 2.2
+            ? Math.max(3.0, Math.min(6.5, chmH * (0.8 + rng() * 0.25)))
+            : 3.0 + rng() * 2.6;
+      } else if (chmH > 2.5) {
         const jitter = 0.82 + rng() * 0.36;
         h = Math.max(3.5, Math.min(42, chmH * jitter));
         if (!urbanGreen && h > 18 && kind === "deciduous" && rng() < 0.35)
           kind = "spruce";
       } else {
         const baseH =
-          (scrub ? 4.8 : kind === "deciduous" ? 8.4 : 10.5) +
+          (kind === "deciduous" ? 8.4 : 10.5) +
           rng() * 6.5 +
           rng() * 4.0;
         h =
@@ -854,16 +879,26 @@ export function buildTrees(city, terrain, opts = {}) {
             ? Math.min(baseH, 12.5) * (0.78 + rng() * 0.28)
             : baseH * (1 + far * 0.65)) * (kind === "deciduous" ? 0.86 : 1);
       }
-      const spring = kind === "deciduous" && rng() > 0.76;
-      const wide =
-        (kind === "deciduous" ? 1.55 : 1.08) *
-        (0.84 + rng() * 0.42) *
-        (scrub ? 1.05 : 1) *
-        (0.92 + far * 0.18);
-      const tall =
-        kind === "deciduous" ? 0.8 + rng() * 0.2 : 0.98 + rng() * 0.18;
+      // Shrubs are baked from the summer pack, so never tint them as spring.
+      const spring = kind === "deciduous" && rng() > 0.76 && !scrubBush;
+      let wide, tall;
+      if (scrubBush) {
+        wide = 0.9 + rng() * 0.4;
+        tall = 0.8 + rng() * 0.2;
+      } else if (scrubTree) {
+        wide =
+          (kind === "deciduous" ? 1.25 : 0.95) * (0.85 + rng() * 0.3);
+        tall = kind === "deciduous" ? 0.8 + rng() * 0.2 : 0.95 + rng() * 0.15;
+      } else {
+        wide =
+          (kind === "deciduous" ? 1.55 : 1.08) *
+          (0.84 + rng() * 0.42) *
+          (0.92 + far * 0.18);
+        tall =
+          kind === "deciduous" ? 0.8 + rng() * 0.2 : 0.98 + rng() * 0.18;
+      }
       if (tunnelExclusion?.(x, z, 6.0)) continue;
-      lists[kind].push({
+      lists[scrubBush ? "bush" : kind].push({
         x,
         y: terrain.heightAt(x, z),
         z,
@@ -880,69 +915,117 @@ export function buildTrees(city, terrain, opts = {}) {
     }
 
     const entry = { cx, cz, meshes: [], lod: [], count: 0 };
-    for (const kind of ["spruce", "pine", "deciduous"]) {
+    for (const kind of ["spruce", "pine", "deciduous", "bush"]) {
       const arr = lists[kind];
       if (!arr.length) continue;
-      let loGeo, hiGeo, loMat, hiMat;
-      const variants = variantsByKind?.[kind];
+      const renderKind = kind === "bush" ? "deciduous" : kind;
+      const variants =
+        variantsByKind?.[kind] ||
+        (kind === "bush" ? null : variantsByKind?.[renderKind]);
+
+      // Build one or more (variant, instances) batches. Bushes are split over
+      // a few species per chunk so a 320 m scrub patch isn't all one clone.
+      const batches = [];
       if (variants?.length) {
         const pick = hash01(cx * 91.7 + cz * 311.3 + kind.length * 17.1);
-        const v =
-          variants[Math.floor(pick * variants.length) % variants.length];
-        const g = makeImpostorGeometries(v);
-        loGeo = g.lo;
-        hiGeo = g.hi;
-        loMat = makeImpostorMat(v, false);
-        hiMat = makeImpostorMat(v, true);
+        if (kind === "bush" && variants.length > 1) {
+          const n = variants.length;
+          const speciesCount = Math.min(3, n);
+          const start = Math.floor(pick * n) % n;
+          const step = Math.max(1, Math.floor(n / speciesCount));
+          const buckets = Array.from({ length: speciesCount }, () => []);
+          for (const t of arr) {
+            const bi = Math.min(
+              speciesCount - 1,
+              Math.floor(t.hue * speciesCount),
+            );
+            buckets[bi].push(t);
+          }
+          for (let bi = 0; bi < speciesCount; bi++) {
+            if (!buckets[bi].length) continue;
+            batches.push({
+              variant: variants[(start + bi * step) % n],
+              list: buckets[bi],
+              tag: `v${bi}`,
+            });
+          }
+        } else {
+          const v =
+            variants[Math.floor(pick * variants.length) % variants.length];
+          batches.push({ variant: v, list: arr, tag: "" });
+        }
       } else {
-        loGeo = geos.lo[kind];
-        hiGeo = geos.hi[kind];
-        loMat = makeFoliageMat(kind, false, leafTex);
-        hiMat = makeFoliageMat(kind, true, leafTex);
+        batches.push({ variant: null, list: arr, tag: "" });
       }
-      const lo = new THREE.InstancedMesh(loGeo, loMat, arr.length);
-      lo.name = "tree-crowns-" + kind + "-" + cx + "-" + cz + "-lo";
-      let mnx = Infinity,
-        mny = Infinity,
-        mnz = Infinity,
-        mxx = -Infinity,
-        mxy = -Infinity,
-        mxz = -Infinity;
-      for (let i = 0; i < arr.length; i++) {
-        const t = arr[i];
-        dummy.position.set(t.x, t.y - 0.1, t.z);
-        dummy.rotation.set(t.leanX, t.rot, t.leanZ);
-        dummy.scale.set(t.h * t.wide, t.h * t.tall, t.h * t.wide);
-        dummy.updateMatrix();
-        lo.setMatrixAt(i, dummy.matrix);
-        color.copy(impostorTint(kind, t.hue, t.r, t.spring));
-        lo.setColorAt(i, color);
-        if (t.x < mnx) mnx = t.x;
-        if (t.x > mxx) mxx = t.x;
-        if (t.z < mnz) mnz = t.z;
-        if (t.z > mxz) mxz = t.z;
-        if (t.y < mny) mny = t.y;
-        if (t.y + t.h * 1.4 > mxy) mxy = t.y + t.h * 1.4;
+
+      for (const batch of batches) {
+        const list = batch.list;
+        let loGeo, hiGeo, loMat, hiMat;
+        if (batch.variant) {
+          const v = batch.variant;
+          const g = makeImpostorGeometries(v);
+          loGeo = g.lo;
+          hiGeo = g.hi;
+          loMat = makeImpostorMat(v, false);
+          hiMat = makeImpostorMat(v, true);
+        } else {
+          loGeo = geos.lo[renderKind];
+          hiGeo = geos.hi[renderKind];
+          loMat = makeFoliageMat(renderKind, false, leafTex);
+          hiMat = makeFoliageMat(renderKind, true, leafTex);
+        }
+        const lo = new THREE.InstancedMesh(loGeo, loMat, list.length);
+        lo.name =
+          "tree-crowns-" +
+          kind +
+          (batch.tag ? "-" + batch.tag : "") +
+          "-" +
+          cx +
+          "-" +
+          cz +
+          "-lo";
+        let mnx = Infinity,
+          mny = Infinity,
+          mnz = Infinity,
+          mxx = -Infinity,
+          mxy = -Infinity,
+          mxz = -Infinity;
+        for (let i = 0; i < list.length; i++) {
+          const t = list[i];
+          dummy.position.set(t.x, t.y - 0.1, t.z);
+          dummy.rotation.set(t.leanX, t.rot, t.leanZ);
+          dummy.scale.set(t.h * t.wide, t.h * t.tall, t.h * t.wide);
+          dummy.updateMatrix();
+          lo.setMatrixAt(i, dummy.matrix);
+          color.copy(impostorTint(renderKind, t.hue, t.r, t.spring));
+          lo.setColorAt(i, color);
+          if (t.x < mnx) mnx = t.x;
+          if (t.x > mxx) mxx = t.x;
+          if (t.z < mnz) mnz = t.z;
+          if (t.z > mxz) mxz = t.z;
+          if (t.y < mny) mny = t.y;
+          if (t.y + t.h * 1.4 > mxy) mxy = t.y + t.h * 1.4;
+        }
+        lo.instanceMatrix.needsUpdate = true;
+        if (lo.instanceColor) lo.instanceColor.needsUpdate = true;
+        lo.computeBoundingSphere();
+        lo.castShadow = false;
+        lo.receiveShadow = false;
+        lo.frustumCulled = true;
+        group.add(lo);
+        entry.meshes.push(lo);
+        entry.count += list.length;
+        entry.lod.push({
+          lo,
+          hi: null,
+          center: new THREE.Vector3(
+            (mnx + mxx) / 2,
+            (mny + mxy) / 2,
+            (mnz + mxz) / 2,
+          ),
+          radius: 0.5 * Math.hypot(mxx - mnx, mxy - mny, mxz - mnz) + 2,
+        });
       }
-      lo.instanceMatrix.needsUpdate = true;
-      if (lo.instanceColor) lo.instanceColor.needsUpdate = true;
-      lo.computeBoundingSphere();
-      lo.castShadow = false;
-      lo.receiveShadow = false;
-      lo.frustumCulled = true;
-      group.add(lo);
-      entry.meshes.push(lo);
-      entry.count += arr.length;
-      entry.lod.push({
-        lo,
-        hi: null,
-        center: new THREE.Vector3(
-          (mnx + mxx) / 2,
-          (mny + mxy) / 2,
-          (mnz + mxz) / 2,
-        ),
-        radius: 0.5 * Math.hypot(mxx - mnx, mxy - mny, mxz - mnz) + 2,
-      });
     }
     chunks.set(key, entry);
     loadedTrees += entry.count;

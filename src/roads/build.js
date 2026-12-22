@@ -15,6 +15,7 @@ import { computeElevatedLevels } from "./corridor.js";
 import { bridgeDecks, addBridgeStructure } from "./bridges.js";
 import { addDeckSegments, makeRoadSurfaceAt } from "./decks.js";
 import { buildTunnels } from "./tunnels.js";
+import { createTimeSlicer } from "../coop.js";
 
 // ------------------------------------------------------------------ assembly
 
@@ -23,12 +24,23 @@ import { buildTunnels } from "./tunnels.js";
  * the road design pass (design.js) can read the deck heights before the terrain is graded, and
  * buildRoads() then reuses exactly the same decks.
  */
-export function prepareBridgeDecks(city, terrain) {
+export async function prepareBridgeDecks(city, terrain) {
+  const slice = createTimeSlicer();
   const classes = city.meta.roadClasses;
   // Subdivide long segments so ground ribbons follow the terrain closely.
   // (Endpoints stay bit-identical, so bridge chain detection still matches.)
-  const roadWays = city.roads.map((r) => ({ ...r, p: subdivideFlat(r.p, 5) }));
-  const railWays = city.rails.map((r) => ({ ...r, p: subdivideFlat(r.p, 6) }));
+  const roadWays = new Array(city.roads.length);
+  for (let i = 0; i < city.roads.length; i++) {
+    await slice();
+    const r = city.roads[i];
+    roadWays[i] = { ...r, p: subdivideFlat(r.p, 5) };
+  }
+  const railWays = new Array(city.rails.length);
+  for (let i = 0; i < city.rails.length; i++) {
+    await slice();
+    const r = city.rails[i];
+    railWays[i] = { ...r, p: subdivideFlat(r.p, 6) };
+  }
 
   // ---- vehicle roads & paths
   const roadKind = (r) => {
@@ -43,7 +55,7 @@ export function prepareBridgeDecks(city, terrain) {
   const roadBaseY = (r) => (PATH_CLASSES.has(classes[r.k].name) ? 0.16 : 0.2);
   // One vertical solve for roads AND rails together, so decks over/under each other separate properly.
   const nRoad = roadWays.length;
-  const decks = bridgeDecks(
+  const decks = await bridgeDecks(
     roadWays.concat(railWays),
     (i) => (i < nRoad ? roadKind(roadWays[i]) : "rail"),
     (i) => (i < nRoad ? roadBaseY(roadWays[i]) : 0.17),
@@ -52,7 +64,8 @@ export function prepareBridgeDecks(city, terrain) {
   return { roadWays, railWays, decks, nRoad, roadKind, roadBaseY };
 }
 
-export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
+export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
+  const slice = createTimeSlicer();
   // vehicle roads are bucketed by surface + painted markings (see below)
   const roadBuckets = new Map();
   const roadBucket = (surface, marking) => {
@@ -112,7 +125,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   };
 
   const { roadWays, railWays, decks, nRoad, roadKind, roadBaseY } =
-    pre || prepareBridgeDecks(city, terrain);
+    pre || (await prepareBridgeDecks(city, terrain));
   const serviceBuckets = new Map(); // marking -> buffer (service roads keep their own offset/order)
   const serviceBucket = (marking) => {
     let b = serviceBuckets.get(marking);
@@ -142,7 +155,9 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         arr.push(seg);
       }
   };
+  let deckIdx = 0;
   for (const [di, bd] of decks) {
+    if ((deckIdx++ & 15) === 0) await slice();
     const w = di < nRoad ? roadWays[di] : railWays[di - nRoad];
     const hw = di < nRoad ? (w.w || classes[w.k].width) / 2 + 0.35 : 2.45;
     for (let i = 0; i < bd.deck.length - 1; i++)
@@ -176,9 +191,11 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // bridge piers from standing in another road's surface
   const SEG_CELL = 32;
   const segGrid = new Map();
-  roadWays.forEach((r, wi) => {
+  for (let wi = 0; wi < roadWays.length; wi++) {
+    if ((wi & 15) === 0) await slice();
+    const r = roadWays[wi];
     const cls = classes[r.k];
-    if (!cls || r.tu) return;
+    if (!cls || r.tu) continue;
     const isPath = PATH_CLASSES.has(cls.name);
     const hw = roadWidth(r, cls) / 2;
     for (let i = 0; i + 3 < r.p.length; i += 2) {
@@ -197,7 +214,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           arr.push(seg);
         }
     }
-  });
+  }
   const nearestRoadSeg = (x, z) => {
     const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
     if (!arr) return null;
@@ -298,10 +315,12 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     return out;
   };
 
-  roadWays.forEach((r, idx) => {
+  for (let idx = 0; idx < roadWays.length; idx++) {
+    if ((idx & 7) === 0) await slice();
+    const r = roadWays[idx];
     const cls = classes[r.k];
-    if (!cls) return;
-    if (r.tu) return; // tunnels are underground: don't draw road surface on terrain
+    if (!cls) continue;
+    if (r.tu) continue; // tunnels are underground: don't draw road surface on terrain
     const isPath = PATH_CLASSES.has(cls.name);
     const isSteps = cls.name === "steps";
     const isService = cls.name === "service";
@@ -456,11 +475,13 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         if (g1 > g0) drawGround(r.p.slice(g0 * 2, g1 * 2 + 2), lvl ? lvl.slice(g0, g1 + 1) : null);
       } else drawGround(walkPath, lvl);
     }
-  });
+  }
 
   // ---- railways (ballast bed + two steel rails, elevated on bridges)
-  railWays.forEach((r, idx) => {
-    if (r.tu) return; // tunnels are underground
+  for (let idx = 0; idx < railWays.length; idx++) {
+    await slice();
+    const r = railWays[idx];
+    if (r.tu) continue; // tunnels are underground
     const bd = decks.get(nRoad + idx);
     if (bd) {
       addRibbon(ballast, r.p, 2.8, 0, 3, terrain, 0, (i) => bd.deck[i]);
@@ -539,8 +560,9 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         if (g1 > g0) drawRailGround(r.p.slice(g0 * 2, g1 * 2 + 2));
       } else drawRailGround(r.p);
     }
-  });
+  }
 
+  await slice();
   const group = new THREE.Group();
   group.name = "roads";
 
@@ -549,6 +571,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   let roadMat = null;
   for (const b of roadBuckets.values()) {
     if (!b.idx.length) continue;
+    await slice();
     let map, bumpMap;
     if (b.surface === 1) {
       ({ map, bumpMap } = makeCobbleMaps(anisotropy));
@@ -586,8 +609,9 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
 
   // One mesh per path surface: concrete (footways + track grade1), gravel
   // (track grade2) and dirt (track grade3/4).
-  const addPathMesh = (buf, variant, name) => {
+  const addPathMesh = async (buf, variant, name) => {
     if (!buf.idx.length) return null;
+    await slice();
     const mat = new THREE.MeshStandardMaterial({
       map: makePathTexture(anisotropy, variant),
       bumpMap: makePathBump(anisotropy, variant),
@@ -605,11 +629,11 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     group.add(mesh);
     return mesh;
   };
-  const pathMat = addPathMesh(paths, "default", "roads-paths")?.material || null;
-  addPathMesh(pathGravel, "gravel", "roads-paths-gravel");
-  addPathMesh(pathDirt, "dirt", "roads-paths-dirt");
-  addPathMesh(pathSoft, "soft", "roads-paths-soft");
-  addPathMesh(pathCobble, "cobble", "roads-paths-cobble");
+  const pathMat = (await addPathMesh(paths, "default", "roads-paths"))?.material || null;
+  await addPathMesh(pathGravel, "gravel", "roads-paths-gravel");
+  await addPathMesh(pathDirt, "dirt", "roads-paths-dirt");
+  await addPathMesh(pathSoft, "soft", "roads-paths-soft");
+  await addPathMesh(pathCobble, "cobble", "roads-paths-cobble");
   console.info(
     `[roads] path quads: concrete=${paths.idx.length / 6} gravel=${pathGravel.idx.length / 6} ` +
       `dirt=${pathDirt.idx.length / 6} soft=${pathSoft.idx.length / 6} cobble=${pathCobble.idx.length / 6}`,
@@ -620,6 +644,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // top of the roads they branch from.
   for (const [marking, buf] of serviceBuckets) {
     if (!buf.idx.length) continue;
+    await slice();
     const mat = new THREE.MeshStandardMaterial({
       map: makeRoadTexture(anisotropy, { centerLine: marking >= 1 }),
       bumpMap: makeRoadBump(anisotropy),
@@ -639,6 +664,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   }
 
   if (ballast.idx.length) {
+    await slice();
     const railGroup = new THREE.Group();
     railGroup.name = "rails";
     const ballastMaps = makeBallastMaps(anisotropy);
@@ -667,6 +693,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   }
 
   if (concrete.idx.length) {
+    await slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute(
       "position",
@@ -689,6 +716,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   }
 
   if (skirt.idx.length) {
+    await slice();
     const skirtGeo = ribbonGeometry(skirt);
     const skirtMat = new THREE.MeshStandardMaterial({
       vertexColors: skirt.col.length > 0,
@@ -703,6 +731,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     group.add(skirtMesh);
   }
 
+  await slice();
   const tunnels = buildTunnels(city, terrain, classes, anisotropy);
   group.add(tunnels.group);
 

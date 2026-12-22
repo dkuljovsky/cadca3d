@@ -3,6 +3,7 @@
 
 import * as THREE from "three";
 import { hash01 } from "../geo.js";
+import { createTimeSlicer } from "../coop.js";
 import { insideBuildingFootprint } from "./util.js";
 
 export function buildGasStations(city, terrain, opts = {}) {
@@ -214,7 +215,8 @@ export function buildFountains(city, terrain) {
   return group;
 }
 
-export function buildFences(city, terrain, opts = {}) {
+export async function buildFences(city, terrain, opts = {}) {
+  const slice = createTimeSlicer();
   const items = city.fences || [];
   if (!items.length) return null;
   const roadAt = opts.roadAt || null;
@@ -256,7 +258,9 @@ export function buildFences(city, terrain, opts = {}) {
     const seg={ax,az,bx,bz,hw};
     for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){ const k=i+","+j; let a=roadGrid.get(k); if(!a) roadGrid.set(k,(a=[])); a.push(seg); }
   };
+  let rCount = 0;
   for (const r of (city.roads || [])) {
+    if ((rCount++ & 7) === 0) await slice();
     const cls = roadClasses[r.k]; if (!cls || PATH.has(cls.name)) continue;
     if (r.b > 0 || r.tu) continue;
     const hw = (r.w || cls.width) / 2;
@@ -349,6 +353,7 @@ export function buildFences(city, terrain, opts = {}) {
   const step = items.length > maxItems ? Math.ceil(items.length / maxItems) : 1;
   let drawn = 0;
   for (let fi=0; fi<items.length; fi+=step) {
+    await slice();
     const f = items[fi];
     const p = f.p; if (!p || p.length < 4) continue;
     const type = f.t || 'fence';
@@ -363,7 +368,9 @@ export function buildFences(city, terrain, opts = {}) {
     // apart, far too coarse to follow a descending road.
     const MAX_SEG = 4; // m
     const pts = [];
+    let subCount = 0;
     for (let i=0;i+3<p.length;i+=2){
+      if ((subCount++ & 63) === 63) await slice();
       const ax=p[i], az=p[i+1], bx=p[i+2], bz=p[i+3];
       const n = Math.max(1, Math.ceil(Math.hypot(bx-ax, bz-az) / MAX_SEG));
       for (let q=0;q<n;q++) pts.push([ax+(bx-ax)*(q/n), az+(bz-az)*(q/n)]);
@@ -394,6 +401,7 @@ export function buildFences(city, terrain, opts = {}) {
     });
 
     for (let i=0;i+1<pts.length;i++){
+      if ((i & 31) === 31) await slice();
       let ax=pts[i][0], az=pts[i][1], bx=pts[i+1][0], bz=pts[i+1][1];
       const pushed = pushOutOfRoad(ax,az,bx,bz);
       ax=pushed[0]; az=pushed[1]; bx=pushed[2]; bz=pushed[3];

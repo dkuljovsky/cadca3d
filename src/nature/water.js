@@ -5,8 +5,10 @@ import * as THREE from "three";
 import { pointInPoly, hash01 } from "../geo.js";
 import { addRibbon, subdivideFlat } from "../roads/index.js";
 import { triangulateRing } from "./util.js";
+import { createTimeSlicer } from "../coop.js";
 
-export function buildWater(city, terrain) {
+export async function buildWater(city, terrain) {
+  const slice = createTimeSlicer();
   const group = new THREE.Group();
   group.name = "water";
 
@@ -31,6 +33,7 @@ export function buildWater(city, terrain) {
   };
 
   for (let wi = 0; wi < city.waters.length; wi++) {
+    await slice();
     const poly = city.waters[wi];
     const tri = triangulateRing(poly);
     if (!tri) continue;
@@ -62,7 +65,16 @@ export function buildWater(city, terrain) {
       midCache.set(key, m);
       return m;
     };
-    const emit = (a, b, d, depth) => {
+    // Iterative subdivision so a large river polygon can yield mid-way.
+    const stack = [];
+    for (let fi = tri.faces.length - 1; fi >= 0; fi--) {
+      const f = tri.faces[fi];
+      stack.push([f[0], f[1], f[2], 0]);
+    }
+    let ops = 0;
+    while (stack.length) {
+      const item = stack.pop();
+      const a = item[0], b = item[1], d = item[2], depth = item[3];
       const ax = verts[a * 2], az = verts[a * 2 + 1];
       const bx = verts[b * 2], bz = verts[b * 2 + 1];
       const cx = verts[d * 2], cz = verts[d * 2 + 1];
@@ -72,18 +84,18 @@ export function buildWater(city, terrain) {
       const longest = Math.max(lab, lbc, lca);
       if (longest <= MAX_EDGE * MAX_EDGE || depth >= 7) {
         idx.push(base + a, base + b, base + d);
-        return;
+      } else {
+        // split the longest edge at its midpoint through the opposite vertex
+        let a2, b2, d2;
+        if (lbc >= lab && lbc >= lca) { a2 = b; b2 = d; d2 = a; }
+        else if (lca >= lab) { a2 = d; b2 = a; d2 = b; }
+        else { a2 = a; b2 = b; d2 = d; }
+        const m = mid(a2, b2);
+        stack.push([m, b2, d2, depth + 1]);
+        stack.push([a2, m, d2, depth + 1]);
       }
-      // split the longest edge at its midpoint through the opposite vertex
-      let a2, b2, d2;
-      if (lbc >= lab && lbc >= lca) { a2 = b; b2 = d; d2 = a; }
-      else if (lca >= lab) { a2 = d; b2 = a; d2 = b; }
-      else { a2 = a; b2 = b; d2 = d; }
-      const m = mid(a2, b2);
-      emit(a2, m, d2, depth + 1);
-      emit(m, b2, d2, depth + 1);
-    };
-    for (const f of tri.faces) emit(f[0], f[1], f[2], 0);
+      if ((++ops & 255) === 0) await slice();
+    }
   }
 
   const waterMat = new THREE.MeshStandardMaterial({
@@ -99,6 +111,7 @@ export function buildWater(city, terrain) {
   });
 
   if (idx.length) {
+    await slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
@@ -134,7 +147,10 @@ export function buildWater(city, terrain) {
       const seg={ax,az,bx,bz,hw};
       for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){ const k=i+","+j; let a=roadGrid.get(k); if(!a) roadGrid.set(k,(a=[])); a.push(seg); }
     };
-    for (const r of (city.roads || [])) {
+    const roads = city.roads || [];
+    for (let ri = 0; ri < roads.length; ri++) {
+      if ((ri & 63) === 0) await slice();
+      const r = roads[ri];
       const cls = roadClasses[r.k]; if (!cls || PATH.has(cls.name)) continue;
       if (r.b > 0) continue; // bridge over water: keep water below
       const hw = (r.w || cls.width) / 2 + 0.4;
@@ -154,7 +170,10 @@ export function buildWater(city, terrain) {
     };
 
     const out = { pos: [], uv: [], idx: [] };
-    for (const wl of city.waterLines) {
+    const waterLines = city.waterLines;
+    for (let li = 0; li < waterLines.length; li++) {
+      await slice();
+      const wl = waterLines[li];
       // Avoid double-rendering where a wide river is already a water polygon.
       if (wl.w >= 8 && midInsidePoly(wl.p)) continue;
       const pts = subdivideFlat(wl.p, 6);
@@ -173,6 +192,7 @@ export function buildWater(city, terrain) {
       flush();
     }
     if (out.idx.length) {
+      await slice();
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.Float32BufferAttribute(out.pos, 3));
       geo.setAttribute("uv", new THREE.Float32BufferAttribute(out.uv, 2));

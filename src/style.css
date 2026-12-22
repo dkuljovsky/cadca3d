@@ -385,11 +385,27 @@ kbd {
   overflow: hidden;
 }
 #loading-fill {
+  position: relative;
   height: 100%;
   width: 0%;
   border-radius: 99px;
   background: linear-gradient(90deg, var(--accent-2), var(--accent));
   transition: width 0.25s ease;
+  overflow: hidden;
+}
+#loading-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  transform: translateX(-100%);
+  animation: loader-shimmer 1.5s ease-in-out infinite;
+}
+@keyframes loader-shimmer {
+  to { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #loading-fill::after { animation: none; }
 }
 
 @media (max-width: 640px) {

@@ -3,6 +3,7 @@
 // ramps), plus parapets, piers, underside and end caps.
 
 import { frameAt } from "./ribbons.js";
+import { createTimeSlicer } from "../coop.js";
 
 // ------------------------------------------------------------------ bridges
 
@@ -101,7 +102,8 @@ const RAMP_PULL = 0.12;
  *
  * `kindOf(i)` and `baseYOf(i)` take the index of the way in `items`.
  */
-export function bridgeDecks(items, kindOf, baseYOf, terrain) {
+export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
+  const slice = createTimeSlicer();
   const nItems = items.length;
   const isBridge = (it) => it.b > 0 && !it.tu;
   const keyOf = (x, z) => Math.round(x * 10) + "," + Math.round(z * 10);
@@ -117,6 +119,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   const tunnelAt = new Set();
   const gAt = new Map(); // key -> [{ i, e }] for ground (non-tunnel) ways
   for (let i = 0; i < nItems; i++) {
+    if ((i & 31) === 31) await slice();
     const it = items[i];
     if (isBridge(it)) continue;
     for (let e = 0; e < 2; e++) {
@@ -159,6 +162,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   const nodeBridgeEnds = new Map();
   const nodeWays = new Map();
   for (let i = 0; i < nItems; i++) {
+    if ((i & 15) === 15) await slice();
     const it = items[i];
     if (!isBridge(it)) continue;
     const p = it.p,
@@ -205,6 +209,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   const grid = new Map();
   const allSegs = [];
   for (let i = 0; i < nItems; i++) {
+    if ((i & 15) === 15) await slice();
     const it = items[i];
     if (it.tu) continue;
     const p = it.p;
@@ -234,7 +239,9 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   }
   const rawCross = [];
   const seen = new Set();
+  let segCount = 0;
   for (const A of allSegs) {
+    if ((segCount++ & 7) === 0) await slice();
     const ita = items[A.w];
     if (!isBridge(ita)) continue;
     const sA = sOf[A.w],
@@ -427,6 +434,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
     }
   };
   for (let i = 0; i < nItems; i++) {
+    if ((i & 7) === 7) await slice();
     if (!varOf[i] || !climbing.has(find(i)) || kindOf(i) === "path") continue;
     const rail = kindOf(i) === "rail";
     for (let e = 0; e < 2; e++) {
@@ -462,6 +470,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
     }
   }
   for (let i = 0; i < nItems; i++) {
+    await slice();
     const ids = varOf[i];
     if (!ids) continue;
     const p = items[i].p,
@@ -494,7 +503,9 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   // ---- crossing constraints on vertices
   const crossings = [];
   const ABUT = 12;
+  let crossCount = 0;
   for (const c of rawCross) {
+    if ((crossCount++ & 31) === 0) await slice();
     const idsA = varOf[c.A],
       mA = idsA.length,
       sA = sOf[c.A],
@@ -563,6 +574,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
     return sw === 0 ? y[v] : y[v] + w * (sy / sw - y[v]);
   };
   for (let pass = 0; pass < PASSES; pass++) {
+    await slice();
     for (let c = 0; c < crossings.length; c++) {
       const cr = crossings[c];
       let nd = cr.ground !== null ? cr.ground + cr.off : -Infinity;
@@ -592,9 +604,11 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
         y[v] = ny;
       }
       if (maxd < 0.002) break;
+      if ((iter & 1) === 1) await slice();
     }
     // round the crests (the string has sharp kinks where it rests on an obstacle); never below the bounds
     for (let r = 0; r < 6; r++) {
+      await slice();
       for (let a = 0; a < free.length; a++) {
         const v = free[a];
         const ny = relax(v, 0.5);
@@ -607,6 +621,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   // ---- result per way
   const result = new Map();
   for (let i = 0; i < nItems; i++) {
+    if ((i & 31) === 31) await slice();
     const ids = varOf[i];
     if (!ids) continue;
     const it = items[i],
@@ -647,7 +662,9 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
     a.push(q);
   }
   const blended = new Map();
+  let rampCount = 0;
   for (const q of rampPts) {
+    if ((rampCount++ & 63) === 0) await slice();
     let sum = y[q.v], n = 1;
     const cx = Math.floor(q.x / RC), cz = Math.floor(q.z / RC);
     for (let dz = -1; dz <= 1; dz++)
@@ -661,6 +678,7 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   }
   for (const [v, yb] of blended) y[v] = yb;
   for (const [i, r] of rampWays) {
+    await slice();
     const yy = new Float64Array(r.ids.length);
     for (let k = 0; k < yy.length; k++)
       yy[k] = r.ids[k] >= 0 ? y[r.ids[k]] : NaN;
@@ -670,7 +688,9 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   // ---- abutment ramps: wherever a lifted deck end meets a ground way, the
   // ground road climbs to the deck height and settles back to the terrain over
   // an approach, so bridge and surface road join without a vertical step.
+  let abCount = 0;
   for (const [key, ways] of nodeWays) {
+    if ((abCount++ & 15) === 0) await slice();
     const v = nodeVar.get(key);
     if (v === undefined) continue;
     const nodeY = y[v];
@@ -707,7 +727,9 @@ export function bridgeDecks(items, kindOf, baseYOf, terrain) {
   // Merge the approaches per ground way: a way can sit between two bridges, so
   // both ends may climb; compose them (max of both, terrain in between).
   const ramps = new Map();
+  let apCount = 0;
   for (const [i, list] of approaches) {
+    if ((apCount++ & 15) === 0) await slice();
     if (list.length === 1) {
       ramps.set(i, list[0]);
       continue;

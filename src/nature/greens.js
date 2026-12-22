@@ -6,6 +6,7 @@ import { ringArea, hash01 } from "../geo.js";
 import { BAKED_GREEN_TYPES } from "../terrain.js";
 import { makeGrassTexture, makePavingTexture, makePavingBump } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
+import { createTimeSlicer } from "../coop.js";
 
 const OVERLAY_GREEN = {
   grass: 0x9bb48a,
@@ -17,7 +18,8 @@ const OVERLAY_GREEN = {
   stadium: 0xa0af9c,
 };
 
-export function buildGreens(city, terrain, anisotropy = 8) {
+export async function buildGreens(city, terrain, anisotropy = 8) {
+  const slice = createTimeSlicer();
   const pos = [], uv = [], col = [], idx = [];
   const cemPos = [], cemUv = [], cemCol = [], cemIdx = [];
   const pitchPos = [], pitchUv = [], pitchCol = [], pitchIdx = [];
@@ -27,7 +29,10 @@ export function buildGreens(city, terrain, anisotropy = 8) {
   let cemCount = 0;
   let pitchCount = 0;
 
-  for (const g of city.greens) {
+  const greens = city.greens || [];
+  for (let gi = 0; gi < greens.length; gi++) {
+    if ((gi & 3) === 0) await slice();
+    const g = greens[gi];
     const type = types[g.k];
     if (BAKED_GREEN_TYPES.has(type)) continue;
     const hex = OVERLAY_GREEN[type];
@@ -97,16 +102,30 @@ export function buildGreens(city, terrain, anisotropy = 8) {
       m = addVert((verts[lo*2]+verts[hi*2])/2, (verts[lo*2+1]+verts[hi*2+1])/2);
       midCache.set(key, m); return m;
     };
-    const emit = (a,b,d,depth) => {
+    // Iterative version of the recursive subdivision, so large polygons can
+    // yield to the browser between triangle batches.
+    const stack = [];
+    for (let fi = tri.faces.length - 1; fi >= 0; fi--) {
+      const f = tri.faces[fi];
+      stack.push([f[0], f[1], f[2], 0]);
+    }
+    let ops = 0;
+    const maxEdge = 6;
+    while (stack.length) {
+      const item = stack.pop();
+      const a = item[0], b = item[1], d = item[2], depth = item[3];
       const ax=verts[a*2],az=verts[a*2+1],bx=verts[b*2],bz=verts[b*2+1],cx=verts[d*2],cz=verts[d*2+1];
       const lab=(ax-bx)**2+(az-bz)**2, lbc=(bx-cx)**2+(bz-cz)**2, lca=(cx-ax)**2+(cz-az)**2;
       const longest=Math.max(lab,lbc,lca);
-      const maxEdge = 6;
-      if (longest <= maxEdge*maxEdge || depth >= 8) { I.push(base+a, base+b, base+d); return; }
-      let a2,b2,d2; if (lbc>=lab && lbc>=lca){a2=b;b2=d;d2=a;} else if (lca>=lab){a2=d;b2=a;d2=b;} else {a2=a;b2=b;d2=d;}
-      const mpt = mid(a2,b2); emit(a2,mpt,d2,depth+1); emit(mpt,b2,d2,depth+1);
-    };
-    for (const f of tri.faces) emit(f[0], f[1], f[2], 0);
+      if (longest <= maxEdge*maxEdge || depth >= 8) { I.push(base+a, base+b, base+d); }
+      else {
+        let a2,b2,d2; if (lbc>=lab && lbc>=lca){a2=b;b2=d;d2=a;} else if (lca>=lab){a2=d;b2=a;d2=b;} else {a2=a;b2=b;d2=d;}
+        const mpt = mid(a2,b2);
+        stack.push([mpt,b2,d2,depth+1]);
+        stack.push([a2,mpt,d2,depth+1]);
+      }
+      if ((++ops & 255) === 0) await slice();
+    }
     if (isPitch) pitchCount++; else if (isCemetery) cemCount++; else count++;
   }
 
@@ -114,6 +133,7 @@ export function buildGreens(city, terrain, anisotropy = 8) {
   group.name = "greens";
 
   if (idx.length) {
+    await slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
@@ -122,7 +142,7 @@ export function buildGreens(city, terrain, anisotropy = 8) {
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
-      map: makeGrassTexture(anisotropy),
+      map: await makeGrassTexture(anisotropy),
       vertexColors: true,
       roughness: 1.0,
       metalness: 0.0,
@@ -139,6 +159,7 @@ export function buildGreens(city, terrain, anisotropy = 8) {
   }
 
   if (cemIdx.length) {
+    await slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(cemPos, 3));
     geo.setAttribute("uv", new THREE.Float32BufferAttribute(cemUv, 2));
@@ -165,6 +186,7 @@ export function buildGreens(city, terrain, anisotropy = 8) {
   }
 
   if (pitchIdx.length) {
+    await slice();
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pitchPos, 3));
     geo.setAttribute("uv", new THREE.Float32BufferAttribute(pitchUv, 2));

@@ -1,13 +1,13 @@
 // Extracts a handful of species from the "Gravel Rally tree pack" GLB into a
-// small, self-contained GLB used at runtime to bake tree impostors.
+// small, self-contained GLB used at runtime to bake tree and shrub impostors.
 //
 // Usage:
 //   node scripts/extract-trees.mjs <input.glb> [output.glb] [--season summer]
 //
 // The source pack (CC-BY-4.0, deni_spa / Sketchfab) contains 27 species x 3
 // seasons laid out on a grid. Shipping all 38 MB in public/ would be wasteful,
-// so this keeps only the species that make sense for Kysuce and resets each
-// tree to the origin, ready to be rendered into a billboard texture.
+// so this keeps only the species that make sense for Kysuce (trees + low
+// summer shrubs for scrub) at the origin, ready to be rendered into billboards.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +36,8 @@ const PICKS = {
   spruce: ["Plantation pine", "Pine"],
   pine: ["Black pine", "Tall black pine"],
   deciduous: ["Beech", "Birch", "Oak"],
+  // Low summer shrubs rendered as bushes in scrub / thicket polygons.
+  bush: ["Hazel", "Thicket", "Bush", "Juniper", "Broom", "Scrub", "Bramble"],
 };
 
 function readGlb(file) {
@@ -266,7 +268,7 @@ function cloneNode(srcIndex, { stripTransform = false } = {}) {
 }
 
 const usedTextures = new Set();
-let treeCount = 0;
+let modelCount = 0;
 for (const [kind, names] of Object.entries(PICKS)) {
   for (const base of names) {
     const needle = `${base} (${season})_`;
@@ -299,7 +301,7 @@ for (const [kind, names] of Object.entries(PICKS)) {
     }
     const nodeIdx = out.nodes.push(node) - 1;
     out.scenes[0].nodes.push(nodeIdx);
-    treeCount++;
+    modelCount++;
     console.log(
       `  ${kind.padEnd(9)} <- ${base} (${season}): ${Math.round(tris)} tris`,
     );
@@ -314,7 +316,7 @@ writeGlb(output, out, bin);
 const srcSize = fs.statSync(input).size;
 const outSize = fs.statSync(output).size;
 console.log(
-  `Extracted ${treeCount} trees, ${out.meshes.length} meshes, ${out.materials.length} materials, ${out.images.length} textures`,
+  `Extracted ${modelCount} models (trees + shrubs), ${out.meshes.length} meshes, ${out.materials.length} materials, ${out.images.length} textures`,
 );
 console.log(
   `  ${path.basename(input)} (${(srcSize / 1048576).toFixed(1)} MB) -> ${output} (${(outSize / 1024).toFixed(0)} KB)`,

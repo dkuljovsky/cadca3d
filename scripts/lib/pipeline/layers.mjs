@@ -540,11 +540,8 @@ export function buildOsmLayers(elements) {
     if (t.landuse && LANDUSE_GREEN[t.landuse]) green = LANDUSE_GREEN[t.landuse];
     if (!green && t.leisure && LEISURE_GREEN[t.leisure])
       green = LEISURE_GREEN[t.leisure];
-    if (
-      !green &&
-      (t.natural === "wood" || t.natural === "scrub" || t.natural === "heath")
-    )
-      green = "forest";
+    if (!green && t.natural === "wood") green = "forest";
+    if (!green && (t.natural === "scrub" || t.natural === "heath")) green = "scrub";
     if (!green && t.natural === "grassland") green = "grass";
 
     if (green) {

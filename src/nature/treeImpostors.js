@@ -1,13 +1,15 @@
-// Bakes the extracted GLB tree pack into small alpha-tested billboard textures.
+// Bakes the extracted GLB tree + shrub pack into small alpha-tested billboard
+// textures.
 //
 // The forest is rendered as 100k+ instanced trees, so real 5k-triangle meshes
 // are not viable for the bulk canopy. Instead each source model is rendered
 // once from the side into a square canvas texture (with transparent
-// background), returning a few variants per tree kind that trees.js can map
-// onto its existing crossed-plane instanced crowns.
+// background), returning a few variants per kind (spruce/pine/deciduous/bush)
+// that trees.js can map onto its existing crossed-plane instanced crowns.
 
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { yieldToBrowser } from "../coop.js";
 
 const DEFAULT_URL = "models/trees.glb";
 const DEFAULT_SIZE = 512;
@@ -91,9 +93,137 @@ function stripVertexAlpha(geometry) {
   geometry.setAttribute("color", new THREE.BufferAttribute(rgb, 3));
 }
 
+function bakeSource(
+  renderer,
+  glCanvas,
+  scene,
+  camera,
+  node,
+  kind,
+  name,
+  size,
+  maxAnisotropy,
+  index,
+  garbage,
+) {
+  const geometries = new Set();
+  const sourceTextures = new Set();
+  const basicMats = [];
+
+  node.traverse((n) => {
+    if (!n.isMesh) return;
+    geometries.add(n.geometry);
+    stripVertexAlpha(n.geometry);
+    const m = toBakeMaterial(n);
+    if (m.map) sourceTextures.add(m.map);
+    n.material = m;
+    n.frustumCulled = false;
+    n.castShadow = false;
+    n.receiveShadow = false;
+    basicMats.push(m);
+  });
+
+  // Detach the model from any parent transforms (the source pack lays models
+  // out on a grid under translated season groups) and reset its own transform
+  // so we can measure and centre it around the bake camera.
+  const originalParent = node.parent;
+  const originalPos = node.position.clone();
+  const originalQuat = node.quaternion.clone();
+  const originalScale = node.scale.clone();
+  node.position.set(0, 0, 0);
+  node.quaternion.identity();
+  node.scale.set(1, 1, 1);
+  scene.add(node);
+  node.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(node);
+  const h = Math.max(0.001, box.max.y - box.min.y);
+  const w = Math.max(
+    0.001,
+    Math.max(box.max.x - box.min.x, box.max.z - box.min.z),
+  );
+  const cx = (box.min.x + box.max.x) * 0.5;
+  const cz = (box.min.z + box.max.z) * 0.5;
+
+  node.position.set(-cx, -box.min.y, -cz);
+  node.updateMatrixWorld(true);
+
+  const sideWorld = Math.max(w, h) * 1.06;
+  const marginWorld = (sideWorld - h) * 0.5;
+
+  camera.left = -sideWorld * 0.5;
+  camera.right = sideWorld * 0.5;
+  camera.top = sideWorld * 0.5;
+  camera.bottom = -sideWorld * 0.5;
+  camera.position.set(0, h * 0.5, 100);
+  camera.lookAt(0, h * 0.5, 0);
+  camera.updateProjectionMatrix();
+
+  renderer.clear();
+  renderer.render(scene, camera);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.clearRect(0, 0, size, size);
+  ctx.drawImage(glCanvas, 0, 0);
+  gradeBakedCanvas(ctx, size);
+
+  const px = ctx.getImageData(0, 0, size, size).data;
+  let ar = 0, ag = 0, ab = 0, an = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 128) continue;
+    ar += px[i];
+    ag += px[i + 1];
+    ab += px[i + 2];
+    an++;
+  }
+  const toLin = (v) => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const avgColor = an
+    ? [toLin(ar / an), toLin(ag / an), toLin(ab / an)]
+    : [0.05, 0.09, 0.03];
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.name = `tree-impostor-${kind}-${name}`;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = maxAnisotropy;
+  texture.needsUpdate = true;
+
+  const scale = IMPOSTOR_HEIGHT / h;
+  const variant = {
+    key: `${kind}-${index}`,
+    kind,
+    sourceName: name,
+    texture,
+    avgColor,
+    side: sideWorld * scale,
+    baseY: -marginWorld * scale,
+  };
+
+  scene.remove(node);
+  if (originalParent) originalParent.add(node);
+  node.position.copy(originalPos);
+  node.quaternion.copy(originalQuat);
+  node.scale.copy(originalScale);
+  for (const m of basicMats) m.dispose();
+  // Source textures/geometries can be shared between models in a pack, so
+  // keep them alive until every candidate has been baked.
+  for (const g of geometries) garbage.geometries.add(g);
+  for (const t of sourceTextures) garbage.textures.add(t);
+  return variant;
+}
+
 /**
  * Loads the compact tree pack and bakes each model to a billboard texture.
- * Returns { byKind: { spruce: Variant[], pine: Variant[], deciduous: Variant[] } }.
+ * Returns { byKind: { spruce: Variant[], pine: Variant[], deciduous: Variant[], bush: Variant[] } }.
  * Each Variant is { key, kind, sourceName, texture, side, baseY } where the
  * texture covers a square of `side` normalized units starting at `baseY`;
  * the visible tree spans y = 0 .. IMPOSTOR_HEIGHT.
@@ -105,22 +235,10 @@ export async function prepareTreeImpostors(opts = {}) {
     maxAnisotropy = 4,
   } = typeof opts === "number" ? { maxAnisotropy: opts } : opts || {};
 
-  const gltf = await new GLTFLoader().loadAsync(url);
-  const root = gltf.scene || gltf.scenes?.[0];
-  if (!root) throw new Error("Tree model GLB has no scene");
-  root.updateMatrixWorld(true);
+  const byKind = { spruce: [], pine: [], deciduous: [], bush: [] };
+  const counts = {};
+  const garbage = { geometries: new Set(), textures: new Set() };
 
-  const sources = [];
-  for (const child of [...root.children]) {
-    if (!child.isGroup && !child.isObject3D) continue;
-    const { kind, name } = parseKindAndName(child);
-    if (!["spruce", "pine", "deciduous"].includes(kind)) continue;
-    sources.push({ node: child, kind, name });
-  }
-  if (!sources.length) throw new Error("No tree models found in " + url);
-
-  // Offscreen renderer: renders directly to a 2D-readable canvas with the
-  // correct sRGB output (render targets would be linear and easy to get wrong).
   const glCanvas = document.createElement("canvas");
   glCanvas.width = size;
   glCanvas.height = size;
@@ -142,128 +260,67 @@ export async function prepareTreeImpostors(opts = {}) {
   camera.position.set(0, 0, 100);
   camera.lookAt(0, 0, 0);
 
-  const geometries = new Set();
-  const sourceTextures = new Set();
-  const basicMats = [];
-
-  const byKind = { spruce: [], pine: [], deciduous: [] };
-  const counts = {};
-
-  for (const src of sources) {
-    const { node, kind, name } = src;
-
-    // Replace the source PBR materials with unlit albedo equivalents so the
-    // bake stores clean texture colour (the scene lighting shades it later),
-    // and collect resources for cleanup.
-    node.traverse((n) => {
-      if (!n.isMesh) return;
-      geometries.add(n.geometry);
-      stripVertexAlpha(n.geometry);
-      const m = toBakeMaterial(n);
-      if (m.map) sourceTextures.add(m.map);
-      n.material = m;
-      n.frustumCulled = false;
-      n.castShadow = false;
-      n.receiveShadow = false;
-      basicMats.push(m);
+  const loadAndBake = async (modelUrl, pick) => {
+    const gltf = await new GLTFLoader().loadAsync(modelUrl);
+    const root = gltf.scene || gltf.scenes?.[0];
+    if (!root) return;
+    root.updateMatrixWorld(true);
+    const candidates = [];
+    root.traverse((child) => {
+      if (!child || child === root) return;
+      if (!child.isObject3D || child.isMesh) return;
+      const picked = pick(child);
+      if (!picked) return;
+      // avoid picking nested duplicates if an ancestor was already selected
+      let p = child.parent;
+      let ancestorPicked = false;
+      while (p && p !== root) {
+        if (candidates.some((c) => c.node === p)) { ancestorPicked = true; break; }
+        p = p.parent;
+      }
+      if (ancestorPicked) return;
+      candidates.push({ node: child, ...picked });
     });
-
-    const box = new THREE.Box3().setFromObject(node);
-    const h = Math.max(0.001, box.max.y - box.min.y);
-    const w = Math.max(0.001, box.max.x - box.min.x);
-    const cx = (box.min.x + box.max.x) * 0.5;
-    const cz = (box.min.z + box.max.z) * 0.5;
-
-    // Normalize so the model is centred in X/Z with its base at y = 0.
-    node.position.set(-cx, -box.min.y, -cz);
-    node.updateMatrixWorld(true);
-
-    const sideWorld = Math.max(w, h) * 1.06;
-    const marginWorld = (sideWorld - h) * 0.5;
-
-    camera.left = -sideWorld * 0.5;
-    camera.right = sideWorld * 0.5;
-    camera.top = sideWorld * 0.5;
-    camera.bottom = -sideWorld * 0.5;
-    camera.position.set(0, h * 0.5, 100);
-    camera.lookAt(0, h * 0.5, 0);
-    camera.updateProjectionMatrix();
-
-    scene.add(node);
-    renderer.clear();
-    renderer.render(scene, camera);
-
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    ctx.clearRect(0, 0, size, size);
-    ctx.drawImage(glCanvas, 0, 0);
-    gradeBakedCanvas(ctx, size);
-
-    // Average linear albedo of the visible crown: the far canopy uses it to
-    // match the colour the near trees actually render as.
-    const px = ctx.getImageData(0, 0, size, size).data;
-    let ar = 0,
-      ag = 0,
-      ab = 0,
-      an = 0;
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] < 128) continue;
-      ar += px[i];
-      ag += px[i + 1];
-      ab += px[i + 2];
-      an++;
+    for (const c of candidates) {
+      const index = byKind[c.kind].length;
+      const variant = bakeSource(
+        renderer,
+        glCanvas,
+        scene,
+        camera,
+        c.node,
+        c.kind,
+        c.name,
+        size,
+        maxAnisotropy,
+        index,
+        garbage,
+      );
+      byKind[c.kind].push(variant);
+      counts[c.kind] = (counts[c.kind] || 0) + 1;
+      // Let the loading UI repaint between billboard bakes.
+      await yieldToBrowser();
     }
-    const toLin = (v) => {
-      v /= 255;
-      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-    };
-    const avgColor = an
-      ? [toLin(ar / an), toLin(ag / an), toLin(ab / an)]
-      : [0.05, 0.09, 0.03];
+  };
 
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.name = `tree-impostor-${kind}-${name}`;
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.wrapS = texture.wrapT = THREE.ClampToEdgeWrapping;
-    texture.minFilter = THREE.LinearMipmapLinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    texture.generateMipmaps = true;
-    texture.anisotropy = maxAnisotropy;
-    texture.needsUpdate = true;
+  await loadAndBake(url, (child) => {
+    const { kind, name } = parseKindAndName(child);
+    if (!["spruce", "pine", "deciduous", "bush"].includes(kind)) return null;
+    return { kind, name };
+  });
 
-    // The plane maps the square render view; visible tree height is IMPOSTOR_HEIGHT.
-    const scale = IMPOSTOR_HEIGHT / h;
-    const index = byKind[kind].length;
-    byKind[kind].push({
-      key: `${kind}-${index}`,
-      kind,
-      sourceName: name,
-      texture,
-      avgColor,
-      side: sideWorld * scale,
-      baseY: -marginWorld * scale,
-    });
-
-    scene.remove(node);
-    node.position.set(0, 0, 0);
-    counts[kind] = (counts[kind] || 0) + 1;
-  }
-
+  for (const g of garbage.geometries) g.dispose();
+  for (const t of garbage.textures) t.dispose();
   renderer.dispose();
   renderer.forceContextLoss?.();
-  for (const m of basicMats) m.dispose();
-  for (const g of geometries) g.dispose();
-  for (const t of sourceTextures) t.dispose();
 
   // One representative crown colour for the far canopy, blended across the
-  // variants with the rough forest mix around Čadca (spruce dominates).
+  // variants with the rough forest mix around Cadca (spruce dominates).
   const kindWeight = { spruce: 0.6, pine: 0.15, deciduous: 0.25 };
   const crownColor = [0, 0, 0];
   let wsum = 0;
   for (const [kind, list] of Object.entries(byKind)) {
-    if (!list.length) continue;
+    if (!list.length || kind === "bush") continue;
     const w = (kindWeight[kind] ?? 0.2) / list.length;
     for (const v of list) {
       crownColor[0] += v.avgColor[0] * w;
@@ -280,7 +337,7 @@ export async function prepareTreeImpostors(opts = {}) {
       .map(([k, v]) => `${k}=${v.length}`)
       .join(", "),
     "crown",
-    crownColor.map((v) => v.toFixed(3)).join(" "),
+    crownColor.map((v) => v.toFixed(3)).join(" ")
   );
   return { byKind, url, counts, crownColor };
 }

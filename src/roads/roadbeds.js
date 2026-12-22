@@ -3,12 +3,14 @@
 // and the approaches to bridges are smooth. Must run after createTerrain() and before
 // paintTerrain()/buildTerrainMesh().
 import { createProfiler } from "./profile.js";
+import { createTimeSlicer } from "../coop.js";
 
 const PATHS = new Set([9, 10, 11, 12, 13, 14]);
 const BIG = new Set([0, 1, 15, 16]);
 const MID = new Set([2, 3, 17, 18]);
 
-export function smoothRoadBeds(terrain, city) {
+export async function smoothRoadBeds(terrain, city) {
+  const slice = createTimeSlicer();
   const { nx: NX, nz: NZ, x0, z0, stepX, stepZ, heights } = terrain;
   const orig = new Float32Array(heights);
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -28,7 +30,7 @@ export function smoothRoadBeds(terrain, city) {
   const profiler = createProfiler({ sampleOrig, bridges });
   const inf = new Float32Array(heights.length), sw = new Float32Array(heights.length), swy = new Float64Array(heights.length);
 
-  const grade = (p, width, bed, prof) => {
+  const grade = async (p, width, bed, prof) => {
     const hw = width / 2 + 7, blend = Math.max(8, width / 2), reach = hw + blend; // +7: every grid node touching the carriageway is flat
     const put = (sx, sz, arc) => {
       const y = prof(arc) - bed;
@@ -50,31 +52,44 @@ export function smoothRoadBeds(terrain, city) {
     for (let s = 0; s < p.length / 2 - 1; s++) {
       const ax = p[s * 2], az = p[s * 2 + 1], bx = p[s * 2 + 2], bz = p[s * 2 + 3];
       const L = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(L / 3));
-      for (let k = 0; k <= n; k++) put(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n, arc + (L * k) / n);
+      for (let k = 0; k <= n; k++) {
+        put(ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n, arc + (L * k) / n);
+        if ((k & 7) === 7) await slice();
+      }
       arc += L;
+      await slice();
     }
   };
 
-  for (const r of roads) {
+  for (let ri = 0; ri < roads.length; ri++) {
+    await slice();
+    const r = roads[ri];
     if (r.b > 0 || r.tu || !r.p || r.p.length < 4) continue;
     const k = r.k, cls = classes[k];
     if (cls.name === "steps") continue;
     const path = PATHS.has(k);
     const rad = path ? 18 : BIG.has(k) ? 120 : MID.has(k) ? 80 : 40;
     const tgt = path ? 12 : BIG.has(k) ? 30 : MID.has(k) ? 20 : 12;
-    grade(r.p, Math.min(30, r.w || cls.width), path ? 0.15 : 0.3, profiler.profile(r.p, rad, tgt));
+    await grade(r.p, Math.min(30, r.w || cls.width), path ? 0.15 : 0.3, profiler.profile(r.p, rad, tgt));
   }
-  for (const r of rails) {
+  for (let ri = 0; ri < rails.length; ri++) {
+    await slice();
+    const r = rails[ri];
     if (r.b > 0 || r.tu || !r.p || r.p.length < 4) continue;
-    grade(r.p, 3.2, 0.1, profiler.profile(r.p, 80, 150));
+    await grade(r.p, 3.2, 0.1, profiler.profile(r.p, 80, 150));
   }
   let n = 0;
-  for (let i = 0; i < heights.length; i++) {
-    if (inf[i] <= 0) continue;
-    const gy = swy[i] / sw[i], dy = gy - orig[i];
-    if (dy < -6 || dy > 3) continue; // leave river channels / steep cuts alone
-    heights[i] = orig[i] + dy * inf[i];
-    n++;
+  const STEP = 65536;
+  for (let i0 = 0; i0 < heights.length; i0 += STEP) {
+    const i1 = Math.min(heights.length, i0 + STEP);
+    for (let i = i0; i < i1; i++) {
+      if (inf[i] <= 0) continue;
+      const gy = swy[i] / sw[i], dy = gy - orig[i];
+      if (dy < -6 || dy > 3) continue; // leave river channels / steep cuts alone
+      heights[i] = orig[i] + dy * inf[i];
+      n++;
+    }
+    await slice();
   }
   return n;
 }
