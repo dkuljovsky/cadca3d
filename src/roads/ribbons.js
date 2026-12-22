@@ -245,6 +245,7 @@ export function addRibbon(
   walkHalfW = 0,
   skirtOut = null,
   levelY = null,
+  lightSkirt = false,
 ) {
   const n = p.length / 2;
   if (n < 2) return;
@@ -289,54 +290,65 @@ export function addRibbon(
         // caller): overlapping ribbons agree exactly instead of crossing.
         for (let i = 0; i < n; i++) smoothY[i] = levelY[i];
       } else {
-      // 1. low-pass the ground profile hard (way ends stay at the junction).
-      let spacing = 0;
-      for (let i = 1; i < n; i++)
-        spacing += Math.hypot(p[i * 2] - p[(i - 1) * 2], p[i * 2 + 1] - p[(i - 1) * 2 + 1]);
-      spacing = spacing / Math.max(1, n - 1) || 5;
-      for (let pass = 0; pass < Math.max(160, smoothPasses * 24); pass++) {
-        const prev = Float64Array.from(smoothY);
-        for (let i = 1; i < n - 1; i++)
-          smoothY[i] = prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25;
-      }
-      // 2. envelope of the highest ground nearby: max over a short window
-      //    (±15 m; the final clamp handles isolated peaks), then a min filter
-      //    (closing keeps peaks), a light smooth and a final clamp.
-      const env = new Float64Array(n);
-      const R = Math.max(2, Math.round(15 / spacing));
-      for (let i = 0; i < n; i++) {
-        let mx = -Infinity;
-        for (let q = Math.max(0, i - R); q <= Math.min(n - 1, i + R); q++)
-          if (ground[q] > mx) mx = ground[q];
-        env[i] = mx;
-      }
-      {
-        const dil = Float64Array.from(env);
-        for (let i = 0; i < n; i++) {
-          let mn = Infinity;
-          for (let q = Math.max(0, i - R); q <= Math.min(n - 1, i + R); q++)
-            if (dil[q] < mn) mn = dil[q];
-          env[i] = mn;
+        // 1. low-pass the ground profile hard (way ends stay at the junction).
+        let spacing = 0;
+        for (let i = 1; i < n; i++)
+          spacing += Math.hypot(
+            p[i * 2] - p[(i - 1) * 2],
+            p[i * 2 + 1] - p[(i - 1) * 2 + 1],
+          );
+        spacing = spacing / Math.max(1, n - 1) || 5;
+        for (let pass = 0; pass < Math.max(160, smoothPasses * 24); pass++) {
+          const prev = Float64Array.from(smoothY);
+          for (let i = 1; i < n - 1; i++)
+            smoothY[i] =
+              prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25;
         }
-      }
-      for (let pass = 0; pass < 40; pass++) {
-        const prev = Float64Array.from(env);
-        for (let i = 1; i < n - 1; i++)
-          env[i] = prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25;
-      }
-      for (let i = 0; i < n; i++) if (env[i] < ground[i]) env[i] = ground[i];
-      // 3. ride the smooth profile, lifted clear of the envelope.
-      for (let i = 0; i < n; i++) smoothY[i] = Math.max(smoothY[i] + clear, env[i] + 0.2);
+        // 2. envelope of the highest ground nearby: max over a short window
+        //    (±15 m; the final clamp handles isolated peaks), then a min filter
+        //    (closing keeps peaks), a light smooth and a final clamp.
+        const env = new Float64Array(n);
+        const R = Math.max(2, Math.round(15 / spacing));
+        for (let i = 0; i < n; i++) {
+          let mx = -Infinity;
+          for (let q = Math.max(0, i - R); q <= Math.min(n - 1, i + R); q++)
+            if (ground[q] > mx) mx = ground[q];
+          env[i] = mx;
+        }
+        {
+          const dil = Float64Array.from(env);
+          for (let i = 0; i < n; i++) {
+            let mn = Infinity;
+            for (let q = Math.max(0, i - R); q <= Math.min(n - 1, i + R); q++)
+              if (dil[q] < mn) mn = dil[q];
+            env[i] = mn;
+          }
+        }
+        for (let pass = 0; pass < 40; pass++) {
+          const prev = Float64Array.from(env);
+          for (let i = 1; i < n - 1; i++)
+            env[i] = prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25;
+        }
+        for (let i = 0; i < n; i++) if (env[i] < ground[i]) env[i] = ground[i];
+        // 3. ride the smooth profile, lifted clear of the envelope.
+        for (let i = 0; i < n; i++)
+          smoothY[i] = Math.max(smoothY[i] + clear, env[i] + 0.2);
       }
       // 4. ease the ends back to the junction over a fade instead of pinning
       //    them abruptly (adjacent ways meet the same ground height there, and
       //    the ramp to a bridge deck blends in gradually).
       const arcs = new Float64Array(n);
       for (let i = 1; i < n; i++)
-        arcs[i] = arcs[i - 1] + Math.hypot(p[i * 2] - p[(i - 1) * 2], p[i * 2 + 1] - p[(i - 1) * 2 + 1]);
+        arcs[i] =
+          arcs[i - 1] +
+          Math.hypot(
+            p[i * 2] - p[(i - 1) * 2],
+            p[i * 2 + 1] - p[(i - 1) * 2 + 1],
+          );
       const total = arcs[n - 1];
       const fade = Math.min(120, total * 0.5);
-      const cA = ground[0] - smoothY[0], cB = ground[n - 1] - smoothY[n - 1];
+      const cA = ground[0] - smoothY[0],
+        cB = ground[n - 1] - smoothY[n - 1];
       for (let i = 0; i < n; i++) {
         const wA = fade > 0 ? Math.max(0, 1 - arcs[i] / fade) : 0;
         const wB = fade > 0 ? Math.max(0, 1 - (total - arcs[i]) / fade) : 0;
@@ -361,14 +373,16 @@ export function addRibbon(
       for (let i = 0; i < n; i++) {
         const f = frameAt(p, i, n);
         const hw = (width / 2) * f.scale;
-        F[i] = Math.max(
-          terrain.heightAt(f.x, f.z),
-          terrain.heightAt(f.x + f.nx * hw, f.z + f.nz * hw),
-          terrain.heightAt(f.x - f.nx * hw, f.z - f.nz * hw),
-        ) + yOff;
+        F[i] =
+          Math.max(
+            terrain.heightAt(f.x, f.z),
+            terrain.heightAt(f.x + f.nx * hw, f.z + f.nz * hw),
+            terrain.heightAt(f.x - f.nx * hw, f.z - f.nz * hw),
+          ) + yOff;
       }
       let sp = 0;
-      for (let i = 1; i < n; i++) sp += Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
+      for (let i = 1; i < n; i++)
+        sp += Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
       sp = sp / Math.max(1, n - 1) || 5;
       const big = smoothPasses >= 5; // roads (paths use a tighter easing)
       const Rd = Math.max(1, Math.round((big ? 14 : 6) / sp));
@@ -376,14 +390,19 @@ export function addRibbon(
       let E = new Float64Array(n);
       for (let i = 0; i < n; i++) {
         let mx = -Infinity;
-        for (let q = Math.max(0, i - Rd); q <= Math.min(n - 1, i + Rd); q++) if (F[q] > mx) mx = F[q];
+        for (let q = Math.max(0, i - Rd); q <= Math.min(n - 1, i + Rd); q++)
+          if (F[q] > mx) mx = F[q];
         E[i] = mx;
       }
       for (let k = 0; k < 3; k++) {
         const prev = Float64Array.from(E);
         for (let i = 0; i < n; i++) {
-          let sum = 0, c = 0;
-          for (let q = Math.max(0, i - Rb); q <= Math.min(n - 1, i + Rb); q++) { sum += prev[q]; c++; }
+          let sum = 0,
+            c = 0;
+          for (let q = Math.max(0, i - Rb); q <= Math.min(n - 1, i + Rb); q++) {
+            sum += prev[q];
+            c++;
+          }
           E[i] = sum / c;
         }
       }
@@ -393,14 +412,18 @@ export function addRibbon(
       for (let i = 0; i < n; i++) {
         const d = Math.min(i, n - 1 - i);
         if (d < fadeN) {
-          const w = d / fadeN, e = w * w * (3 - 2 * w);
+          const w = d / fadeN,
+            e = w * w * (3 - 2 * w);
           E[i] = Math.max(F[i], baseY[i] + (E[i] - baseY[i]) * e);
         }
       }
       for (let it = 0; it < 6; it++) {
         const prev = Float64Array.from(E);
         for (let i = 1; i < n - 1; i++)
-          E[i] = Math.max(F[i], prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25);
+          E[i] = Math.max(
+            F[i],
+            prev[i - 1] * 0.25 + prev[i] * 0.5 + prev[i + 1] * 0.25,
+          );
       }
       for (let i = 0; i < n; i++) smoothY[i] = E[i];
       smoothY[0] = baseY[0];
@@ -500,27 +523,68 @@ export function addRibbon(
   if (skirtOut && skirtL) {
     // Embankment sides: the wall under the road edge leans outward (batter ~1:1.4) so a raised road
     // reads as an earth embankment, not a vertical concrete cliff.
-    const BATTER = 1.4;
+    // Paths/tracks use a lighter profile (steeper, shorter, higher trigger) so they
+    // don't grow heavy skirts just to cover mild terrain undulation.
+    const BATTER = lightSkirt ? 1.05 : 1.4;
+    const maxRun = elevated ? 26 : lightSkirt ? 4.5 : 9;
+    const heightTrig = lightSkirt ? 0.7 : 0.45;
     const sampleColor = (x, z) => {
       const c = terrain?.colors;
-      const nxg = terrain?.nx, nzg = terrain?.nz, x0g = terrain?.x0, z0g = terrain?.z0, sx = terrain?.stepX, sz = terrain?.stepZ;
+      const nxg = terrain?.nx,
+        nzg = terrain?.nz,
+        x0g = terrain?.x0,
+        z0g = terrain?.z0,
+        sx = terrain?.stepX,
+        sz = terrain?.stepZ;
       if (!c || !nxg) return [0.45, 0.42, 0.34];
-      const fx = (x - x0g) / sx, fz = (z - z0g) / sz;
-      if (fx < 0 || fz < 0 || fx >= nxg - 1 || fz >= nzg - 1) return [0.45, 0.42, 0.34];
-      const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz;
+      const fx = (x - x0g) / sx,
+        fz = (z - z0g) / sz;
+      if (fx < 0 || fz < 0 || fx >= nxg - 1 || fz >= nzg - 1)
+        return [0.45, 0.42, 0.34];
+      const ix = fx | 0,
+        iz = fz | 0,
+        tx = fx - ix,
+        tz = fz - iz;
       const k = iz * nxg + ix;
-      const w0 = (1 - tx) * (1 - tz), w1 = tx * (1 - tz), w2 = (1 - tx) * tz, w3 = tx * tz;
+      const w0 = (1 - tx) * (1 - tz),
+        w1 = tx * (1 - tz),
+        w2 = (1 - tx) * tz,
+        w3 = tx * tz;
       return [
-        c[k*3]*w0 + c[(k+1)*3]*w1 + c[(k+nxg)*3]*w2 + c[(k+nxg+1)*3]*w3,
-        c[k*3+1]*w0 + c[(k+1)*3+1]*w1 + c[(k+nxg)*3+1]*w2 + c[(k+nxg+1)*3+1]*w3,
-        c[k*3+2]*w0 + c[(k+1)*3+2]*w1 + c[(k+nxg)*3+2]*w2 + c[(k+nxg+1)*3+2]*w3,
+        c[k * 3] * w0 +
+          c[(k + 1) * 3] * w1 +
+          c[(k + nxg) * 3] * w2 +
+          c[(k + nxg + 1) * 3] * w3,
+        c[k * 3 + 1] * w0 +
+          c[(k + 1) * 3 + 1] * w1 +
+          c[(k + nxg) * 3 + 1] * w2 +
+          c[(k + nxg + 1) * 3 + 1] * w3,
+        c[k * 3 + 2] * w0 +
+          c[(k + 1) * 3 + 2] * w1 +
+          c[(k + nxg) * 3 + 2] * w2 +
+          c[(k + nxg + 1) * 3 + 2] * w3,
       ];
     };
     const pushSkirtQuad = (a, b, fb, fa, v0, v1) => {
       const o = skirtOut.pos.length / 3;
-      skirtOut.pos.push(a[0],a[1],a[2], b[0],b[1],b[2], fb[0],fb[1],fb[2], fa[0],fa[1],fa[2]);
-      const ha = Math.hypot(a[0]-fa[0], a[1]-fa[1], a[2]-fa[2]) / (texLen || 3);
-      const hb = Math.hypot(b[0]-fb[0], b[1]-fb[1], b[2]-fb[2]) / (texLen || 3);
+      skirtOut.pos.push(
+        a[0],
+        a[1],
+        a[2],
+        b[0],
+        b[1],
+        b[2],
+        fb[0],
+        fb[1],
+        fb[2],
+        fa[0],
+        fa[1],
+        fa[2],
+      );
+      const ha =
+        Math.hypot(a[0] - fa[0], a[1] - fa[1], a[2] - fa[2]) / (texLen || 3);
+      const hb =
+        Math.hypot(b[0] - fb[0], b[1] - fb[1], b[2] - fb[2]) / (texLen || 3);
       skirtOut.uv.push(v0, 0, v1, 0, v1, hb, v0, ha);
       if (skirtOut.col) {
         // top edge slightly darker/earthy, bottom matches underlying terrain
@@ -529,7 +593,20 @@ export function addRibbon(
         const cfa = sampleColor(fa[0], fa[2]);
         const cfb = sampleColor(fb[0], fb[2]);
         const topK = 0.72;
-        skirtOut.col.push(ca[0]*topK, ca[1]*topK, ca[2]*topK, cb[0]*topK, cb[1]*topK, cb[2]*topK, cfb[0], cfb[1], cfb[2], cfa[0], cfa[1], cfa[2]);
+        skirtOut.col.push(
+          ca[0] * topK,
+          ca[1] * topK,
+          ca[2] * topK,
+          cb[0] * topK,
+          cb[1] * topK,
+          cb[2] * topK,
+          cfb[0],
+          cfb[1],
+          cfb[2],
+          cfa[0],
+          cfa[1],
+          cfa[2],
+        );
       }
       skirtOut.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
     };
@@ -543,7 +620,7 @@ export function addRibbon(
       // rises above the road, stop (the wall gets shorter or vanishes) instead
       // of turning into a flat sheet at road level that hides the road behind.
       const g0 = terrain.heightAt(top[0], top[2]) - 0.2;
-      const want = Math.min(elevated ? 26 : 9, Math.max(0, top[1] - g0) * BATTER);
+      const want = Math.min(maxRun, Math.max(0, top[1] - g0) * BATTER);
       let run = 0,
         gy = g0;
       for (let step = 1; step <= 10; step++) {
@@ -553,20 +630,30 @@ export function addRibbon(
         run = rr;
         gy = gg;
       }
-      return [top[0] + ox * run, Math.min(gy, top[1] - 0.05), top[2] + oz * run];
+      return [
+        top[0] + ox * run,
+        Math.min(gy, top[1] - 0.05),
+        top[2] + oz * run,
+      ];
     };
     let cumS = 0;
     for (let i = 0; i < n - 1; i++) {
-      const segLen = Math.hypot(p[(i + 1) * 2] - p[i * 2], p[(i + 1) * 2 + 1] - p[i * 2 + 1]);
+      const segLen = Math.hypot(
+        p[(i + 1) * 2] - p[i * 2],
+        p[(i + 1) * 2 + 1] - p[i * 2 + 1],
+      );
       const v0 = cumS / (texLen || 3);
       const v1 = (cumS + segLen) / (texLen || 3);
       // Avoid skirts right at road ends where junction connections happen.
-      if (i < 1 || i > n - 3) { cumS += segLen; continue; }
+      if (i < 1 || i > n - 3) {
+        cumS += segLen;
+        continue;
+      }
       const a = skirtL[i],
         b = skirtL[i + 1];
       const ga = terrain.heightAt(a[0], a[2]) - 0.2;
       const gb = terrain.heightAt(b[0], b[2]) - 0.2;
-      if (a[1] - ga > 0.45 || b[1] - gb > 0.45) {
+      if (a[1] - ga > heightTrig || b[1] - gb > heightTrig) {
         const fa = foot(a, skirtR[i]),
           fb = foot(b, skirtR[i + 1]);
         pushSkirtQuad(a, b, fb, fa, v0, v1);
@@ -575,7 +662,7 @@ export function addRibbon(
         d = skirtR[i + 1];
       const gc = terrain.heightAt(c[0], c[2]) - 0.2;
       const gd = terrain.heightAt(d[0], d[2]) - 0.2;
-      if (c[1] - gc > 0.45 || d[1] - gd > 0.45) {
+      if (c[1] - gc > heightTrig || d[1] - gd > heightTrig) {
         const fc = foot(c, skirtL[i]),
           fd = foot(d, skirtL[i + 1]);
         pushSkirtQuad(d, c, fc, fd, v0, v1);
@@ -589,7 +676,8 @@ export function ribbonGeometry(out) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(out.pos, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(out.uv, 2));
-  if (out.col && out.col.length) geo.setAttribute("color", new THREE.Float32BufferAttribute(out.col, 3));
+  if (out.col && out.col.length)
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(out.col, 3));
   geo.setIndex(out.idx);
   geo.computeVertexNormals();
   geo.computeBoundingSphere();

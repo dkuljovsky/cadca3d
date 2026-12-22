@@ -10,7 +10,14 @@ import {
   makePathBump,
   makeBallastMaps,
 } from "../textures/index.js";
-import { PATH_CLASSES, MAJOR_CLASSES, subdivideFlat, addSteps, addRibbon, ribbonGeometry } from "./ribbons.js";
+import {
+  PATH_CLASSES,
+  MAJOR_CLASSES,
+  subdivideFlat,
+  addSteps,
+  addRibbon,
+  ribbonGeometry,
+} from "./ribbons.js";
 import { computeElevatedLevels } from "./corridor.js";
 import { bridgeDecks, addBridgeStructure } from "./bridges.js";
 import { addDeckSegments, makeRoadSurfaceAt } from "./decks.js";
@@ -167,22 +174,32 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const hw = di < nRoad ? (w.w || classes[w.k].width) / 2 + 0.35 : 2.45;
     for (let i = 0; i < bd.deck.length - 1; i++)
       addDeckSeg(
-        w.p[i * 2], w.p[i * 2 + 1], w.p[(i + 1) * 2], w.p[(i + 1) * 2 + 1],
-        bd.deck[i], bd.deck[i + 1], hw,
+        w.p[i * 2],
+        w.p[i * 2 + 1],
+        w.p[(i + 1) * 2],
+        w.p[(i + 1) * 2 + 1],
+        bd.deck[i],
+        bd.deck[i + 1],
+        hw,
       );
   }
   // true when (x, z) is well inside a bridge roadway at height y
   const bridgeInterior = (x, z, y) => {
-    const arr = deckGrid.get(Math.floor(x / DECK_CELL) + "," + Math.floor(z / DECK_CELL));
+    const arr = deckGrid.get(
+      Math.floor(x / DECK_CELL) + "," + Math.floor(z / DECK_CELL),
+    );
     if (!arr) return false;
     for (const s of arr) {
-      const lo = Math.min(s.ya, s.yb), hi = Math.max(s.ya, s.yb);
+      const lo = Math.min(s.ya, s.yb),
+        hi = Math.max(s.ya, s.yb);
       if (y < lo - 1.8 || y > hi + 1.8) continue;
-      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const dx = s.bx - s.ax,
+        dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
       let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
+      const ex = x - (s.ax + dx * t),
+        ez = z - (s.az + dz * t);
       // interior only: a parapet along its own edge sits at ~hw
       if (ex * ex + ez * ez < (s.hw - 1.0) * (s.hw - 1.0)) return true;
     }
@@ -190,7 +207,12 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   };
 
   // ---- corridor levels for elevated roads (see corridor.js)
-  const elevatedLevel = computeElevatedLevels(roadWays, classes, decks, terrain);
+  const elevatedLevel = computeElevatedLevels(
+    roadWays,
+    classes,
+    decks,
+    terrain,
+  );
 
   // ---- road segment index: used to push footways out of roads and to keep
   // bridge piers from standing in another road's surface
@@ -204,7 +226,10 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const isPath = PATH_CLASSES.has(cls.name);
     const hw = roadWidth(r, cls) / 2;
     for (let i = 0; i + 3 < r.p.length; i += 2) {
-      const ax = r.p[i], az = r.p[i + 1], bx = r.p[i + 2], bz = r.p[i + 3];
+      const ax = r.p[i],
+        az = r.p[i + 1],
+        bx = r.p[i + 2],
+        bz = r.p[i + 3];
       const pad = hw + 4;
       const i0 = Math.floor((Math.min(ax, bx) - pad) / SEG_CELL),
         i1 = Math.floor((Math.max(ax, bx) + pad) / SEG_CELL);
@@ -221,17 +246,22 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     }
   }
   const nearestRoadSeg = (x, z) => {
-    const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+    const arr = segGrid.get(
+      Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL),
+    );
     if (!arr) return null;
     let best = null;
     for (const s of arr) {
       if (s.isPath) continue; // only vehicle roads push sidewalks out
-      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const dx = s.bx - s.ax,
+        dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
       let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const px = s.ax + dx * t, pz = s.az + dz * t;
-      const ex = x - px, ez = z - pz;
+      const px = s.ax + dx * t,
+        pz = s.az + dz * t;
+      const ex = x - px,
+        ez = z - pz;
       const d2 = ex * ex + ez * ez;
       if (!best || d2 < best.d2) best = { d2, s, px, pz, dx, dz };
     }
@@ -239,15 +269,19 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   };
   // true when no other road passes through a pier footprint at (x, z)
   const pierClear = (x, z, selfIdx, radius) => {
-    const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+    const arr = segGrid.get(
+      Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL),
+    );
     if (!arr) return true;
     for (const s of arr) {
       if (s.wi === selfIdx) continue;
-      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const dx = s.bx - s.ax,
+        dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
       let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
+      const ex = x - (s.ax + dx * t),
+        ez = z - (s.az + dz * t);
       const rr = s.hw + radius;
       if (ex * ex + ez * ez < rr * rr) return false;
     }
@@ -255,15 +289,19 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   };
   // true when (x, z) is clear of every carriageway (paths/sidewalks ignored)
   const offCarriageway = (x, z, margin = 0.5) => {
-    const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+    const arr = segGrid.get(
+      Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL),
+    );
     if (!arr) return true;
     for (const s of arr) {
       if (s.isPath) continue;
-      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const dx = s.bx - s.ax,
+        dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
       let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
-      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
+      const ex = x - (s.ax + dx * t),
+        ez = z - (s.az + dz * t);
       if (ex * ex + ez * ez < (s.hw + margin) * (s.hw + margin)) return false;
     }
     return true;
@@ -271,22 +309,27 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   const offsetFromRoad = (p, halfW) => {
     const n = p.length / 2;
     const need = new Float64Array(n);
-    const ax = new Float64Array(n), az = new Float64Array(n);
+    const ax = new Float64Array(n),
+      az = new Float64Array(n);
     let any = false;
     for (let i = 0; i < n; i++) {
-      const x = p[i * 2], z = p[i * 2 + 1];
+      const x = p[i * 2],
+        z = p[i * 2 + 1];
       const hit = nearestRoadSeg(x, z);
       if (!hit) continue;
       // parallel-ish only: a crossing must stay a crossing
-      const i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
-      const pdx = p[i1 * 2] - p[i0 * 2], pdz = p[i1 * 2 + 1] - p[i0 * 2 + 1];
+      const i0 = Math.max(0, i - 1),
+        i1 = Math.min(n - 1, i + 1);
+      const pdx = p[i1 * 2] - p[i0 * 2],
+        pdz = p[i1 * 2 + 1] - p[i0 * 2 + 1];
       const pl = Math.hypot(pdx, pdz) || 1;
       const sl = Math.hypot(hit.dx, hit.dz) || 1;
       const cosA = (pdx / pl) * (hit.dx / sl) + (pdz / pl) * (hit.dz / sl);
       if (Math.abs(cosA) < 0.5) continue;
       const want = hit.s.hw + halfW + 0.3 - Math.sqrt(hit.d2);
       if (want <= 0) continue;
-      let ex = x - hit.px, ez = z - hit.pz;
+      let ex = x - hit.px,
+        ez = z - hit.pz;
       const el = Math.hypot(ex, ez);
       if (el < 1e-3) {
         // path exactly on the centreline: step to the left of the road
@@ -306,7 +349,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const out = p.slice();
     const K = 4;
     for (let i = 0; i < n; i++) {
-      let s = 0, w = 0;
+      let s = 0,
+        w = 0;
       for (let q = Math.max(0, i - K); q <= Math.min(n - 1, i + K); q++) {
         const ww = 1 - Math.abs(q - i) / (K + 1);
         s += need[q] * ww;
@@ -403,7 +447,13 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           bd.deck,
           width,
           roadKind(r),
-          { capStart: bd.first, capEnd: bd.last, noPiers: bd.small, parapetClear: (x, z, y) => !bridgeInterior(x, z, y), pierClear: (x, z, rad) => pierClear(x, z, idx, rad) },
+          {
+            capStart: bd.first,
+            capEnd: bd.last,
+            noPiers: bd.small,
+            parapetClear: (x, z, y) => !bridgeInterior(x, z, y),
+            pierClear: (x, z, rad) => pierClear(x, z, idx, rad),
+          },
           terrain,
         );
       addDeckSegments(
@@ -443,11 +493,32 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       if (dprof) {
         dArc = new Float32Array(r.p.length / 2);
         for (let i = 1; i < dArc.length; i++)
-          dArc[i] = dArc[i - 1] + Math.hypot(r.p[i * 2] - r.p[i * 2 - 2], r.p[i * 2 + 1] - r.p[i * 2 - 1]);
+          dArc[i] =
+            dArc[i - 1] +
+            Math.hypot(
+              r.p[i * 2] - r.p[i * 2 - 2],
+              r.p[i * 2 + 1] - r.p[i * 2 - 1],
+            );
       }
       const drawGround = (pp, lv = null) =>
         dprof && pp.length === r.p.length
-          ? addRibbon(out, pp, width, 0, isPath ? 3 : 12, terrain, 0, (i) => dprof(dArc[i]) + yOff, 0, false, groundSegs, width / 2, skirtOut, null)
+          ? addRibbon(
+              out,
+              pp,
+              width,
+              0,
+              isPath ? 3 : 12,
+              terrain,
+              0,
+              (i) => dprof(dArc[i]) + yOff,
+              0,
+              false,
+              groundSegs,
+              width / 2,
+              skirtOut,
+              null,
+              isPath,
+            )
           : addRibbon(
               out,
               pp,
@@ -463,6 +534,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
               width / 2,
               skirtOut,
               lv,
+              isPath,
             );
       const rp = decks.ramps.get(idx);
       if (rp) {
@@ -485,10 +557,16 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
             groundSegs,
             width / 2,
             skirtOut,
+            null,
+            isPath,
           );
         }
         const [g0, g1] = rp.from === 0 ? [b, m - 1] : [0, a];
-        if (g1 > g0) drawGround(r.p.slice(g0 * 2, g1 * 2 + 2), lvl ? lvl.slice(g0, g1 + 1) : null);
+        if (g1 > g0)
+          drawGround(
+            r.p.slice(g0 * 2, g1 * 2 + 2),
+            lvl ? lvl.slice(g0, g1 + 1) : null,
+          );
       } else drawGround(walkPath, lvl);
     }
   }
@@ -519,7 +597,12 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           bd.deck,
           4.2,
           "rail",
-          { capStart: bd.first, capEnd: bd.last, parapetClear: (x, z, y) => !bridgeInterior(x, z, y), pierClear: (x, z, rad) => pierClear(x, z, -1, rad) },
+          {
+            capStart: bd.first,
+            capEnd: bd.last,
+            parapetClear: (x, z, y) => !bridgeInterior(x, z, y),
+            pierClear: (x, z, rad) => pierClear(x, z, -1, rad),
+          },
           terrain,
         );
     } else {
@@ -645,7 +728,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     group.add(mesh);
     return mesh;
   };
-  const pathMat = (await addPathMesh(paths, "default", "roads-paths"))?.material || null;
+  const pathMat =
+    (await addPathMesh(paths, "default", "roads-paths"))?.material || null;
   await addPathMesh(pathGravel, "gravel", "roads-paths-gravel");
   await addPathMesh(pathDirt, "dirt", "roads-paths-dirt");
   await addPathMesh(pathSoft, "soft", "roads-paths-soft");
