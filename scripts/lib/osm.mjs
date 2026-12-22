@@ -7,7 +7,7 @@ import parseOSM from "osm-pbf-parser";
 import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 35; // bump when the parsed-extract shape changes
+const CACHE_V = 36; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -143,6 +143,7 @@ function parsePbf() {
     const commTowerNodes = [];
     const huntingStandNodes = [];
     const waysideCrossNodes = [];
+    const firepitNodes = [];
     const stream = fs.createReadStream(PBF_FILE).pipe(parseOSM());
     stream.on("data", (items) => {
       for (const it of items) {
@@ -235,6 +236,9 @@ function parsePbf() {
                 height: it.tags.height || null,
                 material: it.tags.material || "",
               });
+            }
+            if (it.tags && it.tags.leisure === "firepit") {
+              firepitNodes.push({ lat: it.lat, lon: it.lon });
             }
             if (
               it.tags &&
@@ -522,7 +526,7 @@ function parsePbf() {
       }
 
       log(
-        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials, ${powerNodes.length} power nodes, ${chimneyNodes.length} chimneys, ${commTowerNodes.length} comm towers, ${huntingStandNodes.length} hunting stands, ${waysideCrossNodes.length} wayside crosses`,
+        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials, ${powerNodes.length} power nodes, ${chimneyNodes.length} chimneys, ${commTowerNodes.length} comm towers, ${huntingStandNodes.length} hunting stands, ${waysideCrossNodes.length} wayside crosses, ${firepitNodes.length} firepits`,
       );
       resolve({
         elements,
@@ -539,6 +543,7 @@ function parsePbf() {
         commTowerNodes,
         huntingStandNodes,
         waysideCrossNodes,
+        firepitNodes,
       });
     });
     stream.on("error", reject);

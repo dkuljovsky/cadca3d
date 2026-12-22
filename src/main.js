@@ -38,6 +38,7 @@ import {
   buildCommTowers,
   buildHuntingStands,
   buildWaysideCrosses,
+  buildFirepits,
 } from "./nature/index.js";
 import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
@@ -480,6 +481,9 @@ async function boot() {
   const waysideCrosses = buildWaysideCrosses(city, terrain);
   if (waysideCrosses) scene.add(waysideCrosses);
   __mark("waysideCrosses");
+  const firepits = buildFirepits(city, terrain);
+  if (firepits) scene.add(firepits);
+  __mark("firepits");
   setLoading(78, "baking tree impostors");
   await pauseFrame();
   let treeImpostors = null;

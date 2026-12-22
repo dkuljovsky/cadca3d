@@ -32,3 +32,4 @@ export { buildChimneys } from "./chimneys.js";
 export { buildCommTowers } from "./commTowers.js";
 export { buildHuntingStands } from "./huntingStands.js";
 export { buildWaysideCrosses } from "./waysideCrosses.js";
+export { buildFirepits } from "./firepits.js";

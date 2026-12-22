@@ -687,9 +687,9 @@ export function buildTrees(city, terrain, opts = {}) {
   const NON_FOREST_TREE_DENSITY = 10; // trees/ha for land-cover trees outside contiguous forest
   const densityFor = (k) =>
     k === 1
-      ? 180
+      ? 110
       : k === 0
-        ? 180
+        ? 120
         : k === 3
           ? 2.5
           : k === 5
