@@ -35,7 +35,7 @@ import {
 } from "./nature/index.js";
 import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
-import { Car } from "./car.js";
+import { Car, ChaseCamera, CarAudio } from "./car.js";
 import { createMinimap } from "./minimap.js";
 import { makePavementTexture, makeFarmlandTexture, makeForestFloorTexture, makeRubbleTexture } from "./textures/index.js";
 import { smoothRoadBeds } from "./roads/roadbeds.js";
@@ -602,6 +602,7 @@ async function boot() {
     if (sunVec.y > 0.005) lightDir.copy(sunVec);
     else lightDir.set(-0.25, 0.6, -0.3).normalize(); // moonlight direction at night
     streetLights?.userData.setNight?.(P.lamp ?? 0);
+    car.setNight(P.lamp ?? 0);
     shadowDirty = true;
     updateHud();
   }
@@ -630,13 +631,20 @@ async function boot() {
     roadAt: roads.roadAt,
     tunnelAt: roads.tunnelAt,
   });
+  // chase / hood camera, engine + tyre sound (B mutes), headlights at night
+  const chaseCam = new ChaseCamera(camera, (x, z, yRef) => player.surfaceAt(x, z, yRef));
+  const carAudio = new CarAudio();
   let driveMode = false;
   function toggleDrive() {
     driveMode = !driveMode;
     if (driveMode) {
       // car forward is +z at rotation 0; the player's is -z, hence the PI
       car.reset(player.pos.x, player.pos.y, player.pos.z, player.yaw + Math.PI);
+      chaseCam.snap();
+      carAudio.start();
     } else {
+      chaseCam.release();
+      carAudio.update(car, false);
       player.pos.copy(car.position);
       player.yaw = car.rotation + Math.PI;
       player.vy = 0;
@@ -761,6 +769,8 @@ async function boot() {
     else if (code === "KeyM") mmWrap.classList.toggle("hidden");
     else if (code === "KeyL") applyQuality(!lowQuality);
     else if (code === "KeyV") toggleDrive();
+    else if (code === "KeyC" && driveMode) chaseCam.toggle(); // chase <-> hood view
+    else if (code === "KeyB" && driveMode) carAudio.toggleMute();
   };
 
   function updateHud() {
@@ -771,7 +781,7 @@ async function boot() {
         : "WALKING";
     statusEl.classList.toggle("flying", player.fly && !driveMode);
     speedEl.textContent = driveMode
-      ? Math.round(car.speedMs * 3.6) + " km/h"
+      ? Math.round(car.speedMs * 3.6) + " km/h · " + (car.gear < 0 ? "R" : car.gear + 1)
       : player.speed.toFixed(1) + " m/s";
     elevEl.textContent =
       Math.round(driveMode ? car.position.y : player.pos.y) + " m";
@@ -911,19 +921,13 @@ async function boot() {
         throttle:
           (k.has("KeyW") || k.has("ArrowUp") ? 1 : 0) -
           (k.has("KeyS") || k.has("ArrowDown") ? 1 : 0),
-        brake: k.has("Space"),
+        handbrake: k.has("Space"),
         steerTarget:
           (k.has("KeyA") || k.has("ArrowLeft") ? 1 : 0) -
           (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0),
       });
-      // chase camera, smoothed behind the car
-      const cfx = Math.sin(car.rotation),
-        cfz = Math.cos(car.rotation);
-      const kk = Math.min(1, dt * 5);
-      camera.position.x += (car.position.x - cfx * 9 - camera.position.x) * kk;
-      camera.position.y += (car.position.y + 4.2 - camera.position.y) * kk;
-      camera.position.z += (car.position.z - cfz * 9 - camera.position.z) * kk;
-      camera.lookAt(car.position.x, car.position.y + 1.3, car.position.z);
+      chaseCam.update(dt, car);
+      carAudio.update(car, true);
     } else {
       player.update(dt);
     }

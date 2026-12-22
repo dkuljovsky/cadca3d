@@ -1,15 +1,9 @@
-// Simcade car: ported from the vibe-racer vehicle engine and adapted to this
-// world (terrain height, slopes, road surfaces, building collision).
-//
-// What was kept from the original handling model: the gearbox and torque
-// curve, aerodynamic drag + rolling resistance, engine braking, the slip-angle
-// tire curve with separate front/rear grip, weight transfer, drift initiation
-// and the yaw dynamics. What stayed behind: race logic (checkpoints, laps,
-// bots, multiplayer), engine audio and exhaust smoke.
-//
-// The original drove on a flat plane; here the car follows the terrain /
-// bridge / tunnel surface, feels gravity along slopes, loses grip off-road and
-// collides with the building hash.
+// Car for the walkable map: a planar single-track model (front/rear axle with
+// a saturating tyre curve, weight transfer, friction ellipse, traction
+// control, automatic gearbox, engine + drag + rolling resistance) on top of a
+// 4-wheel ground sampler (slope plane, suspension, free fall over crests,
+// per-axle road / grass grip). Also here: the chase camera and a small
+// synthesised engine sound.
 
 import * as THREE from "three";
 
@@ -89,7 +83,32 @@ function buildCarAssets() {
   return assets;
 }
 
+// ---------------------------------------------------------------- helpers
+const G = 9.81;
+const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
+const smooth = (a, b, x) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+// sign() that is continuous through zero: no jitter when something stands still
+const softSign = (x, w) => clamp(x / w, -1, 1);
+const angDiff = (a, b) => {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+};
+
+// Lateral tyre force (simplified "magic formula"): rises linearly with slip
+// angle, peaks near 8.7 deg and then falls to ~76 % of the peak, so a car that
+// is pushed past the limit slides instead of snapping back or sticking.
+const TYRE_B = 12,
+  TYRE_C = 1.45;
+const tyreLat = (alpha, D) => -D * Math.sin(TYRE_C * Math.atan(TYRE_B * alpha));
+
 // ---------------------------------------------------------------- car
+// Axes used by the physics: heading psi (== this.rotation), forward = (sin, cos),
+// "left" = (cos, -sin). Positive steering / yaw rate = turning left.
 export class Car {
   constructor({ scene, surfaceAt, blocked, roadAt = null, tunnelAt = null, color = 0xc4453c }) {
     this.surfaceAt = surfaceAt;
@@ -97,34 +116,61 @@ export class Car {
     this.roadAt = roadAt;
     this.tunnelAt = tunnelAt;
 
-    // ---- physics parameters (from the original engine)
-    this.engineForce = 3000;
-    this.brakeForce = 35000;
-    this.drag = 0.25;
-    this.rollingRes = 4;
-    this.mass = 1200;
+    // ---- chassis (a mid-size hatchback with ~150 hp, rear-wheel drive)
+    this.mass = 1300;
+    this.a = 1.45; // CG -> front axle
+    this.b = 1.45; // CG -> rear axle
+    this.L = this.a + this.b;
+    this.track = 2.5; // matches the mesh
+    this.hCG = 0.52; // centre of gravity height (weight transfer)
+    this.Iz = 2300; // yaw inertia
+    this.cdA = 0.62; // drag area
+    // ---- drivetrain
+    this.idleRpm = 900;
+    this.redRpm = 6600;
+    this.peakTorque = 235; // Nm
+    this.finalDrive = 3.9;
+    this.wheelR = 0.32;
+    this.gearRatios = [3.6, 2.2, 1.55, 1.15, 0.9];
+    this.reverseRatio = 3.4;
+    this.maxBrake = 1.0; // x g at full pedal (limited by grip)
+    this.vMax = 58; // m/s, electronic limiter (~210 km/h)
+    this.tractionControl = 0.78; // share of rear grip the throttle may use
 
     // ---- state
-    this.position = new THREE.Vector3();
+    this.position = new THREE.Vector3(); // on the ground below the CG
     this.rotation = 0;
-    this.velocity = new THREE.Vector3();
-    this.steering = 0;
-    this.steerAngle = 0;
-    this.yawVelocity = 0;
-    this.v_long = 0;
-    this.slopePitch = 0;
+    this.velocity = new THREE.Vector3(); // world, horizontal
+    this.u = 0; // body speed along the heading
+    this.vl = 0; // body speed to the left
+    this.yawRate = 0;
+    this.steering = 0; // -1..1 pedal-like input state
+    this.steerAngle = 0; // front wheel angle (rad)
+    this.gear = 0; // index into gearRatios, -1 = reverse
+    this.rpm = this.idleRpm;
+    this.shiftTimer = 0;
+    this.throttle = 0;
+    this.brakeLevel = 0;
     this.vy = 0;
     this.airborne = false;
-    this.gears = [
-      { ratio: 3.2, maxSpeed: 75 / 3.6 },
-      { ratio: 2.4, maxSpeed: 120 / 3.6 },
-      { ratio: 1.8, maxSpeed: 170 / 3.6 },
-      { ratio: 1.3, maxSpeed: 220 / 3.6 },
-      { ratio: 1.0, maxSpeed: 300 / 3.6 },
-    ];
-    this.currentGear = 0;
-    this.shiftCooldown = 0;
+    this.slopePitch = 0; // plane through the wheels, nose-up positive
+    this.slopeRoll = 0; // left side up positive
+    this.pitchS = 0; // smoothed body angles (visual)
+    this.rollS = 0;
+    this.bounce = 0; // suspension travel (visual), m
+    this.bounceV = 0;
+    this.gF = 0; // filtered ground height under the CG
+    this.gPrev = 0;
+    this.vyG = 0;
+    this.accLong = 0; // m/s^2 along the heading (tyres + drag)
+    this.accLat = 0;
+    this.slipAngle = 0; // body slip angle (rad)
+    this.skid = 0; // 0..1, how hard the tyres are sliding
+    this.onRoadFrac = 1;
     this.speedMs = 0;
+    this.v_long = 0; // kept for compatibility with the old API
+    this.landed = 0; // time since the last hard landing (for effects)
+    this.wheelGround = [0, 0, 0, 0];
 
     // ---- graphics
     this.assets = buildCarAssets();
@@ -142,56 +188,58 @@ export class Car {
       carRimGeoFront, carRimGeoRear, matRim,
     } = this.assets;
 
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: colorHex,
-      flatShading: true,
-    });
+    const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, flatShading: true });
+    // the body is a child so that it can roll / pitch on its springs while
+    // the wheels stay on the road
+    this.body = new THREE.Group();
+    this.group.add(this.body);
+
     const body = new THREE.Mesh(carBodyGeo, bodyMat);
     body.rotation.y = Math.PI / 2;
     body.castShadow = true;
-    this.group.add(body);
+    this.body.add(body);
 
     const glass = new THREE.Mesh(carGlassGeo, matGlass);
     glass.rotation.y = Math.PI / 2;
     glass.castShadow = true;
-    this.group.add(glass);
+    this.body.add(glass);
 
     // tail lights glow when braking
-    this.tailLightMat = new THREE.MeshStandardMaterial({
-      color: 0xff0000,
-      emissive: 0xff0000,
-      emissiveIntensity: 0,
-    });
-    for (let i = 0; i < 2; i++) {
+    this.tailLightMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.15 });
+    for (const sx of [-0.85, 0.85]) {
       const t = new THREE.Mesh(carTailGeo, this.tailLightMat);
-      t.position.set(i < 1 ? -0.9 + i * 0.3 : 0.6 + (i - 1) * 0.3, 1, -2.5);
-      this.group.add(t);
+      t.position.set(sx, 1, -2.5);
+      this.body.add(t);
     }
 
-    this.hlMat = new THREE.MeshStandardMaterial({
-      color: 0xffffee,
-      emissive: 0xffffee,
-      emissiveIntensity: 0.15,
-    });
+    this.hlMat = new THREE.MeshStandardMaterial({ color: 0xffffee, emissive: 0xffffee, emissiveIntensity: 0.15 });
     for (const sx of [0.8, -0.8]) {
       const hl = new THREE.Mesh(carHlGeo, this.hlMat);
       hl.position.set(sx, 0.6, 2.45);
       hl.rotation.x = 0.15;
-      this.group.add(hl);
+      this.body.add(hl);
     }
+
+    // headlights: one spot light, only switched on at night (setNight)
+    this.headlight = new THREE.SpotLight(0xfff0d0, 0, 110, 0.62, 0.7, 1.3);
+    this.headlight.position.set(0, 0.9, 2.2);
+    this.headlight.target.position.set(0, -0.6, 30);
+    this.body.add(this.headlight, this.headlight.target);
 
     // wheels: steer group (front only, yaw) -> spin group (axle roll) -> meshes
     this.frontWheelGroups = [];
     this.wheelSpins = [];
+    this.wheelNodes = [];
     const wheels = [
-      { geo: carWheelFrontGeo, rim: carRimGeoFront, pos: [1.25, 0.38, 1.5], front: true, radius: 0.38 },
-      { geo: carWheelFrontGeo, rim: carRimGeoFront, pos: [-1.25, 0.38, 1.5], front: true, radius: 0.38 },
-      { geo: carWheelRearGeo, rim: carRimGeoRear, pos: [1.25, 0.42, -1.4], front: false, radius: 0.42 },
-      { geo: carWheelRearGeo, rim: carRimGeoRear, pos: [-1.25, 0.42, -1.4], front: false, radius: 0.42 },
+      { geo: carWheelFrontGeo, rim: carRimGeoFront, pos: [1.25, 0.38, 1.45], front: true, radius: 0.38 },
+      { geo: carWheelFrontGeo, rim: carRimGeoFront, pos: [-1.25, 0.38, 1.45], front: true, radius: 0.38 },
+      { geo: carWheelRearGeo, rim: carRimGeoRear, pos: [1.25, 0.42, -1.45], front: false, radius: 0.42 },
+      { geo: carWheelRearGeo, rim: carRimGeoRear, pos: [-1.25, 0.42, -1.45], front: false, radius: 0.42 },
     ];
     for (const w of wheels) {
       const steer = new THREE.Group();
       steer.position.set(...w.pos);
+      steer.userData.baseY = w.pos[1];
       const spin = new THREE.Group();
       spin.add(new THREE.Mesh(w.geo, matWheel));
       spin.add(new THREE.Mesh(w.rim, matRim));
@@ -199,7 +247,14 @@ export class Car {
       this.group.add(steer);
       if (w.front) this.frontWheelGroups.push(steer);
       this.wheelSpins.push({ g: spin, radius: w.radius });
+      this.wheelNodes.push(steer);
     }
+  }
+
+  /** Headlights follow the lamp level of the time of day (0 day .. 1 night). */
+  setNight(v) {
+    this.headlight.intensity = v > 0.15 ? 900 * v : 0;
+    this.hlMat.emissiveIntensity = 0.15 + 1.6 * v;
   }
 
   /** Place the car at (x, z) facing rotation (rad, +z forward at 0). */
@@ -207,165 +262,260 @@ export class Car {
     this.position.set(x, this.surfaceAt(x, z, y + 0.6), z);
     this.rotation = rotation;
     this.velocity.set(0, 0, 0);
-    this.steering = 0;
-    this.yawVelocity = 0;
+    this.u = this.vl = this.yawRate = 0;
     this.v_long = 0;
-    this.currentGear = 0;
-    this.shiftCooldown = 0;
-    this.slopePitch = 0;
+    this.steering = this.steerAngle = 0;
+    this.gear = 0;
+    this.rpm = this.idleRpm;
+    this.shiftTimer = 0;
     this.vy = 0;
+    this.vyG = 0;
     this.airborne = false;
+    this.bounce = this.bounceV = 0;
+    this.pitchS = this.rollS = 0;
+    this.accLong = this.accLat = 0;
+    this.skid = 0;
+    this.speedMs = 0;
+    this.sampleGround();
+    this.position.y = this.gF = this.gPrev = this.gRaw;
+    this.pitchS = this.slopePitch;
+    this.rollS = this.slopeRoll;
     this.group.visible = true;
-    this.group.position.copy(this.position);
-    this.group.rotation.set(0, rotation, 0);
+    this.applyTransform(0);
+  }
+
+  // ------------------------------------------------------------ ground
+  onRoad(x, z, y) {
+    if (this.roadAt && this.roadAt(x, z, y + 0.6) > -Infinity) return true;
+    return !!(this.tunnelAt && this.tunnelAt(x, z, y + 0.6, 24));
+  }
+
+  /** Heights under the four wheels -> mean height, slope plane, surface mix. */
+  sampleGround() {
+    const sn = Math.sin(this.rotation), cs = Math.cos(this.rotation);
+    const fx = sn, fz = cs, lx = cs, lz = -sn;
+    const yRef = this.position.y + 1.0;
+    const hw = this.track / 2;
+    // wheel order: FL, FR, RL, RR
+    const off = [
+      [this.a, hw], [this.a, -hw], [-this.b, hw], [-this.b, -hw],
+    ];
+    let sum = 0, minG = Infinity, road = [0, 0];
+    for (let i = 0; i < 4; i++) {
+      const wx = this.position.x + fx * off[i][0] + lx * off[i][1];
+      const wz = this.position.z + fz * off[i][0] + lz * off[i][1];
+      const g = this.surfaceAt(wx, wz, yRef);
+      this.wheelGround[i] = g;
+      sum += g;
+      if (g < minG) minG = g;
+      if (this.onRoad(wx, wz, g)) road[i < 2 ? 0 : 1] += 0.5;
+    }
+    const w = this.wheelGround;
+    // the body must clear crests and dips between the axles too: use the centre as a floor
+    this.gRaw = Math.max(sum / 4, this.surfaceAt(this.position.x, this.position.z, yRef));
+    this.gMin = minG;
+    this.slopePitch = Math.atan2((w[0] + w[1] - w[2] - w[3]) / 2, this.L);
+    this.slopeRoll = Math.atan2((w[0] + w[2] - w[1] - w[3]) / 2, this.track);
+    this.roadFront = road[0];
+    this.roadRear = road[1];
+    this.onRoadFrac = (road[0] + road[1]) / 2;
   }
 
   /** Two-circle test along the car's own axis against the building hash. */
   hitBlocked(x, z) {
-    const fx = Math.sin(this.rotation),
-      fz = Math.cos(this.rotation);
+    const fx = Math.sin(this.rotation), fz = Math.cos(this.rotation);
     const yRef = this.position.y + 1.0;
-    return (
-      this.blocked(x + fx * 1.3, z + fz * 1.3, yRef) ||
-      this.blocked(x - fx * 1.3, z - fz * 1.3, yRef)
-    );
+    return this.blocked(x + fx * 1.3, z + fz * 1.3, yRef) || this.blocked(x - fx * 1.3, z - fz * 1.3, yRef);
   }
 
+  // ------------------------------------------------------------ engine
+  torqueAt(rpm) {
+    const x = (rpm - 4300) / 4300;
+    return this.peakTorque * Math.max(0.3, 1 - 0.58 * x * x);
+  }
+
+  // ------------------------------------------------------------ update
   update(dt, inputs = {}) {
-    let throttle = inputs.throttle || 0;
-    let brake = !!inputs.brake;
-    const steerTarget = inputs.steerTarget || 0;
+    dt = Math.min(dt, 0.05);
+    if (dt <= 0) return null;
 
-    // pressing backwards while moving forwards is braking
-    if (throttle < 0 && this.v_long > 5) {
-      brake = true;
-      throttle = 0;
+    // ---- pedals
+    let thr = clamp(inputs.throttle || 0, -1, 1);
+    let brake = inputs.brake ? 1 : 0;
+    const hand = inputs.handbrake ? 1 : 0;
+    let reverse = false;
+    if (thr < 0) {
+      if (this.u > 1.2) { brake = Math.max(brake, -thr); thr = 0; } // S while rolling forward = brake
+      else { reverse = true; thr = -thr; }
+    } else if (thr > 0 && this.u < -1.2) { brake = Math.max(brake, thr); thr = 0; } // W while rolling backward
+    this.throttle += (thr - this.throttle) * (1 - Math.exp(-dt * 12));
+    this.brakeLevel += (brake - this.brakeLevel) * (1 - Math.exp(-dt * 16));
+
+    // ---- steering: pedal-like. Keys ramp the wheel, releasing centres it; the lock
+    // shrinks with speed (what a driver would do) so digital input cannot spin the car
+    const st = clamp(inputs.steerTarget || 0, -1, 1);
+    const rate = st === 0 ? 5.5 : Math.sign(st) !== Math.sign(this.steering) && this.steering !== 0 ? 7 : 3.4;
+    this.steering += clamp(st - this.steering, -rate * dt, rate * dt);
+    const spd = Math.abs(this.u);
+    const slipBoost = 0.9 * Math.abs(this.slipAngle); // extra lock so a slide can be caught
+    const lock = clamp(Math.atan((this.L * 9.0) / Math.max(spd * spd, 1)) + 0.05 + slipBoost, 0.06, 0.55);
+    this.steerAngle = this.steering * lock;
+
+    const n = Math.max(1, Math.ceil(dt * 100));
+    const h = dt / n;
+    const ctl = { thr: this.throttle, reverse, brake: this.brakeLevel, hand };
+    for (let i = 0; i < n; i++) this.step(h, ctl);
+
+    this.applyTransform(dt);
+    this.speedMs = Math.hypot(this.velocity.x, this.velocity.z);
+    this.v_long = this.u;
+    return { accel_long: this.accLong, actualLatForce: this.accLat * this.mass };
+  }
+
+  step(h, c) {
+    const sinP = Math.sin(this.rotation), cosP = Math.cos(this.rotation);
+    this.sampleGround();
+    const grounded = !this.airborne;
+    let u = this.u, vl = this.vl, r = this.yawRate;
+    const m = this.mass, a = this.a, b = this.b, L = this.L;
+
+    // ---- vertical: attached to the filtered ground, or in free fall
+    this.stepVertical(h);
+
+    let ax = 0, ay = 0;
+    if (grounded) {
+      // ---- surface under each axle
+      const muRoad = 1.05, muGrass = 0.62;
+      const muF = muGrass + (muRoad - muGrass) * this.roadFront;
+      const muR = muGrass + (muRoad - muGrass) * this.roadRear;
+      const crr = 0.055 + (0.014 - 0.055) * this.onRoadFrac;
+
+      // ---- gearbox + engine
+      const wheelRpm = (Math.abs(u) / this.wheelR) * this.finalDrive * (60 / (2 * Math.PI));
+      this.shiftTimer -= h;
+      if (!c.reverse && this.gear < 0) this.gear = 0;
+      if (c.reverse) this.gear = -1;
+      else if (this.shiftTimer <= 0) {
+        const ratios = this.gearRatios;
+        const rpmNow = wheelRpm * ratios[this.gear];
+        if (this.gear < ratios.length - 1 && (rpmNow > (c.thr > 0.6 ? 6000 : 3900))) { this.gear++; this.shiftTimer = 0.42; }
+        else if (this.gear > 0 && (rpmNow < 1800 || (c.thr > 0.85 && wheelRpm * ratios[this.gear - 1] < 5600 && rpmNow < 3000))) { this.gear--; this.shiftTimer = 0.3; }
+      }
+      const ratio = this.gear < 0 ? this.reverseRatio : this.gearRatios[this.gear];
+      let rpm = wheelRpm * ratio;
+      if (Math.abs(u) < 4) rpm = Math.max(rpm, this.idleRpm + c.thr * 2800 * (1 - Math.abs(u) / 4)); // clutch slip
+      rpm = clamp(rpm, this.idleRpm, this.redRpm + 200);
+      this.rpm += (rpm - this.rpm) * Math.min(1, h * 18);
+
+      let Fd = 0;
+      const cut = this.shiftTimer > 0.24 ? 0.1 : 1; // torque dip while shifting
+      if (c.thr > 0) {
+        if (this.gear < 0) {
+          if (-u < 7) Fd = -this.torqueAt(this.rpm) * c.thr * 0.8 * ratio * this.finalDrive * 0.9 / this.wheelR;
+        } else if (this.rpm < this.redRpm && u < this.vMax) {
+          Fd = this.torqueAt(this.rpm) * c.thr * cut * ratio * this.finalDrive * 0.9 / this.wheelR;
+        }
+      } else if (Math.abs(u) > 0.8 && this.gear >= 0) {
+        // engine braking, stronger in low gears
+        Fd = -Math.sign(u) * 0.045 * m * G * (0.3 + 0.7 * (ratio / this.gearRatios[0])) * smooth(0.8, 4, Math.abs(u));
+      }
+
+      // ---- axle loads incl. longitudinal weight transfer (from last step)
+      const dN = clamp((m * this.accLong * this.hCG) / L, -0.35 * m * G, 0.35 * m * G);
+      const Nf = clamp((m * G * b) / L - dN, 0.15 * m * G, 0.85 * m * G);
+      const Nr = m * G - Nf;
+      const availF = muF * Nf, availR = muR * Nr;
+
+      // ---- braking: front-biased, limited by grip. The sign is continuous so a
+      // stopped car cannot jitter around zero.
+      const sg = softSign(u, 0.4);
+      const demand = c.brake * this.maxBrake * m * G;
+      const FbF = Math.min(0.66 * demand, availF * 0.98);
+      let FbR = Math.min(0.34 * demand, availR * 0.98);
+      if (c.hand > 0) FbR = Math.max(FbR, 0.55 * availR * c.hand);
+      const FxF = -sg * FbF;
+      let FxR = Fd - sg * FbR;
+      // traction control: the throttle may only use part of the rear grip
+      const tcMax = this.tractionControl * availR;
+      if (Fd > 0 && FxR > tcMax) FxR = tcMax;
+      else if (Fd < 0 && FxR < -tcMax && u <= 0.5) FxR = -tcMax;
+      FxR = clamp(FxR, -availR * 0.995, availR * 0.995);
+
+      // ---- friction ellipse -> what is left for cornering
+      const DF = Math.max(Math.sqrt(Math.max(0, availF * availF - FxF * FxF)), 0.25 * availF);
+      let DR = Math.max(Math.sqrt(Math.max(0, availR * availR - FxR * FxR)), 0.2 * availR);
+      DR *= 1 - 0.6 * c.hand;
+
+      // ---- slip angles -> lateral tyre forces
+      const d = this.steerAngle, cd = Math.cos(d), sd = Math.sin(d);
+      const vfy = vl + a * r, vry = vl - b * r;
+      const vfLong = u * cd + vfy * sd, vfLat = -u * sd + vfy * cd;
+      const alphaF = Math.atan2(vfLat, Math.max(Math.abs(vfLong), 1.2));
+      const alphaR = Math.atan2(vry, Math.max(Math.abs(u), 1.2));
+      let FyF = tyreLat(alphaF, DF);
+      let FyR = tyreLat(alphaR, DR);
+      // a tyre force must not overshoot the velocity it is acting on within one step
+      const capF = (0.45 * m * Math.abs(vfLat)) / h, capR = (0.45 * m * Math.abs(vry)) / h;
+      FyF = clamp(FyF, -capF, capF);
+      FyR = clamp(FyR, -capR, capR);
+
+      // wheel frame -> body frame (front axle)
+      const FxFb = FxF * cd - FyF * sd, FyFb = FxF * sd + FyF * cd;
+
+      // ---- resistances + slope
+      const drag = 0.5 * 1.2 * this.cdA * u * Math.abs(u);
+      const roll = crr * m * G * softSign(u, 0.5);
+      const gx = -m * G * Math.sin(this.slopePitch);
+      const gy = -m * G * Math.sin(this.slopeRoll);
+
+      const Fx = FxFb + FxR - drag - roll + gx;
+      const Fy = FyFb + FyR + gy;
+      const Mz = a * FyFb - b * FyR - 700 * r;
+      ax = Fx / m;
+      ay = Fy / m;
+      this.accLong += (ax - this.accLong) * Math.min(1, h * 10);
+      this.accLat = ay;
+
+      const u0 = u;
+      u += (ax + r * vl) * h;
+      vl += (ay - r * u0) * h;
+      r += (Mz / this.Iz) * h;
+
+      // low speed: blend towards the kinematic bicycle so the car can turn at a crawl
+      const kb = 1 - smooth(1.5, 4.5, Math.abs(u));
+      if (kb > 0) {
+        const rK = (u * Math.tan(d)) / L;
+        r += (rK - r) * kb * Math.min(1, h * 14);
+        vl -= vl * kb * Math.min(1, h * 6);
+      }
+
+      // braking / rolling resistance can stop the car but never reverse it
+      if (c.thr === 0 && (Math.sign(u) !== Math.sign(u0) || Math.abs(u) < 0.03) && (c.brake > 0 || c.hand > 0 || Math.abs(u0) < 1.5)) u = 0;
+      // parked on a gentle slope: static friction holds the car
+      if (c.thr === 0 && Math.abs(u) < 0.25 && Math.abs(vl) < 0.25 && Math.abs(Math.sin(this.slopePitch)) < 0.13 && Math.abs(Math.sin(this.slopeRoll)) < 0.2 && (c.brake > 0 || c.hand > 0 || this.onRoadFrac > 0.5)) {
+        u *= 1 - Math.min(1, h * 8);
+        vl *= 1 - Math.min(1, h * 8);
+        r *= 1 - Math.min(1, h * 8);
+        if (Math.abs(u) < 0.02) u = 0;
+        if (Math.abs(vl) < 0.02) vl = 0;
+      }
+
+      // how hard are the tyres sliding (effects)
+      this.skid = clamp(Math.max(Math.abs(alphaR) / 0.16, Math.abs(alphaF) / 0.18, (Math.abs(FxR) / Math.max(availR, 1) > 0.95 ? 0.8 : 0), c.brake > 0.9 && Math.abs(u) > 8 && FbF >= availF * 0.97 ? 0.7 : 0) - 0.5, 0, 1) * 2;
+      this.skid = Math.min(1, this.skid);
+    } else {
+      // airborne: no tyre forces, only air drag and the inertia of the spin
+      u -= 0.5 * 1.2 * this.cdA * u * Math.abs(u) / m * h;
+      this.skid = 0;
+      this.accLong *= 1 - Math.min(1, h * 6);
+      this.accLat = 0;
     }
 
-    this.steering += (steerTarget - this.steering) * (1 - Math.exp(-10 * dt));
-
-    const fwd = new THREE.Vector3(Math.sin(this.rotation), 0, Math.cos(this.rotation));
-    const right = new THREE.Vector3(Math.cos(this.rotation), 0, -Math.sin(this.rotation));
-    let v_long = this.velocity.dot(fwd);
-    let v_lat = this.velocity.dot(right);
-    this.v_long = v_long;
-
-    this.shiftCooldown -= dt;
-    const speed = Math.abs(v_long);
-    const gear = this.gears[this.currentGear];
-
-    // ---- steering geometry
-    const maxSteerAngle = THREE.MathUtils.lerp(0.45, 0.18, Math.min(1, speed / 70));
-    const steerAngle = this.steering * maxSteerAngle;
-    this.steerAngle = steerAngle;
-
-    // ---- gearbox
-    if (speed > gear.maxSpeed * 0.95 && this.currentGear < this.gears.length - 1 && this.shiftCooldown <= 0) {
-      this.currentGear++;
-      this.shiftCooldown = 0.25;
-    }
-    if (speed < gear.maxSpeed * 0.6 && this.currentGear > 0 && this.shiftCooldown <= 0) {
-      this.currentGear--;
-      this.shiftCooldown = 0.25;
-    }
-
-    // ---- slip angle + grip model (driftable)
-    const safeV = Math.max(1, speed);
-    const slipAngle = Math.atan2(v_lat, safeV * 0.6);
-    const maxLatForceTotal = 7500 + speed * 120;
-    let frontGrip = maxLatForceTotal;
-    let rearGrip = maxLatForceTotal;
-    if (throttle > 0.8 && speed > 20) rearGrip *= 0.75;
-    if (brake && speed > 10) rearGrip *= 0.5;
-
-    const cornerStiffness = 16000;
-    const peakSlip = 0.25;
-    const normalizedSlip = slipAngle / peakSlip;
-    const tireForceCurve = normalizedSlip / (1 + Math.abs(normalizedSlip));
-    const desiredLatForce = -tireForceCurve * cornerStiffness;
-    const frontLat = THREE.MathUtils.clamp(desiredLatForce, -frontGrip, frontGrip);
-    const rearLat = THREE.MathUtils.clamp(desiredLatForce, -rearGrip, rearGrip);
-    let actualLatForce = (frontLat * 0.6 + rearLat * 1.4) / 2;
-
-    // ---- drift initiation
-    if (throttle > 0.7 && Math.abs(this.steering) > 0.3 && speed > 12) {
-      this.yawVelocity += this.steering * 0.6 * dt;
-    }
-
-    // ---- yaw dynamics
-    if (speed > 1) {
-      const wheelbase = 2.8;
-      const lowSpeedAssist = THREE.MathUtils.lerp(2.5, 1.0, Math.min(1, speed / 40));
-      const yawAccel = (Math.max(5, Math.abs(v_long)) * Math.tan(steerAngle) * lowSpeedAssist) / wheelbase;
-      this.yawVelocity += yawAccel * dt;
-      this.yawVelocity *= Math.pow(0.94, dt * 120);
-      const driftYaw = slipAngle * speed * 0.025;
-      this.rotation += (this.yawVelocity + driftYaw) * dt;
-      fwd.set(Math.sin(this.rotation), 0, Math.cos(this.rotation));
-      right.set(Math.cos(this.rotation), 0, -Math.sin(this.rotation));
-    }
-
-    // ---- off-road: the original left the track; here it means no road under
-    // the wheels (roadAt covers roads, paths and decks; tunnel roads are a
-    // separate surface and count as road too)
-    const px = this.position.x,
-      pz = this.position.z,
-      py = this.position.y + 0.6;
-    const isOffTrack =
-      this.roadAt &&
-      !(this.roadAt(px, pz, py) > -Infinity) &&
-      !(this.tunnelAt && this.tunnelAt(px, pz, py, 24));
-
-    // ---- longitudinal forces
-    const gearRatio = this.gears[this.currentGear].ratio;
-    const gearSpeedLimit = this.gears[this.currentGear].maxSpeed;
-    const speedRatio = Math.abs(v_long) / gearSpeedLimit;
-    const torqueCurve = Math.sin(Math.min(1, speedRatio) * Math.PI);
-    const lowSpeedBonus = 1.15 - 0.25 * speedRatio;
-    const torque = this.engineForce * (0.75 + 0.25 * torqueCurve) * lowSpeedBonus;
-    let f_trac = throttle * torque * gearRatio;
-    if (Math.abs(v_lat) > 10 && throttle > 0.7) f_trac *= 0.7;
-    f_trac = THREE.MathUtils.clamp(f_trac, -100000, 100000);
-    if (Math.abs(v_lat) > 8) f_trac *= 0.8;
-
-    const f_drag = -this.drag * v_long * Math.abs(v_long);
-    const f_rr = -this.rollingRes * v_long;
-    let total_long = f_trac + f_drag + f_rr;
-    if (brake) total_long -= Math.sign(v_long) * this.brakeForce;
-    if (brake && Math.abs(v_long) < 5) total_long *= 0.7;
-    if (isOffTrack) {
-      total_long -= v_long * 400;
-      actualLatForce *= 0.2;
-    }
-    // engine braking when coasting
-    if (!throttle && !brake) {
-      const engineBrake = this.gears[this.currentGear].ratio * 800 * Math.min(1, Math.abs(v_long) / 20);
-      total_long -= Math.sign(v_long) * engineBrake;
-    }
-
-    let accel_long = total_long / this.mass;
-    // gravity along the slope (the original world was flat)
-    accel_long -= 9.81 * Math.sin(this.slopePitch);
-    v_long += accel_long * dt;
-
-    // weight transfer shifts grip front/rear
-    const weightTransfer = accel_long * 0.4;
-    frontGrip *= 1 + weightTransfer;
-    rearGrip *= 1 - weightTransfer;
-
-    v_long = Math.min(v_long, 260 / 3.6);
-    v_long = Math.max(v_long, -35 / 3.6);
-
-    // ---- lateral forces
-    v_lat += (actualLatForce / this.mass) * dt;
-    if (Math.abs(v_long) < 0.1 && throttle === 0 && !brake) v_long = 0;
-    if (Math.abs(v_lat) < 0.1) v_lat = 0;
-
-    this.velocity.copy(fwd).multiplyScalar(v_long).addScaledVector(right, v_lat);
-
-    // ---- integrate + collide with buildings
-    const nx = this.position.x + this.velocity.x * dt;
-    const nz = this.position.z + this.velocity.z * dt;
+    // ---- integrate heading and position (world velocity from the new body velocity)
+    this.rotation += r * h;
+    const sn = Math.sin(this.rotation), cs = Math.cos(this.rotation);
+    let vx = u * sn + vl * cs, vz = u * cs - vl * sn;
+    const nx = this.position.x + vx * h, nz = this.position.z + vz * h;
     if (!this.hitBlocked(nx, nz)) {
       this.position.x = nx;
       this.position.z = nz;
@@ -374,60 +524,289 @@ export class Car {
       const freeZ = !this.hitBlocked(this.position.x, nz);
       if (freeX) this.position.x = nx;
       if (freeZ) this.position.z = nz;
-      if (!freeX) this.velocity.x *= -0.25;
-      if (!freeZ) this.velocity.z *= -0.25;
-      if (!freeX && !freeZ) this.velocity.multiplyScalar(-0.2);
-      v_long = this.velocity.dot(fwd);
-      this.v_long = v_long;
+      if (!freeX) vx *= -0.25;
+      if (!freeZ) vz *= -0.25;
+      if (!freeX && !freeZ) { vx *= 0.4; vz *= 0.4; }
+      u = vx * sn + vz * cs;
+      vl = vx * cs - vz * sn;
+      r *= 0.6;
     }
+    this.velocity.set(vx, 0, vz);
+    this.u = u;
+    this.vl = vl;
+    this.yawRate = r;
+    this.slipAngle = Math.atan2(vl, Math.max(Math.abs(u), 2));
+    void ay;
+  }
 
-    // ---- ground following + slope, with a real fall off edges
-    const yRef = this.position.y + 1.0;
-    const gy = this.surfaceAt(this.position.x, this.position.z, yRef);
+  /** Free fall / ground following. Ground is low-passed a little so that road
+   * joints and kerbs do not turn into launch ramps. */
+  stepVertical(h) {
+    const g = this.gRaw;
+    const prevF = this.gF;
+    this.gF += (g - this.gF) * (1 - Math.exp(-h * 45));
+    if (this.gF < g - 0.04) this.gF = g - 0.04; // never lag more than 4 cm below the surface
+    const vyG = (this.gF - prevF) / h;
     if (this.airborne) {
-      this.vy -= 9.81 * dt;
-      this.position.y += this.vy * dt;
-      if (this.position.y <= gy) {
-        this.position.y = gy;
+      this.vy -= G * h;
+      this.position.y += this.vy * h;
+      if (this.position.y <= this.gF) {
+        // landing: the suspension takes the hit, some speed is lost on a hard one
+        const impact = -this.vy;
+        this.position.y = this.gF;
+        this.bounceV += Math.min(impact, 12) * 0.9;
+        if (impact > 4) {
+          this.u *= 1 - Math.min(0.15, (impact - 4) * 0.02);
+          this.landed = 0;
+        }
         this.vy = 0;
         this.airborne = false;
       }
-    } else if (gy < this.position.y - 0.5) {
-      this.airborne = true; // drove off an edge: fall instead of snapping
-      this.vy = 0;
     } else {
-      this.position.y += (gy - this.position.y) * Math.min(1, dt * 14);
-      if (Math.abs(gy - this.position.y) > 3) this.position.y = gy;
+      // takes off when the ground falls away faster than gravity pulls
+      const yFree = this.position.y + this.vyG * h - 0.5 * G * h * h;
+      if (yFree > this.gF + 0.05) {
+        this.airborne = true;
+        // inherit the climb rate of the slope, not the (noisy) height step of the surface
+        this.vy = Math.min(clamp(this.vyG, -6, 12), Math.max(0, this.u * Math.sin(this.slopePitch)) + 1.5);
+      } else {
+        this.position.y = this.gF;
+        // vertical ground acceleration excites the springs (soft ride over bumps)
+        const az = (vyG - this.vyG) / h;
+        this.bounceV -= clamp(az, -40, 40) * h * 0.35;
+      }
     }
-    const aheadH = this.surfaceAt(this.position.x + fwd.x * 2.5, this.position.z + fwd.z * 2.5, yRef);
-    const behindH = this.surfaceAt(this.position.x - fwd.x * 2.5, this.position.z - fwd.z * 2.5, yRef);
-    this.slopePitch = Math.atan2(aheadH - behindH, 5);
-    const rightH = this.surfaceAt(this.position.x + right.x * 1.6, this.position.z + right.z * 1.6, yRef);
-    const leftH = this.surfaceAt(this.position.x - right.x * 1.6, this.position.z - right.z * 1.6, yRef);
-    const slopeRoll = Math.atan2(leftH - rightH, 3.2);
+    this.vyG = vyG;
+    // body spring (visual): omega ~ 11 rad/s, damping ratio ~ 0.45
+    this.bounceV += (-121 * this.bounce - 10 * this.bounceV) * h;
+    this.bounce = clamp(this.bounce + this.bounceV * h, -0.18, 0.12);
+    this.landed += h;
+    // never below the surface under any wheel
+    if (this.position.y < this.gMin - 0.02) this.position.y = this.gMin - 0.02;
+  }
 
-    // ---- apply transform (ground alignment + dynamic pitch/roll)
+  // ------------------------------------------------------------ visuals
+  applyTransform(dt) {
+    const k = dt > 0 ? 1 - Math.exp(-dt * 9) : 1;
+    // body angles: follow the plane through the wheels (spring-like), plus
+    // lean from accelerations
+    const pitchTarget = this.airborne ? this.pitchS * 0.98 : this.slopePitch;
+    const rollTarget = this.airborne ? this.rollS * 0.98 : this.slopeRoll;
+    this.pitchS += (pitchTarget - this.pitchS) * k;
+    this.rollS += (rollTarget - this.rollS) * k;
+    const leanPitch = clamp(this.accLong * 0.0045, -0.05, 0.05); // nose dives under braking
+    const leanRoll = clamp(this.accLat * 0.0075, -0.09, 0.09); // rolls out of the corner
+
     this.group.position.copy(this.position);
     this.group.rotation.y = this.rotation;
-    const currentRoll = THREE.MathUtils.clamp((actualLatForce / this.mass) * 0.006, -0.08, 0.08);
-    this.group.rotation.z = THREE.MathUtils.lerp(this.group.rotation.z, -slopeRoll + currentRoll, 1 - Math.pow(0.9, dt * 120));
-    const currentPitch = THREE.MathUtils.clamp(-accel_long * 0.0015, -0.04, 0.04);
-    this.group.rotation.x = THREE.MathUtils.lerp(this.group.rotation.x, -this.slopePitch + currentPitch, 1 - Math.pow(0.9, dt * 120));
+    this.group.rotation.x = -this.pitchS;
+    this.group.rotation.z = this.rollS;
+    this.body.position.y = this.bounce;
+    this.body.rotation.x = leanPitch; // positive x = nose down
+    this.body.rotation.z = -leanRoll; // lateral accel to the left leans the body right
 
-    // ---- wheels + lights
-    const wheelTurn = steerAngle * 0.5;
-    for (const g of this.frontWheelGroups) g.rotation.y = wheelTurn;
-    for (const w of this.wheelSpins) w.g.rotation.x += (v_long / w.radius) * dt;
-    if (this.tailLightMat) {
-      const braking = brake || (Math.abs(v_long) > 1 && throttle < 0);
-      this.tailLightMat.emissiveIntensity = THREE.MathUtils.lerp(
-        this.tailLightMat.emissiveIntensity,
-        braking ? 1 : 0,
-        1 - Math.pow(0.8, dt * 120),
-      );
+    // wheels follow the ground individually (small offsets around the plane)
+    const w = this.wheelGround, y0 = this.position.y;
+    const hw = this.track / 2;
+    const offs = [[this.a, hw], [this.a, -hw], [-this.b, hw], [-this.b, -hw]];
+    for (let i = 0; i < 4; i++) {
+      const plane = y0 + Math.tan(this.pitchS) * offs[i][0] + Math.tan(this.rollS) * offs[i][1] * 0 + Math.tan(this.rollS) * offs[i][1];
+      const dy = this.airborne ? -0.12 : clamp(w[i] - plane, -0.14, 0.14);
+      const node = this.wheelNodes[i];
+      node.position.y += (node.userData.baseY + dy - node.position.y) * Math.min(1, dt * 20 + (dt ? 0 : 1));
     }
 
-    this.speedMs = Math.abs(v_long);
-    return { accel_long, actualLatForce };
+    // wheels + lights
+    const wheelTurn = this.steerAngle;
+    for (const g of this.frontWheelGroups) g.rotation.y = wheelTurn;
+    if (dt > 0) for (const wsp of this.wheelSpins) wsp.g.rotation.x += (this.u / wsp.radius) * dt;
+    const braking = this.brakeLevel > 0.1 || (this.u > 1 && this.throttle === 0 && false);
+    this.tailLightMat.emissiveIntensity = THREE.MathUtils.lerp(this.tailLightMat.emissiveIntensity, braking ? 1.6 : this.headlight.intensity > 0 ? 0.5 : 0.1, dt ? 1 - Math.pow(0.8, dt * 120) : 1);
+  }
+}
+
+// ---------------------------------------------------------------- chase camera
+// Third-person camera like the one in slow driving games: it sits behind the car
+// on the direction the car is actually travelling (so it swings out in a drift
+// instead of showing the roof), widens the field of view with speed, leans
+// slightly into corners and never goes below the ground.
+export class ChaseCamera {
+  constructor(camera, surfaceAt) {
+    this.camera = camera;
+    this.surfaceAt = surfaceAt;
+    this.mode = "chase"; // "chase" | "hood"
+    this.yaw = 0;
+    this.pos = new THREE.Vector3();
+    this.look = new THREE.Vector3();
+    this.fov = 62;
+    this.roll = 0;
+    this.baseFov = camera.fov;
+    this.ready = false;
+  }
+
+  toggle() {
+    this.mode = this.mode === "chase" ? "hood" : "chase";
+    this.ready = false;
+  }
+
+  snap() {
+    this.ready = false;
+  }
+
+  update(dt, car) {
+    const cam = this.camera;
+    const speed = car.speedMs;
+    const k = (rate) => 1 - Math.exp(-dt * rate);
+
+    // direction the camera looks along: mix of heading and velocity direction
+    const velYaw = speed > 2 ? Math.atan2(car.velocity.x, car.velocity.z) : car.rotation;
+    const dv = angDiff(velYaw, car.rotation);
+    const follow = car.u < -1 ? 0 : 0.55 * smooth(3, 14, speed);
+    const targetYaw = car.rotation + dv * follow;
+    if (!this.ready) {
+      this.yaw = targetYaw;
+      this.pos.copy(car.position);
+      this.fov = this.baseFov;
+    }
+    this.yaw += angDiff(targetYaw, this.yaw) * k(this.mode === "hood" ? 12 : 4.2);
+
+    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+    let camPos, lookAt;
+    if (this.mode === "hood") {
+      const sn = Math.sin(car.rotation), cs = Math.cos(car.rotation);
+      camPos = new THREE.Vector3(car.position.x + sn * 0.55 + cs * 0.38, car.position.y + 1.2 + car.bounce, car.position.z + cs * 0.55 - sn * 0.38);
+      lookAt = new THREE.Vector3(camPos.x + sy * 30, camPos.y - 0.4 - car.pitchS * 20 * 0 + Math.tan(car.pitchS) * 30, camPos.z + cy * 30);
+    } else {
+      const dist = 6.4 + Math.min(speed, 45) * 0.045;
+      const height = 2.15 + Math.min(speed, 45) * 0.012;
+      // the camera follows the car's position rigidly (no positional lag that
+      // shows up as the car sliding about) and only swings in yaw
+      this.pos.x = car.position.x;
+      this.pos.z = car.position.z;
+      this.pos.y += (car.position.y - this.pos.y) * (this.ready ? k(7) : 1);
+      camPos = new THREE.Vector3(this.pos.x - sy * dist, this.pos.y + height, this.pos.z - cy * dist);
+      lookAt = new THREE.Vector3(this.pos.x + sy * 7, this.pos.y + 1.1 + Math.min(speed, 40) * 0.01, this.pos.z + cy * 7);
+      // keep above the ground / road / deck
+      const gy = this.surfaceAt(camPos.x, camPos.z, camPos.y + 0.5);
+      if (camPos.y < gy + 0.9) camPos.y = gy + 0.9;
+    }
+
+    if (!this.ready) cam.position.copy(camPos);
+    else cam.position.lerp(camPos, this.mode === "hood" ? 1 : k(14));
+    this.look.copy(this.ready ? this.look.lerp(lookAt, k(10)) : lookAt);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(this.look);
+
+    // lean into corners
+    const rollTarget = clamp(-car.accLat * 0.0035 - car.yawRate * speed * 0.0004, -0.05, 0.05);
+    this.roll += (rollTarget - this.roll) * k(4);
+    cam.rotateZ(this.roll);
+
+    // field of view grows with speed (and a touch under hard acceleration)
+    const fovTarget = this.baseFov + 16 * smooth(0, 50, speed) + clamp(car.accLong, 0, 6) * 0.6 + (this.mode === "hood" ? 4 : 0);
+    this.fov += (fovTarget - this.fov) * k(2.5);
+    if (Math.abs(cam.fov - this.fov) > 0.02) {
+      cam.fov = this.fov;
+      cam.updateProjectionMatrix();
+    }
+    this.ready = true;
+  }
+
+  /** Restore the walking field of view. */
+  release() {
+    if (this.camera.fov !== this.baseFov) {
+      this.camera.fov = this.baseFov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.ready = false;
+  }
+}
+
+// ---------------------------------------------------------------- audio
+// Small synthesised engine: two oscillators following the rpm through a
+// low-pass, plus wind and tyre-noise from a looping noise buffer. Created
+// lazily (browsers only allow audio after a user gesture); muted with B.
+export class CarAudio {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.volume = 0.5;
+  }
+
+  start() {
+    if (this.ctx) {
+      if (this.ctx.state === "suspended") this.ctx.resume();
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = (this.ctx = new AC());
+    this.master = ctx.createGain();
+    this.master.gain.value = 0;
+    this.master.connect(ctx.destination);
+
+    this.lp = ctx.createBiquadFilter();
+    this.lp.type = "lowpass";
+    this.lp.frequency.value = 500;
+    this.lp.Q.value = 1.2;
+    this.engGain = ctx.createGain();
+    this.engGain.gain.value = 0;
+    this.o1 = ctx.createOscillator();
+    this.o1.type = "sawtooth";
+    this.o2 = ctx.createOscillator();
+    this.o2.type = "square";
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.35;
+    this.o1.connect(this.lp);
+    this.o2.connect(g2).connect(this.lp);
+    this.lp.connect(this.engGain).connect(this.master);
+    this.o1.start();
+    this.o2.start();
+
+    const len = ctx.sampleRate * 2;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const mkNoise = (type, freq, q) => {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const f = ctx.createBiquadFilter();
+      f.type = type;
+      f.frequency.value = freq;
+      f.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.value = 0;
+      src.connect(f).connect(g).connect(this.master);
+      src.start();
+      return { f, g };
+    };
+    this.wind = mkNoise("lowpass", 700, 0.4);
+    this.tyre = mkNoise("bandpass", 1500, 2.5);
+    this.road = mkNoise("lowpass", 180, 0.7);
+  }
+
+  update(car, active) {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const on = active && !this.muted;
+    this.master.gain.setTargetAtTime(on ? this.volume * 0.5 : 0, t, 0.08);
+    if (!on) return;
+    const rpm = car.rpm;
+    const f = (rpm / 60) * 2; // 4-stroke, 4 cylinders: 2 firings per revolution
+    this.o1.frequency.setTargetAtTime(f, t, 0.03);
+    this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
+    this.lp.frequency.setTargetAtTime(350 + rpm * 0.55 + car.throttle * 500, t, 0.05);
+    this.engGain.gain.setTargetAtTime(0.16 + 0.34 * car.throttle + 0.05 * (rpm / 6600), t, 0.05);
+    const v = car.speedMs;
+    this.wind.g.gain.setTargetAtTime(Math.min(0.5, (v * v) / 4200), t, 0.1);
+    this.wind.f.frequency.setTargetAtTime(400 + v * 18, t, 0.1);
+    this.road.g.gain.setTargetAtTime(Math.min(0.22, v / 130) * (car.onRoadFrac > 0.5 ? 1 : 1.6), t, 0.1);
+    this.tyre.g.gain.setTargetAtTime(car.airborne ? 0 : car.skid * 0.35 * Math.min(1, v / 8), t, 0.04);
+  }
+
+  toggleMute() {
+    this.muted = !this.muted;
+    return this.muted;
   }
 }
