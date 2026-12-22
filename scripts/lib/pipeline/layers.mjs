@@ -70,12 +70,19 @@ export function buildNodeLayers(osm) {
       return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 5 };
     })
     .filter(inBounds);
+  const waysideCrosses = (osm.waysideCrossNodes || [])
+    .map((n) => {
+      const p = nodeAt(n);
+      const h = parseLen(n.height);
+      return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 2.4 };
+    })
+    .filter(inBounds);
   fs.writeFileSync(
     path.join(OUT_DIR, "memorials.json"),
     JSON.stringify(memorials),
   );
   log(`memorials: ${memorials.length} exported -> memorials.json`);
-  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, huntingStands };
+  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, huntingStands, waysideCrosses };
 }
 
 export function buildOsmLayers(elements) {
