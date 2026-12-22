@@ -4,16 +4,16 @@
 import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
 import { addRibbon, subdivideFlat } from "../roads/index.js";
-import { makeRoadTexture } from "../textures/index.js";
+import { makeAsphaltTexture } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 import { surfaceMesh } from "./surfaces.js";
 
 export function buildBusStationAreas(city, terrain, anisotropy = 8) {
   const items = (city.busStationAreas || []).map((p) => ({ p }));
   if (!items.length) return null;
-  const tex = makeRoadTexture(anisotropy, { centerLine: false });
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
+  // plain tiling asphalt: the lane-marked road texture reads wrong when
+  // stretched over a whole plaza
+  const tex = makeAsphaltTexture(anisotropy);
   const mat = new THREE.MeshStandardMaterial({
     map: tex,
     roughness: 0.93,
@@ -22,7 +22,7 @@ export function buildBusStationAreas(city, terrain, anisotropy = 8) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
   });
-  const mesh = surfaceMesh(items, terrain, 0.22, (x, z) => [x / 10, z / 10], mat, "bus-stations");
+  const mesh = surfaceMesh(items, terrain, 0.22, (x, z) => [x / 8, z / 8], mat, "bus-stations");
   if (mesh) mesh.receiveShadow = true;
   return mesh;
 }

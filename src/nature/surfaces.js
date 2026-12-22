@@ -2,7 +2,7 @@
 
 import * as THREE from "three";
 import { ringArea, hash01 } from "../geo.js";
-import { makeParkingTexture, makePavingTexture, makePavingBump } from "../textures/index.js";
+import { makeParkingTexture, makePathTexture, makePathBump } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 
 // ------------------------------------------------------------------ parking lots & paved squares
@@ -124,10 +124,12 @@ export function buildSurfaces(city, terrain, anisotropy = 8) {
   }
 
   if (city.paved && city.paved.length) {
+    // pedestrian squares are highway=pedestrian area=yes: same sett paving
+    // as the pedestrian ribbons
     const mesh = surfaceMesh(
       city.paved, terrain, 0.2,
-      (x, z) => [x / 2.4, z / 2.4],
-      surfMat(makePavingTexture(anisotropy), makePavingBump(anisotropy)),
+      (x, z) => [x / 3, z / 3],
+      surfMat(makePathTexture(anisotropy, "cobble"), makePathBump(anisotropy, "cobble")),
       "plazas"
     );
     if (mesh) group.add(mesh);

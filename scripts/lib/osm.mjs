@@ -7,7 +7,7 @@ import parseOSM from "osm-pbf-parser";
 import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 25;
+const CACHE_V = 27; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -398,6 +398,26 @@ function parsePbf() {
       // Assemble landuse/leisure/water/station multipolygon relations (e.g. landfills, bus stations).
       let greenRelRings = 0;
       const emittedWayIds = new Set(rawWays.map((w) => w.id));
+      const wayTagsById = new Map(rawWays.map((w) => [w.id, w.tags || {}]));
+      // A member way being emitted on its own only makes the relation a
+      // duplicate if that way is itself a green/area feature. A fence or wall
+      // ringing a landfill must not cause the landfill to be dropped.
+      const isGreenWay = (id) => {
+        const t = wayTagsById.get(id);
+        if (!t) return false;
+        return !!(
+          (t.landuse && (LANDUSE_GREEN[t.landuse] || URBAN_LANDUSE.has(t.landuse))) ||
+          (t.leisure && LEISURE_GREEN[t.leisure]) ||
+          t.natural === "water" ||
+          t.natural === "wood" ||
+          t.natural === "scrub" ||
+          t.natural === "heath" ||
+          t.natural === "grassland" ||
+          t.amenity === "parking" ||
+          t.amenity === "bus_station" ||
+          t.public_transport === "station"
+        );
+      };
       for (const rel of greenRelations) {
         const tRel = rel.tags || {};
         const allowDuplicateMembers =
@@ -413,7 +433,8 @@ function parsePbf() {
           if (
             !isInner &&
             !allowDuplicateMembers &&
-            emittedWayIds.has(memberId)
+            emittedWayIds.has(memberId) &&
+            isGreenWay(memberId)
           ) {
             duplicate = true;
             break;

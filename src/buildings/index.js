@@ -36,6 +36,13 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   const deco = { pos: [], nor: [], uv: [], col: [], idx: [] };
   const detail = makeBuf();       // structural pieces, always drawn
   const detailChunks = new Map(); // ornamental pieces, bucketed by location for distance culling
+  // Far building silhouettes: one low-poly, texture-free mesh per spatial chunk.
+  const buildingLod = new Map();
+  const lodBufIn = (key) => {
+    let b = buildingLod.get(key);
+    if (!b) buildingLod.set(key, (b = makeBuf()));
+    return b;
+  };
   const shapes = [];
   const grid = new Map();
   const col = new THREE.Color();
@@ -54,6 +61,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       area2 += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1];
     }
     if (Math.abs(area2) < 2) continue;
+    const m = roofMetrics(p, n);
     const ccw = area2 > 0;
     const vx = (i) => p[(ccw ? i : n - 1 - i) * 2];
     const vz = (i) => p[(ccw ? i : n - 1 - i) * 2 + 1];
@@ -115,7 +123,52 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       const t = garageTints[Math.abs((((b.p?.[0] || 0) * 10) | 0) + (((b.p?.[1] || 0) * 10) | 0) * 5) % garageTints.length];
       cr = t[0]; cg = t[1]; cb = t[2];
     }
-    const W = bufIn(walls[facadeStyle] || walls.default, chunkKeyAt(p[0], p[1]));
+    const lodKey = chunkKeyAt(p[0], p[1]);
+    const L = lodBufIn(lodKey);
+    // The distant proxy is an oriented four-sided footprint: enough to retain
+    // the street-block silhouette, without facade rows, roof details or textures.
+    const ca = (m.minA + m.maxA) * 0.5;
+    const cp = (m.minP + m.maxP) * 0.5;
+    const ox = m.cx + m.ax * ca + m.px * cp;
+    const oz = m.cz + m.az * ca + m.pz * cp;
+    const hl = Math.max(1.2, (m.maxA - m.minA) * 0.5);
+    const hw = Math.max(1.2, (m.maxP - m.minP) * 0.5);
+    const P = (da, dp) => [
+      ox + m.ax * da + m.px * dp,
+      oz + m.az * da + m.pz * dp,
+    ];
+    const lodContour = [P(-hl, -hw), P(hl, -hw), P(hl, hw), P(-hl, hw)];
+    const lodWallColor = [cr, cg, cb];
+    const lodRoofColor = [cr * 0.84, cg * 0.84, cb * 0.84];
+    const lodBase = L.pos.length / 3;
+    // 4 bottom + 4 wall-top + 4 roof-top vertices. Shared vertices keep the
+    // far mesh compact; flatShading preserves the simple low-poly silhouette.
+    for (const [x, z] of lodContour) {
+      L.pos.push(x, baseY, z);
+      L.col.push(...lodWallColor);
+    }
+    for (const [x, z] of lodContour) {
+      L.pos.push(x, topY, z);
+      L.col.push(...lodWallColor);
+    }
+    for (const [x, z] of lodContour) {
+      L.pos.push(x, topY + 0.08, z);
+      L.col.push(...lodRoofColor);
+    }
+    for (let i = 0; i < 4; i++) {
+      const j = (i + 1) % 4;
+      L.idx.push(
+        lodBase + i, lodBase + 4 + j, lodBase + j,
+        lodBase + i, lodBase + 4 + i, lodBase + 4 + j,
+      );
+    }
+    // Top cap, wound upward.
+    L.idx.push(
+      lodBase + 8, lodBase + 10, lodBase + 9,
+      lodBase + 8, lodBase + 11, lodBase + 10,
+    );
+
+    const W = bufIn(walls[facadeStyle] || walls.default, lodKey);
 
     // ---- walls
     const wallEdges = [];
@@ -188,7 +241,6 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     for (let i = 0; i < n; i++) contour.push(v2.clone().set(vx(i), vz(i)));
     // Determine roof shape. Landmarks keep a flat base (their deco sits on top).
     const fpArea = Math.abs(area2) / 2;
-    const m = roofMetrics(p, n);
     let shape = pickRoofShape(b, m.rectangularity, fpArea);
     if (b.lm) shape = "flat";
     if (b.k === "shelter") shape = "flat";
@@ -369,6 +421,12 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
   };
 
   const facadeSet = makeFacadeSet(anisotropy);
+  const lodChunkMap = new Map();
+  const lodChunkFor = (key) => {
+    let chunk = lodChunkMap.get(key);
+    if (!chunk) lodChunkMap.set(key, (chunk = { key, nearMeshes: [], farMesh: null }));
+    return chunk;
+  };
   const wallMeshes = [];
   const wallMats = [];
   let totalWallVerts = 0;
@@ -429,6 +487,7 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       wallMesh.receiveShadow = true;
       wallMesh.name = "building-walls-" + st + "-" + key;
       setCullBounds(wallMesh, wallGeo);
+      lodChunkFor(key).nearMeshes.push(wallMesh);
       wallMeshes.push(wallMesh);
       totalWallVerts += W.pos.length / 3;
       totalWallTris += W.idx.length / 3;
@@ -460,10 +519,41 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
       mesh.receiveShadow = true;
       mesh.name = "building-roofs-" + kind + "-" + key;
       setCullBounds(mesh, roofGeo);
+      lodChunkFor(key).nearMeshes.push(mesh);
       roofMeshes.push(mesh);
       if (!roofMesh) roofMesh = mesh;
       roofTriangles += R.idx.length / 3;
     }
+  }
+
+  const farMeshes = [];
+  const farMat = new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  for (const [key, buf] of buildingLod) {
+    if (!buf.idx.length) continue;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(buf.pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(buf.col, 3));
+    geo.setIndex(buf.idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, farMat);
+    mesh.name = "building-far-silhouette-" + key;
+    mesh.visible = false;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.userData.center = geo.boundingSphere.center.clone();
+    mesh.userData.radius = geo.boundingSphere.radius;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    const chunk = lodChunkFor(key);
+    chunk.farMesh = mesh;
+    chunk.center = mesh.userData.center;
+    chunk.radius = mesh.userData.radius;
+    farMeshes.push(mesh);
   }
 
   let detailMesh = null;
@@ -528,6 +618,9 @@ export function buildBuildings(city, terrain, anisotropy = 8) {
     roofMeshes,
     // every spatially chunked static mesh (distance-culled in main.js)
     chunkMeshes: [...wallMeshes, ...roofMeshes],
+    // Switch each spatial chunk between full detail and one cheap silhouette.
+    lodChunks: [...lodChunkMap.values()].filter((chunk) => chunk.farMesh),
+    farMeshes,
     detailMesh,
     detailChunkMeshes,
     landmarkMesh,

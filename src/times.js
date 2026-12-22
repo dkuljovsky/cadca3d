@@ -3,6 +3,7 @@
 // Sun positions are derived from real solar geometry for Čadca on a single
 // representative clear day (15 May 2026, CEST = UTC+2), so sunrise is in the
 // north-east, noon high in the south and sunset low in the west-north-west.
+// Day is art-directed to 16:30 CEST; other presets use the times below.
 // Local times (real sunrise 05:07, solar noon 12:41, sunset 20:16):
 // Day 14:00, Sunset 19:45 (golden hour, 31 min before sunset),
 // Night 23:30, Sunrise 05:38 (golden hour, 31 min after sunrise).
@@ -10,21 +11,21 @@
 export const TIMES = [
   {
     name: "Day",
-    at: "2026-05-15T12:00:00Z", // 14:00 CEST
-    sun: 2.35,
-    sunCol: 0xfff1dc,
-    hemi: 1.45,
-    hemiSky: 0xd2e2f5,
-    hemiGround: 0x9c9789,
+    at: "2026-05-15T14:30:00Z", // 16:30 CEST, warm late afternoon
+    sun: 2.25,
+    sunCol: 0xffe1b8,
+    hemi: 1.35,
+    hemiSky: 0xc5daf5,
+    hemiGround: 0x9c9184,
     amb: 0.2,
     ambCol: 0xc9d6e8,
-    fog: 0xd3dde4,
-    fogD: 0.00024,
+    fog: 0xd6dce5,
+    fogD: 0.00036,
     emissive: 0,
     treeEmissive: 0.24,
-    exposure: 0.74,
-    rayleigh: 1.15,
-    turbidity: 6.4,
+    exposure: 0.82,
+    rayleigh: 1.65,
+    turbidity: 4.8,
     lamp: 0,
   },
   {

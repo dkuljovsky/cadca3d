@@ -552,10 +552,12 @@ export function buildOsmLayers(elements) {
       if (ring) {
         const simp = simplifyFlat(ring, 1.2);
         if (simp.length >= 8 && Math.abs(ringArea(simp)) > 120) {
-          greens.push({
+          const item = {
             k: GREEN_INDEX.get(green),
             p: simp.map((v) => Math.round(v * 10) / 10),
-          });
+          };
+          if (green === "pitch" && t.sport) item.s = t.sport;
+          greens.push(item);
         }
       }
     }

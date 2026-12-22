@@ -30,7 +30,6 @@ import {
   buildRoofOnly,
   buildBusStationAreas,
   buildFences,
-  buildRunningTracks,
   buildSwimmingPools,
   buildStreetLights,
 } from "./nature/index.js";
@@ -38,10 +37,11 @@ import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
 import { Car } from "./car.js";
 import { createMinimap } from "./minimap.js";
-import { makePavementTexture, makeFarmlandTexture, makeForestFloorTexture } from "./textures/index.js";
+import { makePavementTexture, makeFarmlandTexture, makeForestFloorTexture, makeRubbleTexture } from "./textures/index.js";
 import { smoothRoadBeds } from "./roads/roadbeds.js";
 import { createPostFX } from "./postfx.js";
 import { solarPosition, sunVector, CADCA } from "./sun.js";
+import { setupTouch } from "./touch.js";
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -190,28 +190,32 @@ async function boot() {
     pave: paveMask,
     farm: farmMask,
     forest: forestMask,
+    landfill: landfillMask,
   } = paintTerrain(terrain, city, { lcm });
   terrain.colors = terrainColors;
   terrain.pave = paveMask;
   terrain.farm = farmMask;
   terrain.forest = forestMask;
+  terrain.landfill = landfillMask;
   const terrainMesh = buildTerrainMesh(
     terrain,
     terrainColors,
     paveMask,
     farmMask,
     forestMask,
+    landfillMask,
   );
-  // Ground material: vertex colours pick the hue, four tiled detail maps
+  // Ground material: vertex colours pick the hue, five tiled detail maps
   // supply the surface — grass blades/patches for meadows, concrete
-  // grain/joints for paved town ground, ploughed furrows on farmland and leaf
-  // litter with fallen branches under the woods. aPave / aFarm / aForest
-  // (0..1 per vertex) blend between them.
+  // grain/joints for paved town ground, ploughed furrows on farmland, leaf
+  // litter with fallen branches under the woods, and dirt on landfills.
+  // aPave / aFarm / aForest / aLfill (0..1 per vertex) blend between them.
   const grassTex = terrainMesh.material.map; // already built by buildTerrainMesh
   grassTex.anisotropy = maxAniso;
   const paveTex = makePavementTexture(maxAniso);
   const farmTex = makeFarmlandTexture(maxAniso);
   const forestTex = makeForestFloorTexture(maxAniso);
+  const lfillTex = makeRubbleTexture(maxAniso);
   const terrainMat = terrainMesh.material;
   terrainMat.map = grassTex;
   terrainMat.onBeforeCompile = (shader) => {
@@ -219,19 +223,20 @@ async function boot() {
     shader.uniforms.paveMap = { value: paveTex };
     shader.uniforms.farmMap = { value: farmTex };
     shader.uniforms.forestMap = { value: forestTex };
+    shader.uniforms.lfillMap = { value: lfillTex };
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
-        "#include <common>\nattribute float aPave;\nattribute float aFarm;\nattribute float aForest;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying vec3 vWorldPos;",
+        "#include <common>\nattribute float aPave;\nattribute float aFarm;\nattribute float aForest;\nattribute float aLfill;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying float vLfill;\nvarying vec3 vWorldPos;",
       )
       .replace(
         "#include <begin_vertex>",
-        "#include <begin_vertex>\nvPave = aPave;\nvFarm = aFarm;\nvForest = aForest;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+        "#include <begin_vertex>\nvPave = aPave;\nvFarm = aFarm;\nvForest = aForest;\nvLfill = aLfill;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
-        "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nuniform sampler2D farmMap;\nuniform sampler2D forestMap;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying vec3 vWorldPos;",
+        "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nuniform sampler2D farmMap;\nuniform sampler2D forestMap;\nuniform sampler2D lfillMap;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying float vLfill;\nvarying vec3 vWorldPos;",
       )
       .replace(
         "#include <map_fragment>",
@@ -239,9 +244,11 @@ async function boot() {
          vec4 pCol = texture2D(paveMap, vMapUv * 0.5);
          vec4 fCol = texture2D(farmMap, vMapUv * 0.75);
          vec4 foCol = texture2D(forestMap, vMapUv);
+         vec4 lfCol = texture2D(lfillMap, vMapUv);
          vec3 groundDetail = mix(gCol.rgb, pCol.rgb, clamp(vPave, 0.0, 1.0));
          groundDetail = mix(groundDetail, fCol.rgb, clamp(vFarm, 0.0, 1.0));
          groundDetail = mix(groundDetail, foCol.rgb, clamp(vForest, 0.0, 1.0));
+         groundDetail = mix(groundDetail, lfCol.rgb, clamp(vLfill, 0.0, 1.0));
          diffuseColor.rgb *= groundDetail;`,
       );
   };
@@ -271,7 +278,10 @@ async function boot() {
   if (bld.detailMesh) scene.add(bld.detailMesh);
   const detailChunks = bld.detailChunkMeshes || [];
   for (const m of detailChunks) scene.add(m);
-  const bldChunkMeshes = bld.chunkMeshes || [];
+  const buildingLodChunks = bld.lodChunks || [];
+  for (const chunk of buildingLodChunks) {
+    if (chunk.farMesh) scene.add(chunk.farMesh);
+  }
   if (bld.landmarkMesh) scene.add(bld.landmarkMesh);
 
   setLoading(58, "laying streets & rails");
@@ -328,21 +338,22 @@ async function boot() {
       shader.uniforms.paveMap = { value: paveTex };
       shader.uniforms.farmMap = { value: farmTex };
       shader.uniforms.forestMap = { value: forestTex };
+      shader.uniforms.lfillMap = { value: lfillTex };
       shader.uniforms.uTunnelTex = { value: segTex };
       shader.uniforms.uTunnelCount = { value: maxSegs };
       shader.vertexShader = shader.vertexShader
         .replace(
           "#include <common>",
-          "#include <common>\nattribute float aPave;\nattribute float aFarm;\nattribute float aForest;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying vec3 vWorldPos;",
+          "#include <common>\nattribute float aPave;\nattribute float aFarm;\nattribute float aForest;\nattribute float aLfill;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying float vLfill;\nvarying vec3 vWorldPos;",
         )
         .replace(
           "#include <begin_vertex>",
-          "#include <begin_vertex>\nvPave = aPave;\nvFarm = aFarm;\nvForest = aForest;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
+          "#include <begin_vertex>\nvPave = aPave;\nvFarm = aFarm;\nvForest = aForest;\nvLfill = aLfill;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;",
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
-          "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nuniform sampler2D farmMap;\nuniform sampler2D forestMap;\nuniform sampler2D uTunnelTex;\nuniform int uTunnelCount;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying vec3 vWorldPos;",
+          "#include <common>\nuniform sampler2D grassMap;\nuniform sampler2D paveMap;\nuniform sampler2D farmMap;\nuniform sampler2D forestMap;\nuniform sampler2D lfillMap;\nuniform sampler2D uTunnelTex;\nuniform int uTunnelCount;\nvarying float vPave;\nvarying float vFarm;\nvarying float vForest;\nvarying float vLfill;\nvarying vec3 vWorldPos;",
         )
         .replace(
           "#include <map_fragment>",
@@ -369,9 +380,11 @@ async function boot() {
            vec4 pCol = texture2D(paveMap, vMapUv * 0.5);
            vec4 fCol = texture2D(farmMap, vMapUv * 0.75);
            vec4 foCol = texture2D(forestMap, vMapUv);
+           vec4 lfCol = texture2D(lfillMap, vMapUv);
            vec3 groundDetail = mix(gCol.rgb, pCol.rgb, clamp(vPave, 0.0, 1.0));
            groundDetail = mix(groundDetail, fCol.rgb, clamp(vFarm, 0.0, 1.0));
            groundDetail = mix(groundDetail, foCol.rgb, clamp(vForest, 0.0, 1.0));
+           groundDetail = mix(groundDetail, lfCol.rgb, clamp(vLfill, 0.0, 1.0));
            diffuseColor.rgb *= groundDetail;`,
         );
     };
@@ -495,8 +508,6 @@ async function boot() {
   if (busStationAreas) scene.add(busStationAreas);
   const roofOnly = buildRoofOnly(city, terrain);
   if (roofOnly) scene.add(roofOnly);
-  const runningTracks = buildRunningTracks(city, terrain);
-  if (runningTracks) scene.add(runningTracks);
   const swimmingPools = buildSwimmingPools(city, terrain);
   if (swimmingPools) scene.add(swimmingPools);
   // Church-yard custom fence/trees removed by request.
@@ -606,6 +617,8 @@ async function boot() {
     bridgeAt: roads.bridgeAt,
     tunnelAt: roads.tunnelAt,
   });
+  // touch joystick / buttons / drag-look (visible only on hover-less devices)
+  setupTouch({ player, canvas });
 
   // ---------------------------------------------------------- car
   // Simcade driving mode (V): the car is a real object in the scene, the
@@ -793,6 +806,7 @@ async function boot() {
     const q = qualityPreset(low, MAX_DPR);
     dpr.apply(q.dpr);
     DETAIL_DISTANCE = q.detail;
+    BUILDING_NEAR_DISTANCE = q.buildingNear;
     BUILDING_DISTANCE = q.buildings;
     shadowStep = q.shadowStep;
     if (forestCanopy) forestCanopy.visible = !low;
@@ -822,7 +836,38 @@ async function boot() {
   // the camera are drawn. This keeps the nearby streets rich while the distant
   // town stays cheap - and makes frustum culling effective.
   let DETAIL_DISTANCE = qualityPreset(LOW, MAX_DPR).detail;
+  let BUILDING_NEAR_DISTANCE = qualityPreset(LOW, MAX_DPR).buildingNear;
   let BUILDING_DISTANCE = qualityPreset(LOW, MAX_DPR).buildings;
+  let buildingNearCount = 0;
+  let buildingFarCount = 0;
+  let buildingHiddenCount = 0;
+
+  function updateBuildingLod(cam) {
+    buildingNearCount = 0;
+    buildingFarCount = 0;
+    buildingHiddenCount = 0;
+    const px = cam.position.x, py = cam.position.y, pz = cam.position.z;
+    for (const chunk of buildingLodChunks) {
+      const c = chunk.center;
+      const dx = c.x - px, dy = c.y - py, dz = c.z - pz;
+      const edgeDistance = Math.sqrt(dx * dx + dy * dy + dz * dz) - chunk.radius;
+      // Small hysteresis prevents chunks flickering at the LOD boundary.
+      const wasNear = chunk.mode === "near";
+      const nearLimit = BUILDING_NEAR_DISTANCE + (wasNear ? 90 : -90);
+      const near = edgeDistance < nearLimit;
+      const far = !near && edgeDistance < BUILDING_DISTANCE;
+      const mode = near ? "near" : far ? "far" : "hidden";
+      if (mode !== chunk.mode) {
+        chunk.mode = mode;
+        for (const mesh of chunk.nearMeshes) mesh.visible = near;
+        chunk.farMesh.visible = far;
+      }
+      if (near) buildingNearCount++;
+      else if (far) buildingFarCount++;
+      else buildingHiddenCount++;
+    }
+  }
+
   function cullByDistance(list, distance, cam) {
     const cx = cam.position.x,
       cy = cam.position.y,
@@ -841,7 +886,7 @@ async function boot() {
   }
   function updateDetailChunks(cam) {
     if (detailChunks.length) cullByDistance(detailChunks, DETAIL_DISTANCE, cam);
-    if (bldChunkMeshes.length) cullByDistance(bldChunkMeshes, BUILDING_DISTANCE, cam);
+    if (buildingLodChunks.length) updateBuildingLod(cam);
   }
 
   // ---------------------------------------------------------- perf overlay (?stats=1)
@@ -849,7 +894,9 @@ async function boot() {
     ? createStatsOverlay(
         renderer,
         () =>
-          `trees ${(trees?.userData.count ?? 0).toLocaleString("en")} / ${trees?.userData.chunks ?? 0} chunks`,
+          `trees ${(trees?.userData.count ?? 0).toLocaleString("en")} / ${trees?.userData.chunks ?? 0} chunks` +
+          `\\nbuildings near/far/hidden ${buildingNearCount}/${buildingFarCount}/${buildingHiddenCount}` +
+          `\\nterrain chunks ${terrainMesh.userData.chunkCount} · ${(terrainMesh.userData.triangleCount / 1e6).toFixed(2)}M tris`,
       )
     : null;
 
@@ -924,7 +971,7 @@ async function boot() {
         driveMode ? car.rotation + Math.PI : player.yaw,
       );
 
-    if (trees?.userData.update) trees.userData.update(camera);
+    if (trees?.userData.update) trees.userData.update(camera, 5, 150);
     if (forestCanopy?.userData.update) forestCanopy.userData.update(camera);
     updateDetailChunks(camera);
     stats?.begin();

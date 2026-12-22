@@ -194,69 +194,6 @@ export function buildSwimmingPools(city, terrain) {
   return mesh;
 }
 
-export function buildRunningTracks(city, terrain) {
-  const items = city.runningTracks || [];
-  if (!items.length) return null;
-  const pos = [], idx = [];
-  for (const item of items) {
-    const p = item.p || item;
-    if (Math.abs(ringArea(p)) < 20) continue;
-    const tri = triangulateRing(p);
-    if (!tri) continue;
-    const base = pos.length / 3;
-    const verts = [];
-    const vmap = new Map();
-    const midCache = new Map();
-    const addVert = (x, z) => {
-      const key = Math.round(x * 100) + "," + Math.round(z * 100);
-      let vi = vmap.get(key);
-      if (vi !== undefined) return vi;
-      vi = verts.length / 2;
-      verts.push(x, z);
-      vmap.set(key, vi);
-      pos.push(x, terrain.heightAt(x, z) + 0.16, z);
-      return vi;
-    };
-    const mid = (a, b) => {
-      const lo = Math.min(a, b), hi = Math.max(a, b), key = lo + ":" + hi;
-      let m = midCache.get(key); if (m !== undefined) return m;
-      m = addVert((verts[lo * 2] + verts[hi * 2]) / 2, (verts[lo * 2 + 1] + verts[hi * 2 + 1]) / 2);
-      midCache.set(key, m); return m;
-    };
-    const emit = (a, b, d, depth) => {
-      const ax = verts[a * 2], az = verts[a * 2 + 1], bx = verts[b * 2], bz = verts[b * 2 + 1], cx = verts[d * 2], cz = verts[d * 2 + 1];
-      const lab = (ax - bx) ** 2 + (az - bz) ** 2, lbc = (bx - cx) ** 2 + (bz - cz) ** 2, lca = (cx - ax) ** 2 + (cz - az) ** 2;
-      const longest = Math.max(lab, lbc, lca);
-      if (longest <= 6 * 6 || depth >= 6) { idx.push(base + a, base + b, base + d); return; }
-      let a2, b2, d2; if (lbc >= lab && lbc >= lca) { a2 = b; b2 = d; d2 = a; } else if (lca >= lab) { a2 = d; b2 = a; d2 = b; } else { a2 = a; b2 = b; d2 = d; }
-      const mpt = mid(a2, b2); emit(a2, mpt, d2, depth + 1); emit(mpt, b2, d2, depth + 1);
-    };
-    for (const pt of tri.contour) addVert(pt.x, pt.y);
-    for (const f of tri.faces) emit(f[0], f[1], f[2], 0);
-  }
-  if (!idx.length) return null;
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
-  // Clean synthetic-rubber surface, no clay-like texture/tint.
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x9d4a42,
-    roughness: 0.92,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -6,
-  });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.name = "running-tracks";
-  mesh.renderOrder = 3;
-  return mesh;
-}
-
 export function buildRoofOnly(city, terrain) {
   const items = city.roofOnly || [];
   if (!items.length) return null;

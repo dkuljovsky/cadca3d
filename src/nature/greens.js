@@ -15,18 +15,17 @@ const OVERLAY_GREEN = {
   orchard: 0xa6b98c,
   garden: 0x9cb58c,
   stadium: 0xa0af9c,
-  landfill: 0x9a8d7c,
 };
 
 export function buildGreens(city, terrain, anisotropy = 8) {
   const pos = [], uv = [], col = [], idx = [];
   const cemPos = [], cemUv = [], cemCol = [], cemIdx = [];
-  const lfPos = [], lfUv = [], lfCol = [], lfIdx = [];
+  const pitchPos = [], pitchUv = [], pitchCol = [], pitchIdx = [];
   const c = new THREE.Color();
   const types = city.meta.greenTypes;
   let count = 0;
   let cemCount = 0;
-  let lfCount = 0;
+  let pitchCount = 0;
 
   for (const g of city.greens) {
     const type = types[g.k];
@@ -38,24 +37,47 @@ export function buildGreens(city, terrain, anisotropy = 8) {
     if (!tri) continue;
 
     const isCemetery = type === "cemetery";
-    const isLandfill = type === "landfill";
-    const P = isCemetery ? cemPos : isLandfill ? lfPos : pos;
-    const U = isCemetery ? cemUv : isLandfill ? lfUv : uv;
-    const Cc = isCemetery ? cemCol : isLandfill ? lfCol : col;
-    const I = isCemetery ? cemIdx : isLandfill ? lfIdx : idx;
+    const isPitch = type === "pitch";
+
+    const P = isPitch ? pitchPos : isCemetery ? cemPos : pos;
+    const U = isPitch ? pitchUv : isCemetery ? cemUv : uv;
+    const Cc = isPitch ? pitchCol : isCemetery ? cemCol : col;
+    const I = isPitch ? pitchIdx : isCemetery ? cemIdx : idx;
     const base = P.length / 3;
-    const shadeBase = isCemetery ? cemCount : isLandfill ? lfCount : count;
-    const shade = 0.92 + hash01(shadeBase * 1.9 + 11) * 0.16;
+    const shadeBase = isPitch ? pitchCount : isCemetery ? cemCount : count;
+    const shade = isPitch ? 1.0 : 0.92 + hash01(shadeBase * 1.9 + 11) * 0.16;
     c.setHex(hex);
     if (isCemetery) c.setRGB(0.76, 0.74, 0.70);
-    else if (isLandfill) c.lerp(new THREE.Color(0x7c7062), 0.35);
+    if (isPitch) {
+      // Solid, recognizable pitch colors (no lines/textures).
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < g.p.length; i += 2) {
+        const x = g.p[i], z = g.p[i + 1];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const w = maxX - minX, h = maxZ - minZ;
+      const longSide = Math.max(w, h);
+      const area = Math.abs(ringArea(g.p));
+      const sport = String(g.s || "").toLowerCase();
+      const hasSoccer = /(?:^|;|\s)(soccer|football|futsal)(?:$|;|\s)/.test(sport);
+      const hasCourtSport = /(?:^|;|\s)(tennis|basketball|volleyball|beachvolleyball|handball|netball|badminton|multi|skateboard|hockey|ice_hockey|table_tennis)(?:$|;|\s)/.test(sport);
+      const hasTennis = /(?:^|;|\s)(tennis)(?:$|;|\s)/.test(sport);
+      const isFootball = sport ? (hasSoccer && !hasCourtSport) : (longSide >= 60 || area >= 3000);
+      const isCourt = !isFootball;
+      if (hasTennis || (isCourt && !sport)) {
+        // Tennis courts (or small untagged courts) use blue hardcourt color.
+        c.setHex(0x355a92);
+      } else if (isCourt) c.setRGB(0.42, 0.62, 0.52); // other generic courts
+      else c.setRGB(0.34, 0.62, 0.34); // football pitch green
+    }
     const color = [c.r * shade, c.g * shade, c.b * shade];
 
     const verts = [];
     const vmap = new Map();
     const midCache = new Map();
-    const uvScale = (isCemetery || isLandfill) ? 6 : 9;
-    const yOff = (isLandfill ? 0.35 : 0.12);
+    const uvScale = isCemetery ? 6 : 9;
+    const yOff = isPitch ? 0.18 : 0.12;
     const addVert = (x, z) => {
       const key = Math.round(x * 100) + "," + Math.round(z * 100);
       let vi = vmap.get(key);
@@ -79,13 +101,13 @@ export function buildGreens(city, terrain, anisotropy = 8) {
       const ax=verts[a*2],az=verts[a*2+1],bx=verts[b*2],bz=verts[b*2+1],cx=verts[d*2],cz=verts[d*2+1];
       const lab=(ax-bx)**2+(az-bz)**2, lbc=(bx-cx)**2+(bz-cz)**2, lca=(cx-ax)**2+(cz-az)**2;
       const longest=Math.max(lab,lbc,lca);
-      const maxEdge = (isLandfill ? 3 : 6);
+      const maxEdge = 6;
       if (longest <= maxEdge*maxEdge || depth >= 8) { I.push(base+a, base+b, base+d); return; }
       let a2,b2,d2; if (lbc>=lab && lbc>=lca){a2=b;b2=d;d2=a;} else if (lca>=lab){a2=d;b2=a;d2=b;} else {a2=a;b2=b;d2=d;}
       const mpt = mid(a2,b2); emit(a2,mpt,d2,depth+1); emit(mpt,b2,d2,depth+1);
     };
     for (const f of tri.faces) emit(f[0], f[1], f[2], 0);
-    if (isCemetery) cemCount++; else if (isLandfill) lfCount++; else count++;
+    if (isPitch) pitchCount++; else if (isCemetery) cemCount++; else count++;
   }
 
   const group = new THREE.Group();
@@ -142,29 +164,27 @@ export function buildGreens(city, terrain, anisotropy = 8) {
     group.add(mesh);
   }
 
-  if (lfIdx.length) {
+  if (pitchIdx.length) {
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(lfPos, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(lfUv, 2));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(lfCol, 3));
-    geo.setIndex(lfIdx);
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pitchPos, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(pitchUv, 2));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(pitchCol, 3));
+    geo.setIndex(pitchIdx);
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
-      map: makePavingTexture(anisotropy),
-      bumpMap: makePavingBump(anisotropy),
-      bumpScale: 0.8,
       vertexColors: true,
-      roughness: 0.96,
+      roughness: 1.0,
       metalness: 0.0,
       side: THREE.DoubleSide,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -8,
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.receiveShadow = true;
-    mesh.name = "landfills";
+    mesh.renderOrder = 5;
+    mesh.name = "pitches";
     group.add(mesh);
   }
 

@@ -9,7 +9,6 @@ export { prepareTreeImpostors } from "./treeImpostors.js";
 export {
   buildCemeteries,
   buildSwimmingPools,
-  buildRunningTracks,
   buildRoofOnly,
   buildStadiums,
 } from "./grounds.js";

@@ -16,12 +16,12 @@ const GradeShader = {
   name: "SlowroadsGradeShader",
   uniforms: {
     tDiffuse: { value: null },
-    saturation: { value: 0.86 },
-    contrast: { value: 0.95 },
-    vignette: { value: 0.16 },
+    saturation: { value: 0.96 },
+    contrast: { value: 0.98 },
+    vignette: { value: 0.08 },
     // sRGB offsets: lavender-blue lift in the shadows, cream tint in highlights
-    shadowTint: { value: new THREE.Vector3(-0.008, 0.004, 0.026) },
-    highlightTint: { value: new THREE.Vector3(1.03, 1.008, 0.955) },
+    shadowTint: { value: new THREE.Vector3(-0.006, 0.003, 0.018) },
+    highlightTint: { value: new THREE.Vector3(1.025, 1.006, 0.975) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -78,9 +78,9 @@ export function createPostFX(renderer, scene, camera) {
 
   const bloom = new UnrealBloomPass(
     new THREE.Vector2(window.innerWidth, window.innerHeight),
-    0.06, // strength: subtle glow around only the brightest sky / sun highlights
+    0.045, // strength: subtle glow around only the brightest sky / sun highlights
     0.22, // radius
-    1.6, // linear HDR luminance threshold
+    1.35, // linear HDR luminance threshold
   );
   composer.addPass(bloom);
 

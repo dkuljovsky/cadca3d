@@ -34,7 +34,7 @@ const GREEN_FILL = {
   meadow: "#3a573a",
   grass: "#3f6339",
   park: "#3f6339",
-  pitch: "#466d3b",
+  pitch: "#4c8f45",
   cemetery: "#3e5a41",
   orchard: "#3d5c37",
   garden: "#3f6339",

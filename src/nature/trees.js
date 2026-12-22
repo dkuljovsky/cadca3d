@@ -463,6 +463,7 @@ export function buildTrees(city, terrain, opts = {}) {
   const forests = [];
   const kinds = []; // 1=forest, 0=scrub, 2=urban green, 3=sparse yard / cemetery
   const meadowPolys = []; // open ground: never plant generated trees here
+  const pitchPolys = []; // sports pitches: keep clear of trees
   const church = (city.landmarks || []).find((l) => l.t === "church");
   for (const g of city.greens) {
     const t = types[g.k];
@@ -474,6 +475,8 @@ export function buildTrees(city, terrain, opts = {}) {
       kinds.push(0);
     } else if (t === "meadow") {
       meadowPolys.push(g.p);
+    } else if (t === "pitch") {
+      pitchPolys.push(g.p);
     }
     // Parks, gardens, orchards and cemeteries keep a sparse, park-like planting.
     else if (
@@ -517,6 +520,18 @@ export function buildTrees(city, terrain, opts = {}) {
       const bb = meadowIndex.boxes[qi];
       if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
       if (pointInPoly(x, z, meadowPolys[qi])) return true;
+    }
+    return false;
+  };
+  const pitchIndex = pitchPolys.length ? buildPolyIndex(pitchPolys, 250) : null;
+  const inPitch = (x, z) => {
+    const cand = pitchIndex && pitchIndex.candidates(x, z);
+    if (!cand) return false;
+    for (let q = 0; q < cand.length; q++) {
+      const qi = cand[q];
+      const bb = pitchIndex.boxes[qi];
+      if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+      if (pointInPoly(x, z, pitchPolys[qi])) return true;
     }
     return false;
   };
@@ -690,8 +705,62 @@ export function buildTrees(city, terrain, opts = {}) {
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
 
+  // Coarse per-chunk vegetation mask. A chunk can only produce trees if some
+  // source reaches it: an OSM green polygon that plants trees, land-cover
+  // tree cover / scrub, or land-cover grass inside mapped urban ground.
+  // Everything else would run ~1800 placement tries to produce nothing, so
+  // those chunks are created empty and skipped.
+  const vegChunks = new Set();
+  const markChunk = (x, z) =>
+    vegChunks.add(Math.floor(x / TREE_CHUNK) + "," + Math.floor(z / TREE_CHUNK));
+  const markBBox = (minX, minZ, maxX, maxZ) => {
+    const cx0 = Math.floor(minX / TREE_CHUNK), cx1 = Math.floor(maxX / TREE_CHUNK);
+    const cz0 = Math.floor(minZ / TREE_CHUNK), cz1 = Math.floor(maxZ / TREE_CHUNK);
+    for (let cz = cz0; cz <= cz1; cz++)
+      for (let cx = cx0; cx <= cx1; cx++) vegChunks.add(cx + "," + cz);
+  };
+  const PLANTED_TYPES = new Set(["forest", "scrub", "park", "garden", "orchard", "grass", "cemetery"]);
+  for (const g of city.greens) {
+    if (!PLANTED_TYPES.has(types[g.k])) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    const p = g.p;
+    for (let i = 0; i < p.length; i += 2) {
+      if (p[i] < minX) minX = p[i];
+      if (p[i] > maxX) maxX = p[i];
+      if (p[i + 1] < minZ) minZ = p[i + 1];
+      if (p[i + 1] > maxZ) maxZ = p[i + 1];
+    }
+    if (minX <= maxX) markBBox(minX, minZ, maxX, maxZ);
+  }
+  if (lcm) {
+    // lcm 1 = tree cover, 3 = scrub plant directly; 2 = grass only in urban,
+    // so urban polygons are marked as a whole (conservative, never misses)
+    for (let j = 0; j < terrain.nz; j++) {
+      const z = terrain.z0 + j * terrain.stepZ;
+      for (let i = 0; i < terrain.nx; i++) {
+        const v = lcm[j * terrain.nx + i];
+        if (v === 1 || v === 3) markChunk(terrain.x0 + i * terrain.stepX, z);
+      }
+    }
+    for (const p of city.urban || []) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < p.length; i += 2) {
+        if (p[i] < minX) minX = p[i];
+        if (p[i] > maxX) maxX = p[i];
+        if (p[i + 1] < minZ) minZ = p[i + 1];
+        if (p[i + 1] > maxZ) maxZ = p[i + 1];
+      }
+      if (minX <= maxX) markBBox(minX, minZ, maxX, maxZ);
+    }
+  }
+
   const buildChunk = (cx, cz) => {
     const key = cx + "," + cz;
+    if (!vegChunks.has(key)) {
+      // no possible tree source here: keep an empty entry so it isn't retried
+      chunks.set(key, { cx, cz, meshes: [], lod: [], count: 0 });
+      return;
+    }
     const seed = ((cx * 73856093) ^ (cz * 19349663) ^ 0x9e3779b9) >>> 0;
     const rng = mulberry32(seed || 1);
     const lists = { spruce: [], pine: [], deciduous: [] };
@@ -754,6 +823,8 @@ export function buildTrees(city, terrain, opts = {}) {
       // Meadow polygons stay open, but explicit wood/scrub polygons still win.
       if (inMeadow(x, z) && !(pi >= 0 && (kinds[pi] === 1 || kinds[pi] === 0)))
         continue;
+      // Football/sports pitches must stay clear.
+      if (inPitch(x, z)) continue;
       if (rng() * TREE_MAX_DENSITY >= densityFor(ki)) continue;
       if (blockedByLine(x, z) || blockedByPoly(x, z) || blockedByBuilding(x, z))
         continue;
@@ -888,7 +959,12 @@ export function buildTrees(city, terrain, opts = {}) {
     loadedTrees -= entry.count;
   };
 
-  const update = (camera, budgetMs = 5) => {
+  let lastScan = -Infinity;
+  const update = (camera, budgetMs = 5, minIntervalMs = 0) => {
+    // per-frame streaming is wasteful: chunk work at a few Hz is invisible
+    const nowMs = performance.now();
+    if (minIntervalMs && nowMs - lastScan < minIntervalMs) return;
+    lastScan = nowMs;
     const px = camera.position.x,
       py = camera.position.y,
       pz = camera.position.z;
@@ -981,6 +1057,23 @@ export function buildPointTrees(city, terrain, opts = {}) {
     return false;
   };
 
+  const pitchPolys = [];
+  for (const g of city.greens || []) {
+    if (types[g.k] === "pitch") pitchPolys.push(g.p);
+  }
+  const pitchIndex = pitchPolys.length ? buildPolyIndex(pitchPolys, 250) : null;
+  const inPitch = (x, z) => {
+    const cand = pitchIndex && pitchIndex.candidates(x, z);
+    if (!cand) return false;
+    for (let q = 0; q < cand.length; q++) {
+      const qi = cand[q];
+      const bb = pitchIndex.boxes[qi];
+      if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+      if (pointInPoly(x, z, pitchPolys[qi])) return true;
+    }
+    return false;
+  };
+
   const pts = [];
   for (const p of city.treePoints || []) {
     if (!p || p.length < 2) continue;
@@ -1049,6 +1142,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
   for (const p of capped) {
     const x = p[0],
       z = p[1];
+    if (inPitch(x, z)) continue;
     if (blockedByBuilding(x, z)) continue;
     // OSM point/row trees outside forest polygons render less frequently.
     if (!inForest(x, z) && rng() >= NON_FOREST_POINT_TREE_KEEP) continue;

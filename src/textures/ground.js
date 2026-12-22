@@ -463,3 +463,208 @@ export function makeForestFloorTexture(anisotropy = 8) {
   speckle(ctx, S, S, 10);
   return canvasTex(c, { anisotropy });
 }
+
+/**
+ * Rubble / debris field for landfill surfaces: angular chunks of mixed
+ * material over crushed ground, dark scrap patches and bright bits.
+ * Tiled every ~9 m and multiplied by the terrain vertex colour.
+ */
+export function makeRubbleTexture(anisotropy = 8) {
+  const S = 512;
+  const rnd = mulberry(4451);
+  const [c, ctx] = makeCanvas(S, S);
+  ctx.fillStyle = "#8a8175"; // crushed base
+  ctx.fillRect(0, 0, S, S);
+
+  // broad soil / ash patches
+  wrapBlotch(ctx, S, rnd, 24, "rgba(70,62,50,A)", 20, 80, 0.18);
+  wrapBlotch(ctx, S, rnd, 16, "rgba(150,140,124,A)", 14, 60, 0.12);
+
+  // angular debris chunks in varied tones
+  const chunk = (x, y, r) => {
+    const n = 4 + ((rnd() * 4) | 0);
+    const v = 0.55 + rnd() * 0.6;
+    const warm = (rnd() - 0.5) * 0.18;
+    ctx.fillStyle = `rgba(${(150 * v * (1 + warm)) | 0},${(144 * v) | 0},${(132 * v * (1 - warm)) | 0},${0.5 + rnd() * 0.4})`;
+    ctx.beginPath();
+    for (let q = 0; q < n; q++) {
+      const a = (q / n) * Math.PI * 2 + rnd() * 0.5;
+      const rr = r * (0.5 + rnd() * 0.7);
+      const px = x + Math.cos(a) * rr,
+        py = y + Math.sin(a) * rr;
+      if (q) ctx.lineTo(px, py);
+      else ctx.moveTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  };
+  for (let i = 0; i < 1400; i++) {
+    const x = rnd() * S,
+      y = rnd() * S,
+      r = 1 + rnd() * 5;
+    for (const [ox, oy] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) {
+      const px = x + ox,
+        py = y + oy;
+      if (px + 6 < 0 || px - 6 > S || py + 6 < 0 || py - 6 > S) continue;
+      chunk(px, py, r);
+    }
+  }
+
+  // dark scrap patches and a few bright bits (glass, metal)
+  wrapBlotch(ctx, S, rnd, 10, "rgba(34,32,30,A)", 6, 22, 0.35);
+  for (let i = 0; i < 500; i++) {
+    const x = rnd() * S,
+      y = rnd() * S;
+    ctx.fillStyle =
+      rnd() < 0.5 ? "rgba(196,192,182,0.5)" : "rgba(120,84,60,0.5)";
+    ctx.fillRect(x, y, 1 + rnd() * 3, 1 + rnd() * 2);
+  }
+
+  speckle(ctx, S, S, 12);
+  return canvasTex(c, { anisotropy });
+}
+
+/**
+ * Football pitch white line markings only (transparent background).
+ * Drawn over the normal grass texture so the pitch keeps the same grass look.
+ */
+export function makePitchLinesTexture(anisotropy = 8) {
+  const W = 1024, H = 1536;
+  const [c, ctx] = makeCanvas(W, H);
+  ctx.clearRect(0, 0, W, H);
+
+  const marginX = W * 0.06;
+  const marginY = H * 0.05;
+  const iw = W - marginX * 2;
+  const ih = H - marginY * 2;
+  const line = Math.max(6, W * 0.012);
+  ctx.strokeStyle = "rgba(255,255,255,0.92)";
+  ctx.lineWidth = line;
+  ctx.lineJoin = "miter";
+  ctx.lineCap = "square";
+
+  // outer boundary
+  ctx.strokeRect(marginX, marginY, iw, ih);
+
+  // halfway line
+  ctx.beginPath();
+  ctx.moveTo(marginX, marginY + ih / 2);
+  ctx.lineTo(marginX + iw, marginY + ih / 2);
+  ctx.stroke();
+
+  // center circle
+  const cx = W / 2, cy = H / 2;
+  const r = iw * 0.18;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // center spot
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, line * 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  // penalty areas (top and bottom)
+  const penW = iw * 0.62;
+  const penH = ih * 0.16;
+  const penX = (W - penW) / 2;
+  ctx.strokeRect(penX, marginY, penW, penH);
+  ctx.strokeRect(penX, marginY + ih - penH, penW, penH);
+
+  // goal areas
+  const goalW = iw * 0.32;
+  const goalH = ih * 0.06;
+  const goalX = (W - goalW) / 2;
+  ctx.strokeRect(goalX, marginY, goalW, goalH);
+  ctx.strokeRect(goalX, marginY + ih - goalH, goalW, goalH);
+
+  // penalty spots
+  ctx.beginPath(); ctx.arc(cx, marginY + ih * 0.11, line * 0.7, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cx, marginY + ih - ih * 0.11, line * 0.7, 0, Math.PI * 2); ctx.fill();
+
+  // penalty arcs
+  ctx.beginPath();
+  ctx.arc(cx, marginY + ih * 0.11, r * 0.75, Math.PI * 0.15, Math.PI * 0.85);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, marginY + ih - ih * 0.11, r * 0.75, -Math.PI * 0.85, -Math.PI * 0.15);
+  ctx.stroke();
+
+  // corner arcs
+  const cr = iw * 0.04;
+  ctx.beginPath(); ctx.arc(marginX, marginY, cr, 0, Math.PI / 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(marginX + iw, marginY, cr, Math.PI / 2, Math.PI); ctx.stroke();
+  ctx.beginPath(); ctx.arc(marginX, marginY + ih, cr, -Math.PI / 2, 0); ctx.stroke();
+  ctx.beginPath(); ctx.arc(marginX + iw, marginY + ih, cr, Math.PI, Math.PI * 1.5); ctx.stroke();
+
+  const tex = canvasTex(c, { repeat: [1, 1], anisotropy });
+  tex.wrapS = tex.wrapT = 1001; // ClampToEdgeWrapping
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generic sports court: solid surface with simple white markings.
+ * Used for non-football pitches (tennis/basketball/multi-sport/small courts).
+ */
+export function makeCourtTexture(anisotropy = 8) {
+  const W = 768, H = 1280;
+  const rnd = mulberry(3141);
+  const [c, ctx] = makeCanvas(W, H);
+
+  // hardcourt-like green surface
+  ctx.fillStyle = "#5f9a72";
+  ctx.fillRect(0, 0, W, H);
+
+  // subtle wear/noise
+  for (let i = 0; i < 9000; i++) {
+    const x = rnd() * W, y = rnd() * H;
+    const v = 90 + rnd() * 80;
+    ctx.fillStyle = `rgba(${(v - 10) | 0},${v | 0},${(v - 5) | 0},${0.04 + rnd() * 0.06})`;
+    ctx.fillRect(x, y, 1 + rnd() * 2, 1 + rnd() * 2);
+  }
+  for (let i = 0; i < 18; i++) {
+    const x = rnd() * W, y = rnd() * H, r = 40 + rnd() * 120;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, "rgba(255,255,255,0.05)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  // white lines
+  const marginX = W * 0.09;
+  const marginY = H * 0.07;
+  const iw = W - marginX * 2;
+  const ih = H - marginY * 2;
+  const line = Math.max(5, W * 0.014);
+  ctx.strokeStyle = "rgba(255,255,255,0.9)";
+  ctx.lineWidth = line;
+  ctx.lineJoin = "miter";
+  ctx.lineCap = "square";
+
+  // outer boundary
+  ctx.strokeRect(marginX, marginY, iw, ih);
+
+  // center line
+  ctx.beginPath();
+  ctx.moveTo(marginX, marginY + ih / 2);
+  ctx.lineTo(marginX + iw, marginY + ih / 2);
+  ctx.stroke();
+
+  // center circle (small)
+  const cx = W / 2, cy = H / 2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, iw * 0.16, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // service / key lines (generic, works as tennis/basketball-ish hint without being soccer)
+  const innerW = iw * 0.72;
+  const innerH = ih * 0.28;
+  const innerX = (W - innerW) / 2;
+  ctx.strokeRect(innerX, marginY, innerW, innerH);
+  ctx.strokeRect(innerX, marginY + ih - innerH, innerW, innerH);
+
+  return canvasTex(c, { repeat: [1, 1], anisotropy });
+}

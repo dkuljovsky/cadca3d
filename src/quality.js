@@ -1,7 +1,21 @@
-// Quality presets for the L toggle: every perf knob in one place.
+// Quality presets for the L toggle: every performance knob in one place.
 
 export function qualityPreset(low, maxDpr) {
   return low
-    ? { dpr: 1, detail: 150, buildings: 1500, trees: 900, shadowStep: 24 }
-    : { dpr: maxDpr, detail: 300, buildings: 4000, trees: 1400, shadowStep: 5 };
+    ? {
+        dpr: 1,
+        detail: 150,
+        buildingNear: 350,
+        buildings: 1800,
+        trees: 900,
+        shadowStep: 24,
+      }
+    : {
+        dpr: maxDpr,
+        detail: 300,
+        buildingNear: 650,
+        buildings: 4200,
+        trees: 1400,
+        shadowStep: 5,
+      };
 }

@@ -358,6 +358,15 @@ export function makeRoadTexture(anisotropy = 8, { centerLine = true, lanes = 2 }
   return t;
 }
 
+/** Plain asphalt (grain, stones, patches, cracks - no lane geometry), tiling
+ *  in both directions: used for plaza-scale surfaces like bus stations. */
+export function makeAsphaltTexture(anisotropy = 8) {
+  const { plain } = buildRoadLayers();
+  const t = canvasTex(plain, { anisotropy });
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+
 /** Bump map matching makeRoadTexture (grain + cracks). */
 let roadBumpTex = null;
 export function makeRoadBump(anisotropy = 8) {
@@ -531,6 +540,44 @@ export function makeUnpavedRoadMaps(anisotropy = 8) {
 const pathTexCache = new Map();
 function buildPathMaps(variant = "default") {
   const S = 192;
+  if (variant === "cobble") {
+    // square sett paving for pedestrian ways: a 12 x 12 grid of stones with
+    // mortar joints, bevelled edges and a matching bump map (tiles exactly)
+    const rnd = mulberry(3377);
+    const [c, ctx] = makeCanvas(S, S);
+    const [bc, bctx] = makeCanvas(S, S);
+    ctx.fillStyle = "#6a655d"; // mortar
+    ctx.fillRect(0, 0, S, S);
+    bctx.fillStyle = "#464646";
+    bctx.fillRect(0, 0, S, S);
+    const N = 12;
+    const st = S / N;
+    for (let j = 0; j < N; j++) {
+      for (let i = 0; i < N; i++) {
+        const x = i * st + 0.8, y = j * st + 0.8;
+        const w = st - 1.8 - rnd() * 1.2, h = st - 1.8 - rnd() * 1.2;
+        const v = 0.78 + rnd() * 0.32;
+        const warm = (rnd() - 0.5) * 0.08;
+        ctx.fillStyle = `rgb(${Math.min(255, (156 * v * (1 + warm)) | 0)},${Math.min(255, (150 * v) | 0)},${Math.min(255, (138 * v * (1 - warm)) | 0)})`;
+        ctx.fillRect(x, y, w, h);
+        // bevel: lit top/left, shaded bottom/right
+        ctx.fillStyle = "rgba(255,255,255,0.14)";
+        ctx.fillRect(x, y, w, 1.2);
+        ctx.fillRect(x, y, 1.2, h);
+        ctx.fillStyle = "rgba(30,26,22,0.22)";
+        ctx.fillRect(x, y + h - 1.2, w, 1.2);
+        ctx.fillRect(x + w - 1.2, y, 1.2, h);
+        const bv = (150 + rnd() * 70) | 0;
+        bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
+        bctx.fillRect(x, y, w, h);
+      }
+    }
+    // moss and grime settling in the joints
+    wrapStain(ctx, S, S, rnd, 16, "rgba(84,92,64,A)", 6, 26, 0.1);
+    speckle(ctx, S, S, 8);
+    speckle(bctx, S, S, 10);
+    return { map: c, bump: bc };
+  }
   if (variant === "gravel" || variant === "dirt" || variant === "soft") {
     const rnd = mulberry(
       variant === "gravel" ? 4409 : variant === "soft" ? 9907 : 8813,

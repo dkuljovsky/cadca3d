@@ -83,8 +83,9 @@ const BAKE = {
   farmland: { col: 0xbcb48e, frac: 0.78 },
   meadow: { col: 0x95a982, frac: 0.78 },
   scrub: { col: 0x85967a, frac: 0.78 },
+  landfill: { col: 0x8f8578, frac: 0.3 },
 };
-export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub"]);
+export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub", "landfill"]);
 
 // Rasterise a ring into a grid mask with a scanline fill: one row of edge
 // crossings instead of a point-in-polygon test per cell (the per-cell version
@@ -139,7 +140,7 @@ export function paintTerrain(terrain, city, opts = {}) {
   for (const g of city.greens) {
     const t = city.meta.greenTypes[g.k];
     const b = BAKE[t];
-    if (b) bakeList.push({ p: g.p, rgb: lin(b.col), frac: b.frac, farm: t === "farmland", forest: t === "forest" });
+    if (b) bakeList.push({ p: g.p, rgb: lin(b.col), frac: b.frac, farm: t === "farmland", forest: t === "forest", landfill: t === "landfill" });
     else if (t === "park" || t === "garden" || t === "grass" || t === "cemetery" || t === "orchard" || t === "pitch" || t === "landfill") overlayGreens.push(g.p);
   }
 
@@ -449,16 +450,24 @@ export function paintTerrain(terrain, city, opts = {}) {
   // takes over inside the woods.
   const farmMask = new Float32Array(N);
   const forestMaskOut = new Float32Array(N);
+  const landfillMask = new Float32Array(N);
   for (let k = 0; k < N; k++) {
     const bi = bakeMask[k];
     if (!bi) continue;
     if (bakeList[bi - 1].farm) farmMask[k] = 1;
     else if (bakeList[bi - 1].forest) forestMaskOut[k] = forestBlend(k);
+    else if (bakeList[bi - 1].landfill) landfillMask[k] = 1;
   }
-  return { colors, pave: paveMask, farm: farmMask, forest: forestMaskOut };
+  return {
+    colors,
+    pave: paveMask,
+    farm: farmMask,
+    forest: forestMaskOut,
+    landfill: landfillMask,
+  };
 }
 
-export function buildTerrainMesh(terrain, colors, pave = null, farm = null, forest = null) {
+export function buildTerrainMesh(terrain, colors, pave = null, farm = null, forest = null, landfill = null) {
   const { nx, nz, heights, x0, z0, stepX, stepZ } = terrain;
   const count = nx * nz;
   const pos = new Float32Array(count * 3);
@@ -491,6 +500,7 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
   geo.setAttribute("aPave", new THREE.BufferAttribute(pave || new Float32Array(count), 1));
   geo.setAttribute("aFarm", new THREE.BufferAttribute(farm || new Float32Array(count), 1));
   geo.setAttribute("aForest", new THREE.BufferAttribute(forest || new Float32Array(count), 1));
+  geo.setAttribute("aLfill", new THREE.BufferAttribute(landfill || new Float32Array(count), 1));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeVertexNormals();
   if (terrain.fine && terrain.fineRef) addFineCells(geo, terrain, colors, pave, farm, forest, idx, UV_SCALE);
@@ -522,10 +532,106 @@ export function buildTerrainMesh(terrain, colors, pave = null, farm = null, fore
       );
   };
   mat.customProgramCacheKey = () => "terrain-grass-detail";
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.name = "terrain";
-  return mesh;
+  // Split the finished terrain into spatial chunks while sharing the same
+  // vertex buffers. Each chunk gets its own index buffer and tight bounds, so
+  // Three.js can frustum-cull terrain outside the camera view. This preserves
+  // the exact original surface, including road-refined cells and vertex paint.
+  const group = new THREE.Group();
+  group.name = "terrain";
+  // Keep the material accessible to the scene setup (which adds the detail maps).
+  group.material = mat;
+
+  const CHUNK_CELLS = 128;
+  const cols = Math.ceil((nx - 1) / CHUNK_CELLS);
+  const rows = Math.ceil((nz - 1) / CHUNK_CELLS);
+  const chunkCount = cols * rows;
+  const posAttr = geo.getAttribute("position");
+  const indexAttr = geo.getIndex();
+  const indices = indexAttr.array;
+  const positions = posAttr.array;
+  const counts = new Uint32Array(chunkCount);
+
+  const chunkForTriangle = (a, b, c) => {
+    const x = (positions[a * 3] + positions[b * 3] + positions[c * 3]) / 3;
+    const z = (positions[a * 3 + 2] + positions[b * 3 + 2] + positions[c * 3 + 2]) / 3;
+    const cx = Math.max(0, Math.min(cols - 1, Math.floor((x - x0) / (stepX * CHUNK_CELLS))));
+    const cz = Math.max(0, Math.min(rows - 1, Math.floor((z - z0) / (stepZ * CHUNK_CELLS))));
+    return cz * cols + cx;
+  };
+
+  // First pass: count indices per chunk, allowing compact typed index buffers.
+  for (let p = 0; p < indices.length; p += 3) {
+    const ci = chunkForTriangle(indices[p], indices[p + 1], indices[p + 2]);
+    counts[ci] += 3;
+  }
+
+  const chunkIndices = new Array(chunkCount);
+  const cursors = new Uint32Array(chunkCount);
+  for (let i = 0; i < chunkCount; i++) chunkIndices[i] = new Uint32Array(counts[i]);
+
+  // Second pass: distribute triangles. No vertices are rebuilt or altered.
+  for (let p = 0; p < indices.length; p += 3) {
+    const a = indices[p], b = indices[p + 1], c = indices[p + 2];
+    const ci = chunkForTriangle(a, b, c);
+    const out = chunkIndices[ci];
+    let q = cursors[ci];
+    out[q++] = a; out[q++] = b; out[q++] = c;
+    cursors[ci] = q;
+  }
+
+  const sharedAttributes = {};
+  for (const name of Object.keys(geo.attributes)) sharedAttributes[name] = geo.getAttribute(name);
+
+  let nonEmptyChunks = 0;
+  for (let cz = 0; cz < rows; cz++) {
+    for (let cx = 0; cx < cols; cx++) {
+      const ci = cz * cols + cx;
+      if (!counts[ci]) continue;
+      const xMin = x0 + cx * CHUNK_CELLS * stepX;
+      const xMax = x0 + Math.min(nx - 1, (cx + 1) * CHUNK_CELLS) * stepX;
+      const zMin = z0 + cz * CHUNK_CELLS * stepZ;
+      const zMax = z0 + Math.min(nz - 1, (cz + 1) * CHUNK_CELLS) * stepZ;
+      let yMin = Infinity, yMax = -Infinity;
+      const chunkIndex = chunkIndices[ci];
+      for (let k = 0; k < chunkIndex.length; k++) {
+        const y = positions[chunkIndex[k] * 3 + 1];
+        if (y < yMin) yMin = y;
+        if (y > yMax) yMax = y;
+      }
+
+      const chunkGeo = new THREE.BufferGeometry();
+      for (const [name, attr] of Object.entries(sharedAttributes)) chunkGeo.setAttribute(name, attr);
+      chunkGeo.setIndex(new THREE.BufferAttribute(chunkIndex, 1));
+      const center = new THREE.Vector3(
+        (xMin + xMax) * 0.5,
+        (yMin + yMax) * 0.5,
+        (zMin + zMax) * 0.5,
+      );
+      const radius = Math.sqrt(
+        ((xMax - xMin) * 0.5) ** 2 +
+        ((yMax - yMin) * 0.5) ** 2 +
+        ((zMax - zMin) * 0.5) ** 2,
+      );
+      chunkGeo.boundingSphere = new THREE.Sphere(center, radius);
+      chunkGeo.boundingBox = new THREE.Box3(
+        new THREE.Vector3(xMin, yMin, zMin),
+        new THREE.Vector3(xMax, yMax, zMax),
+      );
+
+      const mesh = new THREE.Mesh(chunkGeo, mat);
+      mesh.receiveShadow = true;
+      mesh.name = `terrain-${cx}-${cz}`;
+      mesh.userData.terrainChunk = { x: cx, z: cz, indices: counts[ci] };
+      group.add(mesh);
+      nonEmptyChunks++;
+    }
+  }
+
+  group.userData.chunkCount = nonEmptyChunks;
+  group.userData.chunkCells = CHUNK_CELLS;
+  group.userData.vertexCount = posAttr.count;
+  group.userData.triangleCount = indices.length / 3;
+  return group;
 }
 
 // Road-refined cells (terrain.fine, built by roads/design.js): the coarse triangles of these cells are

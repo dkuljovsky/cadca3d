@@ -71,6 +71,7 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   const pathGravel = { pos: [], uv: [], idx: [] };
   const pathDirt = { pos: [], uv: [], idx: [] };
   const pathSoft = { pos: [], uv: [], idx: [] };
+  const pathCobble = { pos: [], uv: [], idx: [] }; // pedestrian ways: square setts
   const ballast = { pos: [], uv: [], idx: [] };
   const steel = { pos: [], uv: [], idx: [] };
   const concrete = { pos: [], idx: [] };
@@ -328,13 +329,15 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
                 ? 0
                 : 1;
     const out = isPath
-      ? trackGrade === 2
-        ? pathGravel
-        : trackGrade === 5
-          ? pathSoft
-          : trackGrade >= 3
-            ? pathDirt
-            : paths
+      ? cls.name === "pedestrian"
+        ? pathCobble
+        : trackGrade === 2
+          ? pathGravel
+          : trackGrade === 5
+            ? pathSoft
+            : trackGrade >= 3
+              ? pathDirt
+              : paths
       : isService
         ? serviceBucket(marking)
         : roadBucket(surface, marking);
@@ -606,9 +609,10 @@ export function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   addPathMesh(pathGravel, "gravel", "roads-paths-gravel");
   addPathMesh(pathDirt, "dirt", "roads-paths-dirt");
   addPathMesh(pathSoft, "soft", "roads-paths-soft");
+  addPathMesh(pathCobble, "cobble", "roads-paths-cobble");
   console.info(
     `[roads] path quads: concrete=${paths.idx.length / 6} gravel=${pathGravel.idx.length / 6} ` +
-      `dirt=${pathDirt.idx.length / 6} soft=${pathSoft.idx.length / 6}`,
+      `dirt=${pathDirt.idx.length / 6} soft=${pathSoft.idx.length / 6} cobble=${pathCobble.idx.length / 6}`,
   );
 
   // Service roads: same marking logic as the other roads (default one lane =

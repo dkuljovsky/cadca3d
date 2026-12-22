@@ -6,8 +6,9 @@ export { makeRoofMaps } from "./roofs.js";
 export {
   makeBallastMaps, makeRoadTexture, makeRoadBump, makePathTexture, makePathBump,
   makeParkingTexture, makeTunnelMaps, makeCobbleMaps, makeUnpavedRoadMaps,
+  makeAsphaltTexture,
 } from "./roads.js";
 export {
   makeGrassTexture, makePavementTexture, makePavingTexture, makePavingBump,
-  makeFarmlandTexture, makeForestFloorTexture,
+  makeFarmlandTexture, makeForestFloorTexture, makeRubbleTexture, makePitchLinesTexture, makeCourtTexture,
 } from "./ground.js";
