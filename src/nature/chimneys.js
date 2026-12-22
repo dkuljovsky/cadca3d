@@ -52,7 +52,7 @@ export function buildChimneys(city, terrain) {
     // Crown
     const capH = Math.max(0.8, h * 0.035);
     dummy.position.set(c.x, y + h - capH * 0.2, c.z);
-    dummy.scale.set(topR * 1.15, capH, topR * 1.15);
+    dummy.scale.set(topR * 1.55, capH, topR * 1.55);
     dummy.updateMatrix();
     caps.setMatrixAt(i, dummy.matrix);
 
@@ -63,7 +63,7 @@ export function buildChimneys(city, terrain) {
       const rAt = baseR * (1 - t) + topR * t; // approximate radius at height
       const bandH = Math.max(0.7, h * 0.035);
       dummy.position.set(c.x, bandY, c.z);
-      dummy.scale.set(rAt * 1.02, bandH, rAt * 1.02);
+      dummy.scale.set(rAt * 1.24, bandH, rAt * 1.24);
       dummy.updateMatrix();
       bands.setMatrixAt(i * 2 + b, dummy.matrix);
     }

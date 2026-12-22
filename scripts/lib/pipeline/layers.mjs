@@ -30,7 +30,7 @@ export function buildNodeLayers(osm) {
     .map((n) => ({ ...nodeAt(n), crossing: !!n.crossing, railway: !!n.railway }))
     .filter(inBounds);
   const busStops = (osm.busStopNodes || [])
-    .map((n) => ({ ...nodeAt(n), n: n.name || "", shelter: !!n.shelter, bench: !!n.bench }))
+    .map((n) => ({ ...nodeAt(n), n: n.name || "", shelter: !!n.shelter, bench: !!n.bench, bin: !!n.bin }))
     .filter(inBounds);
   const fountains = (osm.fountainNodes || [])
     .map((n) => ({ ...nodeAt(n), n: n.name || "" }))
@@ -40,13 +40,34 @@ export function buildNodeLayers(osm) {
     .filter(inBounds)
     .map(({ x, z }) => [x, z]);
   const shelters = (osm.shelterNodes || [])
-    .map((n) => ({ ...nodeAt(n), t: n.type || "", n: n.name || "" }))
+    .map((n) => {
+      const cap = parseFloat(n.capacity);
+      const dir = parseFloat(n.direction);
+      const rec = { ...nodeAt(n), t: n.type || "", n: n.name || "" };
+      if (Number.isFinite(cap) && cap > 0) rec.cap = cap;
+      if (n.bench != null) rec.bench = !!n.bench;
+      if (n.bin) rec.bin = true;
+      if (Number.isFinite(dir)) rec.dir = dir;
+      return rec;
+    })
     .filter(inBounds);
   const memorials = (osm.memorialNodes || [])
     .map((n) => ({ ...nodeAt(n), n: n.name || "", k: n.kind || "memorial", m: n.memorial || "" }))
     .filter(inBounds);
   const powerPoles = (osm.powerNodes || [])
-    .map((n) => ({ ...nodeAt(n), k: n.kind === "tower" ? "tower" : n.kind === "portal" ? "portal" : "pole" }))
+    .map((n) => {
+      const rec = {
+        ...nodeAt(n),
+        k: n.kind === "tower" ? "tower" : n.kind === "portal" ? "portal" : "pole",
+      };
+      const h = parseLen(n.height);
+      if (h > 0) rec.h = Math.round(h * 10) / 10;
+      const circuits = parseInt(n.circuits, 10);
+      if (Number.isFinite(circuits) && circuits > 0) rec.c = circuits;
+      if (n.design) rec.d = String(n.design).slice(0, 24);
+      if (n.material) rec.m = String(n.material).slice(0, 24);
+      return rec;
+    })
     .filter(inBounds);
   const chimneys = (osm.chimneyNodes || [])
     .map((n) => {
@@ -167,6 +188,8 @@ export function buildOsmLayers(elements) {
             train: t.train === "yes" || t.railway === "platform",
             h: Math.round(ph * 100) / 100,
             cv: covered,
+            ref: t.ref || "",
+            lit: t.lit === "yes" ? 1 : 0,
           });
         }
       } else {
@@ -188,6 +211,8 @@ export function buildOsmLayers(elements) {
               train: t.train === "yes" || t.railway === "platform",
               h: Math.round(ph * 100) / 100,
               cv: covered,
+              ref: t.ref || "",
+              lit: t.lit === "yes" ? 1 : 0,
             });
         }
       }
@@ -217,6 +242,33 @@ export function buildOsmLayers(elements) {
         }
       }
       continue;
+    }
+
+    // ---- open shelters mapped as polygons (bus shelters, picnic
+    // shelters, lean-tos): roof on posts, not a solid building box.
+    const shelterType = (t.shelter_type || "").toLowerCase();
+    const openShelter =
+      (t.amenity === "shelter" || t.building === "shelter" || t.public_transport === "shelter") &&
+      ["public_transport", "picnic_shelter", "lean_to", "weather_shelter", ""].includes(shelterType) &&
+      t.public_transport !== "waiting_room";
+    if (openShelter && (t.building || t.amenity === "shelter")) {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 0.35);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) >= 3) {
+          const top = parseFloat(t.height) || 2.55;
+          roofOnly.push({
+            p: simp.map((v) => Math.round(v * 10) / 10),
+            mh: Math.round(Math.max(2.1, top - 0.2) * 10) / 10,
+            h: Math.round(top * 10) / 10,
+            roof: roofInfo(t) || { s: "flat" },
+            c: 0x8b9094,
+            st: shelterType || "public_transport",
+          });
+          continue;
+        }
+      }
+      if (!t.building) continue;
     }
 
     // ---- buildings
@@ -249,8 +301,13 @@ export function buildOsmLayers(elements) {
           c: 0x9a9994,
           st:
             t.shelter_type ||
-            (t.public_transport ? "public_transport" : "") ||
+            (t.railway === "platform" || t.public_transport === "platform"
+              ? "platform"
+              : t.public_transport
+                ? "public_transport"
+                : "") ||
             "",
+          n: t.name || "",
         });
         continue;
       }
@@ -366,8 +423,27 @@ export function buildOsmLayers(elements) {
 
     // ---- power lines (overhead)
     if (t.power === "line" || t.power === "minor_line" || t.power === "cable") {
+      // power=cable is underground unless explicitly overhead; drawing
+      // it as an overhead line puts phantom wires across the city.
+      const loc = (t.location || "").toLowerCase();
+      if (t.power === "cable" && loc !== "overhead") continue;
+      // Voltage may be "110000" or "110000;220000" (multi-circuit).
+      const kv = Math.max(
+        0,
+        ...String(t.voltage || "")
+          .split(";")
+          .map((v) => parseFloat(v) / 1000)
+          .filter((v) => Number.isFinite(v)),
+      );
+      const circuits = parseInt(t.circuits, 10);
+      const extra = {
+        k: t.power === "line" ? "line" : t.power === "minor_line" ? "minor" : "cable",
+      };
+      if (kv > 0) extra.v = kv;
+      if (Number.isFinite(circuits) && circuits > 0) extra.c = circuits;
+      if (loc) extra.loc = loc;
       // no simplification: keep vertices aligned with pole/tower nodes
-      addLines(el, powerLines, { k: t.power === "line" ? "line" : t.power === "minor_line" ? "minor" : "cable" }, 0);
+      addLines(el, powerLines, extra, 0);
       continue;
     }
 

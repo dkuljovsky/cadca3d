@@ -1,4 +1,5 @@
 ﻿import * as THREE from "three";
+import { makeLodGroup } from "./lod.js";
 
 const CELL = 400;
 const DRAW_DIST2 = 1400 * 1400;
@@ -7,8 +8,7 @@ export function buildHuntingStands(city, terrain) {
   const items = city.huntingStands || [];
   if (!items.length) return null;
 
-  const group = new THREE.Group();
-  group.name = "hunting-stands";
+  const group = makeLodGroup("hunting-stands", CELL);
 
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5a3a, roughness: 0.95, metalness: 0.02 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x5b4633, roughness: 0.95, metalness: 0.02 });
@@ -87,18 +87,11 @@ export function buildHuntingStands(city, terrain) {
     }
 
     for (const m of [legs, plats, boxes, roofs]) { m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); cg.add(m); }
-    group.add(cg);
+    group.userData.addChunk(cg.userData.cx, cg.userData.cz, [
+      { dist: 950, object: cg },
+    ]);
     chunkGroups.push(cg);
   }
-
-  group.userData.update = (camPos) => {
-    if (!camPos) return;
-    for (const cg of chunkGroups) {
-      const dx = cg.userData.cx - camPos.x;
-      const dz = cg.userData.cz - camPos.z;
-      cg.visible = dx * dx + dz * dz <= DRAW_DIST2;
-    }
-  };
 
   return group;
 }

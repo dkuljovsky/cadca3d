@@ -2,8 +2,8 @@
 
 import * as THREE from "three";
 import { pointInPoly } from "../geo.js";
-import { ribbonGeometry } from "./ribbons.js";
 import { makeRoadTexture, makeTunnelMaps } from "../textures/index.js";
+import { makeLodGroup, addChunkedGeometry } from "../nature/lod.js";
 
 const ROAD_CLEARANCE = 9.0;
 const RAIL_CLEARANCE = 9.5;
@@ -293,14 +293,11 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     buildMeshes(rec);
   }
 
-  const group = new THREE.Group();
-  group.name = "tunnels";
+  const group = makeLodGroup("tunnels", 512);
 
   if (boreBuf.idx.length) {
     const lining = makeTunnelMaps(anisotropy);
-    const boreMesh = new THREE.Mesh(
-      ribbonGeometry(boreBuf),
-      new THREE.MeshStandardMaterial({
+    const boreMat = new THREE.MeshStandardMaterial({
         map: lining.map,
         bumpMap: lining.bumpMap,
         bumpScale: 0.8,
@@ -313,47 +310,37 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
         polygonOffset: true,
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -6,
-      }),
-    );
-    boreMesh.name = "tunnel-bores";
-    boreMesh.renderOrder = 4;
-    group.add(boreMesh);
+      });
+    addChunkedGeometry(group,
+      { pos: boreBuf.pos, uv: boreBuf.uv, col: boreBuf.col, idx: boreBuf.idx },
+      boreMat,
+      { cell: 512, dist: 3200, name: "tunnel-bores", renderOrder: 4, receiveShadow: false });
   }
   if (roadBuf.idx.length) {
     const roadTex = makeRoadTexture(8);
-    const roadMesh = new THREE.Mesh(
-      ribbonGeometry(roadBuf),
-      new THREE.MeshStandardMaterial({
+    const roadMat = new THREE.MeshStandardMaterial({
         map: roadTex,
         roughness: 0.92,
         side: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: -4,
         polygonOffsetUnits: -8,
-      }),
-    );
-    roadMesh.receiveShadow = true;
-    roadMesh.renderOrder = 5;
-    roadMesh.name = "tunnel-roads";
-    group.add(roadMesh);
+      });
+    addChunkedGeometry(group,
+      { pos: roadBuf.pos, uv: roadBuf.uv, col: roadBuf.col, idx: roadBuf.idx },
+      roadMat,
+      { cell: 512, dist: 3200, name: "tunnel-roads", renderOrder: 5 });
   }
   if (portalBuf.idx.length) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(portalBuf.pos, 3));
-    geo.setIndex(portalBuf.idx);
-    geo.computeVertexNormals();
-    const portalMesh = new THREE.Mesh(
-      geo,
-      new THREE.MeshStandardMaterial({
-        color: 0x7c7870,
-        roughness: 0.9,
-        side: THREE.DoubleSide,
-      }),
-    );
-    portalMesh.castShadow = true;
-    portalMesh.receiveShadow = true;
-    portalMesh.name = "tunnel-portals";
-    group.add(portalMesh);
+    const portalMat = new THREE.MeshStandardMaterial({
+      color: 0x7c7870,
+      roughness: 0.9,
+      side: THREE.DoubleSide,
+    });
+    addChunkedGeometry(group,
+      { pos: portalBuf.pos, uv: portalBuf.uv, col: portalBuf.col, idx: portalBuf.idx },
+      portalMat,
+      { cell: 512, dist: 2600, name: "tunnel-portals", castShadow: true });
   }
 
   function queryTunnelAt(x, z, yRef, yTol = 6.0) {

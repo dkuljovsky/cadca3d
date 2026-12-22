@@ -341,9 +341,12 @@ async function boot() {
 
   setLoading(58, "laying streets & rails");
   await pauseFrame();
+  // Groups with distance-LOD tiers register here; updated per frame.
+  const lodUpdaters = [];
   const roads = await buildRoads(city, terrain, maxAniso, roadPre);
   __mark("buildRoads");
   scene.add(roads.group);
+  lodUpdaters.push(roads.group);
   // Tunnel bore walls join the building collision hash so you can't walk
   // through the lining into the hillside.
   roads.tunnels?.addCollision?.(bld.collision);
@@ -451,13 +454,13 @@ async function boot() {
   setLoading(70, "planting parks, rivers & forests");
   await pauseFrame();
   const greens = await buildGreens(city, terrain, maxAniso);
-  if (greens) scene.add(greens);
+  if (greens) { scene.add(greens); lodUpdaters.push(greens); }
   __mark("greens");
   const water = await buildWater(city, terrain);
-  if (water) scene.add(water);
+  if (water) { scene.add(water); lodUpdaters.push(water); }
   __mark("water");
   const surfaces = await buildSurfaces(city, terrain, maxAniso);
-  if (surfaces) scene.add(surfaces);
+  if (surfaces) { scene.add(surfaces); lodUpdaters.push(surfaces); }
   __mark("surfaces");
   const streetLights = buildStreetLights(city, terrain, {
     roadAt: roads.roadAt,
@@ -478,11 +481,11 @@ async function boot() {
   const huntingStands = buildHuntingStands(city, terrain);
   if (huntingStands) scene.add(huntingStands);
   __mark("huntingStands");
-  const waysideCrosses = buildWaysideCrosses(city, terrain);
-  if (waysideCrosses) scene.add(waysideCrosses);
+  const waysideCrosses = await buildWaysideCrosses(city, terrain);
+  if (waysideCrosses) { scene.add(waysideCrosses); lodUpdaters.push(waysideCrosses); }
   __mark("waysideCrosses");
   const firepits = buildFirepits(city, terrain);
-  if (firepits) scene.add(firepits);
+  if (firepits) { scene.add(firepits); lodUpdaters.push(firepits); }
   __mark("firepits");
   setLoading(78, "baking tree impostors");
   await pauseFrame();
@@ -567,7 +570,10 @@ async function boot() {
     const obj = await make();
     if (BOOT_LOG)
       console.info(`[boot]   ${label}: ${(performance.now() - t0).toFixed(0)} ms`);
-    if (obj) scene.add(obj);
+    if (obj) {
+      scene.add(obj);
+      if (obj.userData?.update) lodUpdaters.push(obj);
+    }
   };
   await addBuilt("cemeteries", () => buildCemeteries(city, terrain));
   await addBuilt("gas stations", () => buildGasStations(city, terrain, { collision: bld.collision }));
@@ -581,6 +587,8 @@ async function boot() {
   await addBuilt("fences", () =>
     buildFences(city, terrain, {
       roadAt: roads.roadAt,
+      deckYAt: roads.deckSurfaceAt,
+      groundYAt: roads.groundSurfaceAt,
       tunnelExclusion: roads.tunnelExclusion,
       deckAt: roads.bridgeInterior,
     }),
@@ -1039,6 +1047,7 @@ async function boot() {
     powerLines?.userData.update?.(camera.position);
     huntingStands?.userData.update?.(camera.position);
     commTowers?.userData.update?.(camera.position);
+    for (const o of lodUpdaters) o.userData.update?.(camera.position);
 
     // shadow box follows the active view, biased toward where it looks; the
     // map is only re-rendered when the box moves or the time of day changed

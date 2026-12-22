@@ -6,11 +6,11 @@ import { pointInPoly, hash01 } from "../geo.js";
 import { addRibbon, subdivideFlat } from "../roads/index.js";
 import { triangulateRing } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
+import { makeLodGroup, addChunkedGeometry, LOD } from "./lod.js";
 
 export async function buildWater(city, terrain) {
   const slice = createTimeSlicer();
-  const group = new THREE.Group();
-  group.name = "water";
+  const group = makeLodGroup("water", 512);
 
   // Water surfaces follow the carved channels, so the big triangles from
   // triangulating a river outline would bridge across the banks and get pierced
@@ -112,15 +112,9 @@ export async function buildWater(city, terrain) {
 
   if (idx.length) {
     await slice();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-    geo.setIndex(idx);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
-    const m = new THREE.Mesh(geo, waterMat);
-    m.name = "water-polygons";
-    group.add(m);
+    addChunkedGeometry(group, { pos, col, idx }, waterMat, {
+      cell: 512, dist: LOD.ground, name: "water-polygons", receiveShadow: false,
+    });
   }
 
   // streams / rivers drawn as centre-line ribbons
@@ -193,21 +187,15 @@ export async function buildWater(city, terrain) {
     }
     if (out.idx.length) {
       await slice();
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(out.pos, 3));
-      geo.setAttribute("uv", new THREE.Float32BufferAttribute(out.uv, 2));
-      geo.setIndex(out.idx);
-      geo.computeVertexNormals();
-      geo.computeBoundingSphere();
       const lineMat = new THREE.MeshStandardMaterial({
         color: 0x5e97b2, roughness: 0.16, metalness: 0.05,
         transparent: true, opacity: 0.78,
         side: THREE.DoubleSide,
         polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
       });
-      const m = new THREE.Mesh(geo, lineMat);
-      m.name = "water-streams";
-      group.add(m);
+      addChunkedGeometry(group, { pos: out.pos, uv: out.uv, idx: out.idx }, lineMat, {
+        cell: 512, dist: 3200, name: "water-streams", receiveShadow: false,
+      });
     }
   }
 

@@ -16,13 +16,13 @@ import {
   subdivideFlat,
   addSteps,
   addRibbon,
-  ribbonGeometry,
 } from "./ribbons.js";
 import { computeElevatedLevels } from "./corridor.js";
 import { bridgeDecks, addBridgeStructure } from "./bridges.js";
 import { addDeckSegments, makeRoadSurfaceAt } from "./decks.js";
 import { buildTunnels } from "./tunnels.js";
 import { createTimeSlicer } from "../coop.js";
+import { makeLodGroup, addChunkedGeometry, LOD } from "../nature/lod.js";
 
 // ------------------------------------------------------------------ assembly
 
@@ -662,8 +662,15 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   }
 
   await slice();
-  const group = new THREE.Group();
-  group.name = "roads";
+  // Chunked LOD: every bucket buffer becomes per-512 m-chunk meshes
+  // (frustum + distance culled) instead of one city-wide mesh each.
+  const group = makeLodGroup("roads", 512);
+  const addBucket = (buf, mat, name, dist, opts = {}) => {
+    if (!buf.idx.length) return 0;
+    return addChunkedGeometry(group,
+      { pos: buf.pos, uv: buf.uv, col: buf.col, idx: buf.idx }, mat,
+      { cell: 512, dist, name, ...opts });
+  };
 
   // One mesh per vehicle surface bucket: asphalt (with centre line / lane
   // dividers), cobblestone and unpaved each get their own material.
@@ -694,10 +701,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4,
     });
-    const mesh = new THREE.Mesh(ribbonGeometry(b), mat);
-    mesh.receiveShadow = true;
-    mesh.name = `roads-vehicle-${b.surface}-${b.marking}`;
-    group.add(mesh);
+    addBucket(b, mat, `roads-vehicle-${b.surface}-${b.marking}`, LOD.ground);
     if (!roadMat) roadMat = mat;
   }
   console.info(
@@ -722,14 +726,10 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     });
-    const mesh = new THREE.Mesh(ribbonGeometry(buf), mat);
-    mesh.receiveShadow = true;
-    mesh.name = name;
-    group.add(mesh);
-    return mesh;
+    addBucket(buf, mat, name, LOD.paved);
+    return mat;
   };
-  const pathMat =
-    (await addPathMesh(paths, "default", "roads-paths"))?.material || null;
+  const pathMat = (await addPathMesh(paths, "default", "roads-paths")) || null;
   await addPathMesh(pathGravel, "gravel", "roads-paths-gravel");
   await addPathMesh(pathDirt, "dirt", "roads-paths-dirt");
   await addPathMesh(pathSoft, "soft", "roads-paths-soft");
@@ -745,11 +745,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
-    const mesh = new THREE.Mesh(ribbonGeometry(buf), mat);
-    mesh.receiveShadow = true;
-    mesh.name = name;
-    group.add(mesh);
-    return mesh;
+    addBucket(buf, mat, name, 1800);
+    return mat;
   };
   await addPathSkirtMesh(skirtPath, "default", "roads-paths-skirt");
   await addPathSkirtMesh(skirtPathGravel, "gravel", "roads-paths-gravel-skirt");
@@ -778,17 +775,11 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       polygonOffsetFactor: -4,
       polygonOffsetUnits: -8,
     });
-    const mesh = new THREE.Mesh(ribbonGeometry(buf), mat);
-    mesh.receiveShadow = true;
-    mesh.renderOrder = 3;
-    mesh.name = `roads-service-${marking}`;
-    group.add(mesh);
+    addBucket(buf, mat, `roads-service-${marking}`, 3200, { renderOrder: 3 });
   }
 
   if (ballast.idx.length) {
     await slice();
-    const railGroup = new THREE.Group();
-    railGroup.name = "rails";
     const ballastMaps = makeBallastMaps(anisotropy);
     const ballastMat = new THREE.MeshStandardMaterial({
       map: ballastMaps.map,
@@ -807,39 +798,23 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       metalness: 0.55,
       side: THREE.DoubleSide,
     });
-    const bm = new THREE.Mesh(ribbonGeometry(ballast), ballastMat);
-    bm.receiveShadow = true;
-    const sm = new THREE.Mesh(ribbonGeometry(steel), steelMat);
-    railGroup.add(bm, sm);
-    group.add(railGroup);
+    addBucket(ballast, ballastMat, "rail-ballast", 3200);
+    addBucket(steel, steelMat, "rail-steel", 1800, { receiveShadow: false });
   }
 
   if (concrete.idx.length) {
     await slice();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute(
-      "position",
-      new THREE.Float32BufferAttribute(concrete.pos, 3),
-    );
-    geo.setIndex(concrete.idx);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
       color: 0xc7c1b4,
       roughness: 0.92,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
-    const bridgeMesh = new THREE.Mesh(geo, mat);
-    bridgeMesh.castShadow = true;
-    bridgeMesh.receiveShadow = true;
-    bridgeMesh.name = "bridges";
-    group.add(bridgeMesh);
+    addBucket(concrete, mat, "bridges", LOD.ground, { castShadow: true });
   }
 
   if (skirt.idx.length) {
     await slice();
-    const skirtGeo = ribbonGeometry(skirt);
     const skirtMat = new THREE.MeshStandardMaterial({
       vertexColors: skirt.col.length > 0,
       color: 0xffffff,
@@ -847,15 +822,17 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
-    const skirtMesh = new THREE.Mesh(skirtGeo, skirtMat);
-    skirtMesh.receiveShadow = true;
-    skirtMesh.name = "road-skirts";
-    group.add(skirtMesh);
+    addBucket(skirt, skirtMat, "road-skirts", LOD.paved);
   }
 
   await slice();
   const tunnels = buildTunnels(city, terrain, classes, anisotropy);
   group.add(tunnels.group);
+  const roadsUpdate = group.userData.update;
+  group.userData.update = (camPos) => {
+    roadsUpdate(camPos);
+    tunnels.group.userData.update?.(camPos);
+  };
 
   const surfaceAt = makeRoadSurfaceAt(deckSegs, groundSegs);
   return {
@@ -864,6 +841,10 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     pathMat,
     bridgeAt: surfaceAt,
     roadAt: surfaceAt,
+    // Level-separated queries: fence placement must know whether a
+    // surface is the deck above or the road below, not just the max.
+    deckSurfaceAt: makeRoadSurfaceAt(deckSegs, []),
+    groundSurfaceAt: makeRoadSurfaceAt([], groundSegs),
     bridgeInterior,
     offCarriageway,
     tunnelAt: tunnels.queryTunnelAt,

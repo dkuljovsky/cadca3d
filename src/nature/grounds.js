@@ -5,14 +5,13 @@ import * as THREE from "three";
 import { pointInPoly, ringArea, hash01 } from "../geo.js";
 import { triangulateRing, mulberry32, distToSegSq } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
+import { makeLodGroup, chunkKey, chunkCentre, chunkItems, addChunkedGeometry, LOD } from "./lod.js";
 
 export async function buildCemeteries(city, terrain) {
   const slice = createTimeSlicer();
   const types = city.meta.greenTypes || [];
   const cemeteries = (city.greens || []).filter((g) => types[g.k] === "cemetery");
   if (!cemeteries.length) return null;
-  const group = new THREE.Group();
-  group.name = "cemeteries-props";
 
   // avoid roads/streams
   const lineGrid = new Map();
@@ -84,49 +83,49 @@ export async function buildCemeteries(city, terrain) {
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0xd8d6d1, roughness: 0.95, metalness: 0.02 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x8f8c86, roughness: 0.98, metalness: 0.02 });
 
-  const slabs = stones.filter(s=>s.kind==="slab");
-  const crossesV = stones.filter(s=>s.kind==="cross");
-  const crossesH = stones.filter(s=>s.kind==="cross");
-
-  const slabMesh = new THREE.InstancedMesh(slabGeo, stoneMat, slabs.length);
-  const crossVMesh = new THREE.InstancedMesh(slabGeo, stoneMat, crossesV.length);
-  const crossHMesh = new THREE.InstancedMesh(slabGeo, stoneMat, crossesH.length);
-  const baseMesh = new THREE.InstancedMesh(slabGeo, darkMat, stones.length);
-  slabMesh.name = "tombstones-slabs";
-  crossVMesh.name = "tombstones-cross-v";
-  crossHMesh.name = "tombstones-cross-h";
-  baseMesh.name = "tombstones-bases";
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
-
-  const place = async (mesh, list, scaleFn, yFn, colorize=true) => {
-    if (!list.length) return;
-    for (let i=0;i<list.length;i++){
-      if ((i & 1023) === 1023) await slice();
-      const s=list[i];
-      const y = terrain.heightAt(s.x, s.z);
-      const sc = scaleFn(s);
-      dummy.position.set(s.x, y + yFn(s), s.z);
-      dummy.rotation.set(0, s.rot, 0);
-      dummy.scale.set(sc[0], sc[1], sc[2]);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      if (colorize) { color.setRGB(s.shade, s.shade*0.99, s.shade*0.96); mesh.setColorAt(i, color); }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  };
-
-  await place(baseMesh, stones, (s)=>[s.w*1.2, 0.08, s.t*2.2], ()=>0.04, false);
-  await place(slabMesh, slabs, (s)=>[s.w, s.h, s.t], (s)=>0.08 + s.h/2, true);
-  await place(crossVMesh, crossesV, (s)=>[s.w*0.55, s.h*1.15, s.t], (s)=>0.08 + (s.h*1.15)/2, true);
-  await place(crossHMesh, crossesH, (s)=>[s.w*1.0, s.w*0.28, s.t], (s)=>0.08 + s.h*0.78, true);
-
-  group.userData.count = stones.length;
-  return group;
+  const lodGroup = makeLodGroup("cemeteries-props");
+  for (const chunk of chunkItems(stones, (st) => st).values()) {
+    const list = chunk.items;
+    const slabs = list.filter((st) => st.kind === "slab");
+    const crosses = list.filter((st) => st.kind === "cross");
+    const tier = new THREE.Group();
+    const place = (name, items2, mat, scaleFn, yFn, colorize = true) => {
+      if (!items2.length) return;
+      const mesh = new THREE.InstancedMesh(slabGeo, mat, items2.length);
+      mesh.name = name;
+      items2.forEach((st, i) => {
+        const y = terrain.heightAt(st.x, st.z);
+        const sc = scaleFn(st);
+        dummy.position.set(st.x, y + yFn(st), st.z);
+        dummy.rotation.set(0, st.rot, 0);
+        dummy.scale.set(sc[0], sc[1], sc[2]);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        if (colorize) {
+          color.setRGB(st.shade, st.shade * 0.99, st.shade * 0.96);
+          mesh.setColorAt(i, color);
+        }
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.computeBoundingSphere();
+      tier.add(mesh);
+    };
+    place("tombstones-bases", list, darkMat, (st) => [st.w * 1.2, 0.08, st.t * 2.2], () => 0.04, false);
+    place("tombstones-slabs", slabs, stoneMat, (st) => [st.w, st.h, st.t], (st) => 0.08 + st.h / 2);
+    place("tombstones-cross-v", crosses, stoneMat, (st) => [st.w * 0.55, st.h * 1.15, st.t], (st) => 0.08 + (st.h * 1.15) / 2);
+    place("tombstones-cross-h", crosses, stoneMat, (st) => [st.w * 1.0, st.w * 0.28, st.t], (st) => 0.08 + st.h * 0.78);
+    lodGroup.userData.addChunk(chunk.cx, chunk.cz, [
+      { dist: LOD.detail + 550, object: tier },
+    ]);
+    await slice();
+  }
+  lodGroup.userData.count = stones.length;
+  return lodGroup;
 }
 
 export function buildSwimmingPools(city, terrain) {
@@ -177,13 +176,6 @@ export function buildSwimmingPools(city, terrain) {
     count++;
   }
   if (!idx.length) return null;
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-  geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  geo.computeBoundingSphere();
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.18,
@@ -193,75 +185,217 @@ export function buildSwimmingPools(city, terrain) {
     polygonOffsetFactor: -3,
     polygonOffsetUnits: -6,
   });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.name = "swimming-pools";
-  mesh.renderOrder = 4;
-  return mesh;
+  const group = makeLodGroup("swimming-pools");
+  addChunkedGeometry(group, { pos, uv, col, idx }, mat, {
+    dist: 1800, name: "swimming-pools", renderOrder: 4,
+  });
+  group.userData.count = count;
+  return group;
 }
 
 export function buildRoofOnly(city, terrain) {
   const items = city.roofOnly || [];
   if (!items.length) return null;
-  const pos=[],nor=[],col=[],idx=[];
+  const group = makeLodGroup("roof-only");
   const c = new THREE.Color();
-  let count=0;
+  let count = 0;
+
+  // Per-chunk collectors: merged roof geometry, instanced posts/benches.
+  const chunks = new Map();
+  const chunkFor = (x, z) => {
+    const k = chunkKey(x, z);
+    let ch = chunks.get(k);
+    if (!ch) {
+      ch = {
+        ...chunkCentre(x, z),
+        pos: [], nor: [], col: [], idx: [],
+        posts: [], benches: [],
+      };
+      chunks.set(k, ch);
+    }
+    return ch;
+  };
+
   for (const b of items) {
     const ring = b.p;
     if (!ring || ring.length < 6) continue;
-    if (Math.abs(ringArea(ring)) < 3) continue;
+    const area = Math.abs(ringArea(ring));
+    if (area < 3) continue;
     const tri = triangulateRing(ring);
     if (!tri) continue;
-    const base = pos.length/3;
+    const contour = tri.contour;
+    const n = contour.length;
+    let cx = 0, cz = 0;
+    for (const pt of contour) { cx += pt.x; cz += pt.y; }
+    cx /= n; cz /= n;
+    const ch = chunkFor(cx, cz);
     const mh = Number(b.mh || 3.0);
     const top = Number(b.h || (mh + 0.4));
-    const y = (p) => terrain.heightAt(p.x, p.y) + top;
-    const shade = 0.92 + hash01(count*1.7)*0.12;
+    const shade = 0.92 + hash01(count * 1.7) * 0.12;
     c.setHex(b.c || 0x9a9994).multiplyScalar(shade);
-    // top face
-    for (const pt of tri.contour) {
-      pos.push(pt.x, y(pt), pt.y);
-      nor.push(0,1,0);
-      col.push(c.r,c.g,c.b);
+
+    const base = ch.pos.length / 3;
+    for (const pt of contour) {
+      ch.pos.push(pt.x, terrain.heightAt(pt.x, pt.y) + top, pt.y);
+      ch.nor.push(0, 1, 0);
+      ch.col.push(c.r, c.g, c.b);
     }
-    for (const f of tri.faces) idx.push(base+f[0], base+f[1], base+f[2]);
-    // thin underside
-    const base2 = pos.length/3;
-    const y2 = top - 0.12;
-    for (const pt of tri.contour) {
-      pos.push(pt.x, terrain.heightAt(pt.x, pt.y) + y2, pt.y);
-      nor.push(0,-1,0);
-      col.push(c.r*0.75,c.g*0.75,c.b*0.75);
+    for (const f of tri.faces) ch.idx.push(base + f[0], base + f[1], base + f[2]);
+    const base2 = ch.pos.length / 3;
+    for (const pt of contour) {
+      ch.pos.push(pt.x, terrain.heightAt(pt.x, pt.y) + top - 0.12, pt.y);
+      ch.nor.push(0, -1, 0);
+      ch.col.push(c.r * 0.75, c.g * 0.75, c.b * 0.75);
     }
-    for (const f of tri.faces) idx.push(base2+f[0], base2+f[2], base2+f[1]);
-    // skirt/fascia
-    const n = tri.contour.length;
-    for (let i=0;i<n;i++){
-      const a=tri.contour[i], d=tri.contour[(i+1)%n];
-      const ay = terrain.heightAt(a.x,a.y)+top, dy=terrain.heightAt(d.x,d.y)+top;
-      const ay2=ay-0.12, dy2=dy-0.12;
-      const o = pos.length/3;
-      pos.push(a.x,ay,a.y, d.x,dy,d.y, d.x,dy2,d.y, a.x,ay2,a.y);
-      // outward normal approx
-      const ex=d.x-a.x, ez=d.y-a.y; const len=Math.hypot(ex,ez)||1; const nx=ez/len, nz=-ex/len;
-      for(let k=0;k<4;k++){ nor.push(nx,0,nz); col.push(c.r*0.85,c.g*0.85,c.b*0.85); }
-      idx.push(o,o+1,o+2,o,o+2,o+3);
+    for (const f of tri.faces) ch.idx.push(base2 + f[0], base2 + f[2], base2 + f[1]);
+    // Skirt/fascia.
+    for (let i = 0; i < n; i++) {
+      const a = contour[i], d = contour[(i + 1) % n];
+      const ay = terrain.heightAt(a.x, a.y) + top;
+      const dy = terrain.heightAt(d.x, d.y) + top;
+      const o = ch.pos.length / 3;
+      ch.pos.push(a.x, ay, a.y, d.x, dy, d.y, d.x, dy - 0.12, d.y, a.x, ay - 0.12, a.y);
+      const ex = d.x - a.x, ez = d.y - a.y;
+      const len = Math.hypot(ex, ez) || 1;
+      const nx = ez / len, nz = -ex / len;
+      for (let k = 0; k < 4; k++) {
+        ch.nor.push(nx, 0, nz);
+        ch.col.push(c.r * 0.85, c.g * 0.85, c.b * 0.85);
+      }
+      ch.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    }
+
+    // Support posts: at footprint corners, plus intermediate posts
+    // along long edges (platform canopies, carports) every ~6 m,
+    // inset toward the centroid. Skip very large/tall canopies where
+    // perimeter posts would look wrong (station halls etc.).
+    if (mh >= 1.8 && mh <= 7 && area <= 900) {
+      const seen = new Set();
+      const addPost = (px, pz) => {
+        const dx = cx - px, dz = cz - pz;
+        const l = Math.hypot(dx, dz) || 1;
+        const inset = Math.min(0.25, l * 0.3);
+        const qx = px + (dx / l) * inset;
+        const qz = pz + (dz / l) * inset;
+        const key = `${Math.round(qx * 2)},${Math.round(qz * 2)}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        ch.posts.push({ x: qx, y: terrain.heightAt(qx, qz), z: qz, h: mh });
+      };
+      for (let i = 0; i < n; i++) {
+        const a = contour[i], d = contour[(i + 1) % n];
+        addPost(a.x, a.y);
+        const edgeLen = Math.hypot(d.x - a.x, d.y - a.y);
+        const mids = Math.floor(edgeLen / 6);
+        for (let m = 1; m <= mids; m++) {
+          const t = m / (mids + 1);
+          addPost(a.x + (d.x - a.x) * t, a.y + (d.y - a.y) * t);
+        }
+      }
+      // Bench along the longest edge for waiting/picnic shelters.
+      const st = String(b.st || "").toLowerCase();
+      if (st.includes("public_transport") || st.includes("picnic") || st.includes("platform")) {
+        let best = null;
+        for (let i = 0; i < n; i++) {
+          const a = contour[i], d = contour[(i + 1) % n];
+          const len = Math.hypot(d.x - a.x, d.y - a.y);
+          if (!best || len > best.len) best = { a, d, len };
+        }
+        if (best && best.len >= 2) {
+          const mx = (best.a.x + best.d.x) / 2, mz = (best.a.y + best.d.y) / 2;
+          const dx = cx - mx, dz = cz - mz;
+          const l = Math.hypot(dx, dz) || 1;
+          const bx = mx + (dx / l) * 0.55, bz = mz + (dz / l) * 0.55;
+          ch.benches.push({
+            x: bx, y: terrain.heightAt(bx, bz), z: bz,
+            rot: Math.atan2(-(best.d.y - best.a.y), best.d.x - best.a.x),
+            len: Math.min(4, best.len * 0.7),
+          });
+        }
+      }
     }
     count++;
   }
-  if(!idx.length) return null;
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor,3));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(col,3));
-  geo.setIndex(idx);
-  geo.computeBoundingSphere();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors:true, roughness:0.88, metalness:0.05, side:THREE.DoubleSide });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  mesh.name = 'roof-only';
-  return mesh;
+  if (!count) return null;
+
+  const roofMat = new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.88, metalness: 0.05, side: THREE.DoubleSide,
+  });
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x4a5054, roughness: 0.6, metalness: 0.4 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x8a6544, roughness: 0.9, metalness: 0.02 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x33383c, roughness: 0.7, metalness: 0.3 });
+  const postGeo = new THREE.BoxGeometry(0.11, 1, 0.11);
+  postGeo.translate(0, 0.5, 0);
+  const seatGeo = new THREE.BoxGeometry(1, 0.07, 0.42);
+  const supportGeo = new THREE.BoxGeometry(0.07, 0.46, 0.38);
+  const dummy = new THREE.Object3D();
+
+  for (const ch of chunks.values()) {
+    const far = new THREE.Group();
+    const near = new THREE.Group();
+    if (ch.idx.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(ch.pos, 3));
+      geo.setAttribute("normal", new THREE.Float32BufferAttribute(ch.nor, 3));
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(ch.col, 3));
+      geo.setIndex(ch.idx);
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, roofMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.name = "roof-only";
+      far.add(mesh);
+    }
+    if (ch.posts.length) {
+      const postMesh = new THREE.InstancedMesh(postGeo, postMat, ch.posts.length);
+      postMesh.name = "roofPosts";
+      postMesh.castShadow = true;
+      postMesh.receiveShadow = true;
+      ch.posts.forEach((pt, i) => {
+        dummy.position.set(pt.x, pt.y - 0.2, pt.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, pt.h + 0.2, 1);
+        dummy.updateMatrix();
+        postMesh.setMatrixAt(i, dummy.matrix);
+      });
+      postMesh.instanceMatrix.needsUpdate = true;
+      postMesh.computeBoundingSphere();
+      far.add(postMesh);
+    }
+    if (ch.benches.length) {
+      const seats = new THREE.InstancedMesh(seatGeo, woodMat, ch.benches.length);
+      const supports = new THREE.InstancedMesh(supportGeo, darkMat, ch.benches.length * 2);
+      seats.name = "roofBenches";
+      seats.castShadow = supports.castShadow = true;
+      seats.receiveShadow = supports.receiveShadow = true;
+      ch.benches.forEach((b, i) => {
+        dummy.position.set(b.x, b.y + 0.47, b.z);
+        dummy.rotation.set(0, b.rot, 0);
+        dummy.scale.set(b.len, 1, 1);
+        dummy.updateMatrix();
+        seats.setMatrixAt(i, dummy.matrix);
+        const c = Math.cos(b.rot), sn = Math.sin(b.rot);
+        [-1, 1].forEach((side, j) => {
+          const ox = side * (b.len / 2 - 0.2);
+          dummy.position.set(b.x + c * ox, b.y + 0.23, b.z - sn * ox);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          supports.setMatrixAt(i * 2 + j, dummy.matrix);
+        });
+      });
+      seats.instanceMatrix.needsUpdate = true;
+      supports.instanceMatrix.needsUpdate = true;
+      seats.computeBoundingSphere();
+      supports.computeBoundingSphere();
+      near.add(seats, supports);
+    }
+    group.userData.addChunk(ch.cx, ch.cz, [
+      { dist: LOD.structure, object: far },
+      { dist: LOD.detail + 220, object: near },
+    ]);
+  }
+  group.userData.count = count;
+  return group;
 }
 
 export function buildStadiums(city, terrain) {

@@ -5,13 +5,14 @@ import { ringArea, hash01 } from "../geo.js";
 import { makeParkingTexture, makePathTexture, makePathBump } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
+import { makeLodGroup, addChunkedGeometry, LOD } from "./lod.js";
 
 // ------------------------------------------------------------------ parking lots & paved squares
 
 const STALL_W = 2.7;   // metres per parking bay (texture tile width)
 const PARK_TILE = 12.2; // bay 5.2 m + drive aisle 7.0 m (texture tile height)
 
-export async function surfaceMesh(items, terrain, yOff, uvFn, mat, name) {
+export async function surfaceMesh(items, terrain, yOff, uvFn, mat, name, opts = {}) {
   const slice = createTimeSlicer();
   const pos = [], uv = [], col = [], idx = [];
   const c = new THREE.Color();
@@ -83,6 +84,15 @@ export async function surfaceMesh(items, terrain, yOff, uvFn, mat, name) {
   }
   if (!idx.length) return null;
 
+  // Chunked into the caller's LOD group when given (frustum + distance
+  // culling per 512 m chunk); otherwise one merged mesh.
+  if (opts.lodGroup) {
+    addChunkedGeometry(opts.lodGroup, { pos, uv, col, idx }, mat, {
+      cell: 512, dist: opts.dist ?? LOD.paved, name,
+      renderOrder: opts.renderOrder || 0,
+    });
+    return opts.lodGroup;
+  }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
@@ -98,8 +108,7 @@ export async function surfaceMesh(items, terrain, yOff, uvFn, mat, name) {
 
 /** Parking lots (marked bays) and paved pedestrian squares draped on the terrain. */
 export async function buildSurfaces(city, terrain, anisotropy = 8) {
-  const group = new THREE.Group();
-  group.name = "surfaces";
+  const group = makeLodGroup("surfaces", 512);
 
   const surfMat = (map, bumpMap = null) => new THREE.MeshStandardMaterial({
     map,
@@ -115,28 +124,28 @@ export async function buildSurfaces(city, terrain, anisotropy = 8) {
   });
 
   if (city.parkings && city.parkings.length) {
-    const mesh = await surfaceMesh(
+    await surfaceMesh(
       city.parkings, terrain, 0.2,
       (x, z, lot) => {
         const a = lot.a || 0, ca = Math.cos(a), sa = Math.sin(a);
         return [(x * ca + z * sa) / STALL_W, (-x * sa + z * ca) / PARK_TILE];
       },
       surfMat(makeParkingTexture(anisotropy)),
-      "parkings"
+      "parkings",
+      { lodGroup: group, dist: LOD.paved }
     );
-    if (mesh) group.add(mesh);
   }
 
   if (city.paved && city.paved.length) {
     // pedestrian squares are highway=pedestrian area=yes: same sett paving
     // as the pedestrian ribbons
-    const mesh = await surfaceMesh(
+    await surfaceMesh(
       city.paved, terrain, 0.2,
       (x, z) => [x / 3, z / 3],
       surfMat(makePathTexture(anisotropy, "cobble"), makePathBump(anisotropy, "cobble")),
-      "plazas"
+      "plazas",
+      { lodGroup: group, dist: LOD.paved }
     );
-    if (mesh) group.add(mesh);
   }
 
   return group.children.length ? group : null;

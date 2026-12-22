@@ -7,6 +7,7 @@ import { BAKED_GREEN_TYPES } from "../terrain.js";
 import { makeGrassTexture, makePavingTexture, makePavingBump } from "../textures/index.js";
 import { triangulateRing } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
+import { makeLodGroup, addChunkedGeometry, LOD } from "./lod.js";
 
 const OVERLAY_GREEN = {
   grass: 0x9bb48a,
@@ -135,18 +136,10 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
     if (isPitch) pitchCount++; else if (isCemetery) cemCount++; else if (isQuarry) quarryCount++; else count++;
   }
 
-  const group = new THREE.Group();
-  group.name = "greens";
+  const group = makeLodGroup("greens", 512);
 
   if (idx.length) {
     await slice();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-    geo.setIndex(idx);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
       map: await makeGrassTexture(anisotropy),
       vertexColors: true,
@@ -157,22 +150,13 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4,
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    mesh.renderOrder = 2;
-    mesh.name = "parks";
-    group.add(mesh);
+    addChunkedGeometry(group, { pos, uv, col, idx }, mat, {
+      cell: 512, dist: LOD.ground, name: "parks", renderOrder: 2,
+    });
   }
 
   if (cemIdx.length) {
     await slice();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(cemPos, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(cemUv, 2));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(cemCol, 3));
-    geo.setIndex(cemIdx);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
       map: makePavingTexture(anisotropy),
       bumpMap: makePavingBump(anisotropy),
@@ -185,21 +169,13 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    mesh.name = "cemeteries";
-    group.add(mesh);
+    addChunkedGeometry(group,
+      { pos: cemPos, uv: cemUv, col: cemCol, idx: cemIdx }, mat,
+      { cell: 512, dist: 3200, name: "cemeteries" });
   }
 
   if (pitchIdx.length) {
     await slice();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pitchPos, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(pitchUv, 2));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(pitchCol, 3));
-    geo.setIndex(pitchIdx);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 1.0,
@@ -209,22 +185,13 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
       polygonOffsetFactor: -4,
       polygonOffsetUnits: -8,
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    mesh.renderOrder = 5;
-    mesh.name = "pitches";
-    group.add(mesh);
+    addChunkedGeometry(group,
+      { pos: pitchPos, uv: pitchUv, col: pitchCol, idx: pitchIdx }, mat,
+      { cell: 512, dist: LOD.ground, name: "pitches", renderOrder: 5 });
   }
 
   if (quarryIdx.length) {
     await slice();
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(quarryPos, 3));
-    geo.setAttribute("uv", new THREE.Float32BufferAttribute(quarryUv, 2));
-    geo.setAttribute("color", new THREE.Float32BufferAttribute(quarryCol, 3));
-    geo.setIndex(quarryIdx);
-    geo.computeVertexNormals();
-    geo.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({
       map: makePavingTexture(anisotropy),
       bumpMap: makePavingBump(anisotropy),
@@ -237,10 +204,9 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -2,
     });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    mesh.name = "quarries";
-    group.add(mesh);
+    addChunkedGeometry(group,
+      { pos: quarryPos, uv: quarryUv, col: quarryCol, idx: quarryIdx }, mat,
+      { cell: 512, dist: LOD.ground, name: "quarries" });
   }
 
   return group.children.length ? group : null;

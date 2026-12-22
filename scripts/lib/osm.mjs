@@ -63,6 +63,7 @@ function wantsWay(t) {
     t.amenity === "university" ||
     t.amenity === "school" ||
     t.amenity === "bus_station" ||
+    t.amenity === "shelter" ||
     t.amenity === "fountain"
   )
     return true;
@@ -185,6 +186,7 @@ function parsePbf() {
                 name: it.tags.name || "",
                 shelter: it.tags.shelter === "yes",
                 bench: it.tags.bench === "yes",
+                bin: it.tags.bin === "yes",
               });
             }
             if (it.tags && it.tags.amenity === "fountain") {
@@ -213,6 +215,10 @@ function parsePbf() {
                 lon: it.lon,
                 type: it.tags.shelter_type || "",
                 name: it.tags.name || "",
+                capacity: it.tags.capacity || null,
+                bench: it.tags.bench ? it.tags.bench === "yes" : null,
+                bin: it.tags.bin === "yes",
+                direction: it.tags.direction || null,
               });
             }
             if (
@@ -251,6 +257,10 @@ function parsePbf() {
                 lat: it.lat,
                 lon: it.lon,
                 kind: it.tags.power,
+                height: it.tags.height || null,
+                design: it.tags.design || it.tags["tower:construction"] || "",
+                material: it.tags.material || "",
+                circuits: it.tags.circuits || null,
               });
             }
             if (it.tags && it.tags.man_made === "chimney") {
