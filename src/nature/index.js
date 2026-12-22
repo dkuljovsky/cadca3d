@@ -27,3 +27,4 @@ export {
   buildFences,
 } from "./streetFurniture.js";
 export { buildStreetLights } from "./streetLights.js";
+export { buildPowerLines } from "./powerLines.js";

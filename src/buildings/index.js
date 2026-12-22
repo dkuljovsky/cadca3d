@@ -20,7 +20,7 @@ const METAL_ROOF_MATS = new Set(["metal", "metal_sheet", "sheet_metal", "tin", "
 
 export async function buildBuildings(city, terrain, anisotropy = 8) {
   const slice = createTimeSlicer();
-  const WALL_STYLES = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government"];
+  const WALL_STYLES = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government", "office"];
   // Walls and roofs are bucketed into spatial chunks instead of a few
   // city-wide meshes: merged geometry can never be culled, so the whole town
   // used to be vertex-processed (and re-drawn into the shadow map) every
@@ -91,9 +91,12 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
     const vTop = shownFloors / FLOORS_PER_TILE;
 
     col.setHex(b.c);
-    if (b.lm && (b.lm.t === "church" || b.lm.t === "chapel" || b.lm.t === "historic" || b.lm.t === "townhall")) {
+    if (b.lm && (b.lm.t === "church" || b.lm.t === "historic" || b.lm.t === "townhall")) {
       // stone / plaster look for notable masonry landmarks
       col.lerp(new THREE.Color(0xd8d2c6), b.lm.t === "townhall" ? 0.25 : 0.45);
+    } else if (b.lm && b.lm.t === "chapel") {
+      // chapels: lighter warm plaster, distinct from large stone churches
+      col.lerp(new THREE.Color(0xf2ead8), 0.55);
     } else if (b.lm && b.lm.t === "cultural") {
       // signature civic/cultural building: clean light plaster with slight warmth
       col.lerp(new THREE.Color(0xf0ebe2), 0.55);
@@ -185,7 +188,7 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
       const nx = dz / len, nz = -dx / len; // outward normal for CCW ring
       const u0 = cum / U_TILE, u1 = (cum + len) / U_TILE;
       cum += len;
-      if (facadeStyle === "apartment" || facadeStyle === "retail" || facadeStyle === "commercial") {
+      if (facadeStyle === "apartment" || facadeStyle === "retail" || facadeStyle === "commercial" || facadeStyle === "office") {
         wallEdges.push({ ax, az, bx, bz, len, nx, nz });
       }
 
@@ -288,7 +291,8 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
         else if (k === "shelter") base = 0xb0ada3;
         else base = 0xb0a59b;
       }
-      if (b.lm && (b.lm.t === "church" || b.lm.t === "chapel")) base = 0xb77b68;
+      if (b.lm && b.lm.t === "church") base = 0xb77b68;
+      if (b.lm && b.lm.t === "chapel") base = 0x9a8a7a;
       if (b.lm && b.lm.t === "cultural") base = 0xa3a4a5;
       setRoofHex(base);
     }
@@ -347,7 +351,7 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
     }
 
     // ---- facade extras: apartment balconies / shop awnings on the longest street-facing wall
-    if (wallEdges.length && (facadeStyle === "apartment" || facadeStyle === "retail" || facadeStyle === "commercial")) {
+    if (wallEdges.length && (facadeStyle === "apartment" || facadeStyle === "retail" || facadeStyle === "commercial" || facadeStyle === "office")) {
       let best = wallEdges[0];
       for (const e of wallEdges) if (e.len > best.len) best = e;
       if (best.len >= 5.5) {

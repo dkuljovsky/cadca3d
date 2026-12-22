@@ -285,6 +285,7 @@ export function pickRoofShape(b, rectangularity, area) {
     return "gabled";
   }
   if (k === "church") return "gabled";
+  if (k === "chapel") return "gabled";
   // default
   if (area < 90) return "gabled";
   if (area < 220 && rectangularity > 0.7) return "hipped";

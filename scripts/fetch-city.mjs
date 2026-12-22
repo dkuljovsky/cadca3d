@@ -1,8 +1,8 @@
-// Builds the Čadca dataset from OpenStreetMap + LiDAR elevation:
-//   1. downloads the Žilina-region OSM extract (.pbf) if not cached
-//   2. streams it and keeps only the tags/ways we render inside the Čadca bbox
+﻿// Builds the ÄŒadca dataset from OpenStreetMap + LiDAR elevation:
+//   1. downloads the Å½ilina-region OSM extract (.pbf) if not cached
+//   2. streams it and keeps only the tags/ways we render inside the ÄŒadca bbox
 //   3. projects everything to local metres, simplifies and rounds
-//   4. samples the ÚGKK SR DMR 5.0 LiDAR terrain (WCS, cached 5 m mosaic)
+//   4. samples the ÃšGKK SR DMR 5.0 LiDAR terrain (WCS, cached 5 m mosaic)
 //   5. writes compact files into public/data/
 //
 //   npm run fetch
@@ -46,12 +46,12 @@ async function main() {
   const stepZ = (z1 - z0) / (NZ - 1);
 
   // ---- feature layers from the OSM extract
-  const { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials } =
+  const { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles } =
     buildNodeLayers(osm);
   const {
     buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban,
     treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly,
-    busStationAreas, fences, skipped,
+    busStationAreas, fences, powerLines, skipped,
   } = buildOsmLayers(osm.elements);
 
   const bridgeWays =
@@ -61,8 +61,9 @@ async function main() {
   );
   const urbanArea = urban.reduce((a, p) => a + Math.abs(ringArea(p)), 0);
   log(
-    `parkings ${parkings.length}, paved areas ${paved.length}, urban areas ${urban.length} (${(urbanArea / 1e6).toFixed(2)} km²), bridge ways ${bridgeWays}`,
+    `parkings ${parkings.length}, paved areas ${paved.length}, urban areas ${urban.length} (${(urbanArea / 1e6).toFixed(2)} kmÂ²), bridge ways ${bridgeWays}`,
   );
+  log(`power: ${powerPoles.length} poles/towers, ${powerLines.length} line ways`);
 
   const grid = new Float32Array(NX * NZ);
   let minH = Infinity,
@@ -80,7 +81,7 @@ async function main() {
     }
   }
   log(
-    `terrain grid ${NX}×${NZ} from DMR 5.0 (${stepX.toFixed(1)}×${stepZ.toFixed(1)} m), elevation ${minH.toFixed(0)}–${maxH.toFixed(0)} m`,
+    `terrain grid ${NX}Ã—${NZ} from DMR 5.0 (${stepX.toFixed(1)}Ã—${stepZ.toFixed(1)} m), elevation ${minH.toFixed(0)}â€“${maxH.toFixed(0)} m`,
   );
 
   const sculptStats = sculptTerrain(grid, { roads, rails, waters, waterLines, x0, z0, stepX, stepZ });
@@ -91,7 +92,7 @@ async function main() {
     if (grid[i] > maxH) maxH = grid[i];
   }
   log(
-    `sculpted terrain: ${sculptStats.graded} graded road nodes, ${sculptStats.carved} carved channel nodes (up to ${sculptStats.deepest} m deep); final elevation ${minH.toFixed(0)}–${maxH.toFixed(0)} m`,
+    `sculpted terrain: ${sculptStats.graded} graded road nodes, ${sculptStats.carved} carved channel nodes (up to ${sculptStats.deepest} m deep); final elevation ${minH.toFixed(0)}â€“${maxH.toFixed(0)} m`,
   );
 
   const scale = 0.1;
@@ -149,6 +150,8 @@ async function main() {
     runningTracks,
     swimmingPools,
     memorials,
+    powerPoles,
+    powerLines,
   });
   log(
     `city.json: ${buildings.length} buildings, ${roads.length} roads, ${rails.length} rails, ` +

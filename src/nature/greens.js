@@ -16,6 +16,7 @@ const OVERLAY_GREEN = {
   orchard: 0xa6b98c,
   garden: 0x9cb58c,
   stadium: 0xa0af9c,
+  allotments: 0x7fa35f,
 };
 
 export async function buildGreens(city, terrain, anisotropy = 8) {

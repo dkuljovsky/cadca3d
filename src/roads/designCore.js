@@ -18,7 +18,7 @@ const W_TIE = 120; // junction / anchor tie weight
 const TIE_R = 3.0; // an end this close to another road is a junction
 const BED = 0.0;
 const FINE_S = 3; // road-refined terrain cells are split S x S
-const BED_T = 0.45; // terrain is graded this far below the designed road base (the ribbon sits on top)
+const BED_T = -0.08; // terrain is graded to design + 0.08: just under the drawn surface (design + yOff 0.16..0.22), so no skirt/pedestal on flat ground
 
 const GROUPS = {
   // lambda (curvature) is 1; wt is the pull towards the existing terrain; g is the grade limit
@@ -387,7 +387,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   // every ~1.5 m) is sampled; wherever the bilinear terrain is above the designed surface the four
   // surrounding grid nodes are pushed down by the minimum-norm amount (projection), repeated until
   // all samples are satisfied. Last pass is a plain min-cap, so the result is always clip-free.
-  const CAP_CLEAR = 0.15;
+  const CAP_CLEAR = -0.08; // terrain may reach design + 0.08 (ribbon is drawn at design + 0.16..0.22)
   const sCell = [], sFx = [], sFz = [], sY = [];
   for (const w of ways) {
     const hwR = w.w / 2 + 0.4;

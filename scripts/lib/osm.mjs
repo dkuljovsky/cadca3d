@@ -7,7 +7,7 @@ import parseOSM from "osm-pbf-parser";
 import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 27; // bump when the parsed-extract shape changes
+const CACHE_V = 28; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -18,7 +18,7 @@ export const LANDUSE_GREEN = {
   cemetery: "cemetery",
   orchard: "orchard",
   vineyard: "orchard",
-  allotments: "orchard",
+  allotments: "allotments",
   farmland: "farmland",
   grassland: "grass",
   flowerbed: "garden",
@@ -99,6 +99,7 @@ function wantsWay(t) {
     )
   )
     return true;
+  if (t.power === "line" || t.power === "minor_line" || t.power === "cable") return true;
   return false;
 }
 
@@ -134,6 +135,7 @@ function parsePbf() {
     const crossingNodes = [];
     const shelterNodes = [];
     const memorialNodes = [];
+    const powerNodes = [];
     const stream = fs.createReadStream(PBF_FILE).pipe(parseOSM());
     stream.on("data", (items) => {
       for (const it of items) {
@@ -216,6 +218,19 @@ function parsePbf() {
                 name: it.tags.name || "",
                 kind: it.tags.historic,
                 memorial: it.tags.memorial || "",
+              });
+            }
+            if (
+              it.tags &&
+              (it.tags.power === "pole" ||
+                it.tags.power === "tower" ||
+                it.tags.power === "portal" ||
+                it.tags.power === "terminal")
+            ) {
+              powerNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                kind: it.tags.power,
               });
             }
           }
@@ -461,7 +476,7 @@ function parsePbf() {
       }
 
       log(
-        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials`,
+        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials, ${powerNodes.length} power nodes`,
       );
       resolve({
         elements,
@@ -473,6 +488,7 @@ function parsePbf() {
         crossingNodes,
         shelterNodes,
         memorialNodes,
+        powerNodes,
       });
     });
     stream.on("error", reject);

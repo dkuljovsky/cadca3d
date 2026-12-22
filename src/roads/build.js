@@ -88,7 +88,12 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   const ballast = { pos: [], uv: [], idx: [] };
   const steel = { pos: [], uv: [], idx: [] };
   const concrete = { pos: [], idx: [] };
-  const skirt = { pos: [], uv: [], idx: [], col: [] };
+  const skirt = { pos: [], uv: [], idx: [], col: [] }; // roads/rails: terrain-colored
+  const skirtPath = { pos: [], uv: [], idx: [] };
+  const skirtPathGravel = { pos: [], uv: [], idx: [] };
+  const skirtPathDirt = { pos: [], uv: [], idx: [] };
+  const skirtPathSoft = { pos: [], uv: [], idx: [] };
+  const skirtPathCobble = { pos: [], uv: [], idx: [] };
   const deckSegs = [];
   const groundSegs = [];
   const classes = city.meta.roadClasses;
@@ -360,6 +365,17 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       : isService
         ? serviceBucket(marking)
         : roadBucket(surface, marking);
+    const skirtOut = isPath
+      ? cls.name === "pedestrian"
+        ? skirtPathCobble
+        : trackGrade === 2
+          ? skirtPathGravel
+          : trackGrade === 5
+            ? skirtPathSoft
+            : trackGrade >= 3
+              ? skirtPathDirt
+              : skirtPath
+      : skirt;
     const bd = decks.get(idx);
     // footways / paths / cycleways mapped inside a road's width are pushed
     // out to its side (see offsetFromRoad above)
@@ -431,7 +447,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       }
       const drawGround = (pp, lv = null) =>
         dprof && pp.length === r.p.length
-          ? addRibbon(out, pp, width, 0, isPath ? 3 : 12, terrain, 0, (i) => dprof(dArc[i]) + yOff, 0, false, groundSegs, width / 2, skirt, null)
+          ? addRibbon(out, pp, width, 0, isPath ? 3 : 12, terrain, 0, (i) => dprof(dArc[i]) + yOff, 0, false, groundSegs, width / 2, skirtOut, null)
           : addRibbon(
               out,
               pp,
@@ -445,7 +461,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
               isMotorway,
               groundSegs,
               width / 2,
-              skirt,
+              skirtOut,
               lv,
             );
       const rp = decks.ramps.get(idx);
@@ -468,7 +484,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
             true, // taller embankment skirts on the approach to a lifted deck
             groundSegs,
             width / 2,
-            skirt,
+            skirtOut,
           );
         }
         const [g0, g1] = rp.from === 0 ? [b, m - 1] : [0, a];
@@ -634,6 +650,28 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   await addPathMesh(pathDirt, "dirt", "roads-paths-dirt");
   await addPathMesh(pathSoft, "soft", "roads-paths-soft");
   await addPathMesh(pathCobble, "cobble", "roads-paths-cobble");
+  const addPathSkirtMesh = async (buf, variant, name) => {
+    if (!buf.idx.length) return null;
+    await slice();
+    const mat = new THREE.MeshStandardMaterial({
+      map: makePathTexture(anisotropy, variant),
+      bumpMap: makePathBump(anisotropy, variant),
+      bumpScale: 0.7,
+      roughness: 0.97,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(ribbonGeometry(buf), mat);
+    mesh.receiveShadow = true;
+    mesh.name = name;
+    group.add(mesh);
+    return mesh;
+  };
+  await addPathSkirtMesh(skirtPath, "default", "roads-paths-skirt");
+  await addPathSkirtMesh(skirtPathGravel, "gravel", "roads-paths-gravel-skirt");
+  await addPathSkirtMesh(skirtPathDirt, "dirt", "roads-paths-dirt-skirt");
+  await addPathSkirtMesh(skirtPathSoft, "soft", "roads-paths-soft-skirt");
+  await addPathSkirtMesh(skirtPathCobble, "cobble", "roads-paths-cobble-skirt");
   console.info(
     `[roads] path quads: concrete=${paths.idx.length / 6} gravel=${pathGravel.idx.length / 6} ` +
       `dirt=${pathDirt.idx.length / 6} soft=${pathSoft.idx.length / 6} cobble=${pathCobble.idx.length / 6}`,

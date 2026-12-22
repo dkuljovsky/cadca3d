@@ -1277,6 +1277,87 @@ function makeFacadeTextures(styleOrAnisotropy = 8, maybeAnisotropy = 8) {
   }
 
 ﻿  // -------------------------------------------------------------- government
+  // ---------------------------------------------------------------- office
+  // Modern office curtain wall: cool horizontal spandrel bands, wide glass
+  // panels with slim mullions, and a glazed lobby entrance on the ground floor.
+  if (style === "office") {
+    // horizontal spandrel bands and floor lines
+    for (let r = 0; r <= N; r++) {
+      const y = r * CELL;
+      ctx.fillStyle = "rgba(70, 90, 110, 0.10)";
+      ctx.fillRect(0, y, S, 8);
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      ctx.fillRect(0, y + 8, S, 2);
+      bctx.fillStyle = "#8a8a8a";
+      bctx.fillRect(0, y, S, 2);
+    }
+    // vertical mullion rhythm
+    for (let q = 0; q <= N; q++) {
+      const x = q * CELL;
+      ctx.fillStyle = "rgba(120, 135, 150, 0.16)";
+      ctx.fillRect(x + 18, 0, 4, S);
+      ctx.fillStyle = "rgba(120, 135, 150, 0.16)";
+      ctx.fillRect(x + CELL - 22, 0, 4, S);
+      bctx.fillStyle = "#969696";
+      bctx.fillRect(x + 18, 0, 3, S);
+      bctx.fillRect(x + CELL - 22, 0, 3, S);
+    }
+    for (let r = 0; r < N; r++) {
+      for (let q = 0; q < N; q++) {
+        const x = q * CELL, y = r * CELL;
+        const ground = r === N - 1;
+        if (ground && q === 1) {
+          // glazed lobby entrance
+          ctx.fillStyle = "#d7dde2";
+          ctx.fillRect(x + 16, y + 16, CELL - 32, CELL - 20);
+          bctx.fillStyle = "#d0d0d0";
+          bctx.fillRect(x + 16, y + 16, CELL - 32, CELL - 20);
+          drawDoor(ctx, bctx, ectx, gctx, x + 44, y + 34, 40, 80, {
+            frame: "#bfc9d2", surround: "#d5dde3", wood: "#5a6a78",
+            panels: 1, transom: true, arch: false, lit: true,
+          });
+          for (const wx of [x + 20, x + 90]) {
+            drawWindow(ctx, bctx, ectx, gctx, wx, y + 34, 18, 80, {
+              lit: true, cols: 1, rows: 2,
+              frame: "#c8d2da", surround: "#d6dde3",
+              glassTop: "#b7d3e8", glassMid: "#7ea7c6", glassBot: "#4f7390",
+              blind: false, curtain: false, handle: "#8a959d", frameScale: 0.7,
+            });
+          }
+          continue;
+        }
+        const wx = x + 24;
+        const wy = y + 22;
+        const ww = CELL - 48;
+        const wh = ground ? 58 : 72;
+        const lit = ((r * 7 + q * 3) % 9) < 3;
+        // spandrel panel below window
+        ctx.fillStyle = ground ? "#cfd6dc" : "#b8c4ce";
+        ctx.fillRect(wx - 4, wy + wh + 2, ww + 8, CELL - (wy - y) - wh - 10);
+        bctx.fillStyle = "#a8a8a8";
+        bctx.fillRect(wx - 4, wy + wh + 2, ww + 8, CELL - (wy - y) - wh - 10);
+        drawWindow(ctx, bctx, ectx, gctx, wx, wy, ww, wh, {
+          lit,
+          cols: 3,
+          rows: 2,
+          frame: "#c9d3db",
+          surround: "#d7dfe5",
+          glassTop: "#b8d6eb",
+          glassMid: "#7daaca",
+          glassBot: "#4f7593",
+          blind: !lit && ((r + q) % 4) === 0,
+          curtain: lit && ((r + q) % 5) === 0,
+          handle: "#8a959d",
+          frameScale: 0.65,
+        });
+      }
+    }
+    drawCornice(ctx, bctx, S, 0, 14);
+    drawPlinth(ctx, bctx, S, { h: 28, color: "#bfc7cd", joints: 64 });
+    return pack();
+  }
+
+  // -------------------------------------------------------------- government
   // Monumental civic facade: limestone ashlar, giant pilasters, tall stone
   // framed windows, and a central portico entrance on the ground floor.
   if (style === "government") {
@@ -1572,7 +1653,7 @@ function makeFacadeTextures(styleOrAnisotropy = 8, maybeAnisotropy = 8) {
 
 /** Prebuild the small set of facade styles used by buildings. */
 export function makeFacadeSet(anisotropy = 8) {
-  const styles = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government"];
+  const styles = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government", "office"];
   const out = {};
   for (const s of styles) out[s] = makeFacadeTextures(s, anisotropy);
   return out;
@@ -1588,7 +1669,7 @@ export function facadeStyleForBuilding(b) {
     case "house": case "detached": case "residential": case "hut": case "cabin": return "residential";
     case "retail": return "retail";
     case "mall": return "mall";
-    case "office": return "government";
+    case "office": return "office";
     case "commercial": case "civic": case "hospital": case "school": case "university": case "hotel": case "transportation": case "public": return "commercial";
     case "industrial": case "warehouse": case "manufacture": case "farm": case "barn": return "industrial";
     case "garage": case "garages": return "garage";

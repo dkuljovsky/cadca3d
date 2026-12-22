@@ -516,10 +516,12 @@ export function addRibbon(
         c[k*3+2]*w0 + c[(k+1)*3+2]*w1 + c[(k+nxg)*3+2]*w2 + c[(k+nxg+1)*3+2]*w3,
       ];
     };
-    const pushSkirtQuad = (a,b,fb,fa) => {
+    const pushSkirtQuad = (a, b, fb, fa, v0, v1) => {
       const o = skirtOut.pos.length / 3;
       skirtOut.pos.push(a[0],a[1],a[2], b[0],b[1],b[2], fb[0],fb[1],fb[2], fa[0],fa[1],fa[2]);
-      skirtOut.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+      const ha = Math.hypot(a[0]-fa[0], a[1]-fa[1], a[2]-fa[2]) / (texLen || 3);
+      const hb = Math.hypot(b[0]-fb[0], b[1]-fb[1], b[2]-fb[2]) / (texLen || 3);
+      skirtOut.uv.push(v0, 0, v1, 0, v1, hb, v0, ha);
       if (skirtOut.col) {
         // top edge slightly darker/earthy, bottom matches underlying terrain
         const ca = sampleColor(a[0], a[2]);
@@ -553,9 +555,13 @@ export function addRibbon(
       }
       return [top[0] + ox * run, Math.min(gy, top[1] - 0.05), top[2] + oz * run];
     };
+    let cumS = 0;
     for (let i = 0; i < n - 1; i++) {
+      const segLen = Math.hypot(p[(i + 1) * 2] - p[i * 2], p[(i + 1) * 2 + 1] - p[i * 2 + 1]);
+      const v0 = cumS / (texLen || 3);
+      const v1 = (cumS + segLen) / (texLen || 3);
       // Avoid skirts right at road ends where junction connections happen.
-      if (i < 1 || i > n - 3) continue;
+      if (i < 1 || i > n - 3) { cumS += segLen; continue; }
       const a = skirtL[i],
         b = skirtL[i + 1];
       const ga = terrain.heightAt(a[0], a[2]) - 0.2;
@@ -563,7 +569,7 @@ export function addRibbon(
       if (a[1] - ga > 0.45 || b[1] - gb > 0.45) {
         const fa = foot(a, skirtR[i]),
           fb = foot(b, skirtR[i + 1]);
-        pushSkirtQuad(a, b, fb, fa);
+        pushSkirtQuad(a, b, fb, fa, v0, v1);
       }
       const c = skirtR[i],
         d = skirtR[i + 1];
@@ -572,8 +578,9 @@ export function addRibbon(
       if (c[1] - gc > 0.45 || d[1] - gd > 0.45) {
         const fc = foot(c, skirtL[i]),
           fd = foot(d, skirtL[i + 1]);
-        pushSkirtQuad(d, c, fc, fd);
+        pushSkirtQuad(d, c, fc, fd, v0, v1);
       }
+      cumS += segLen;
     }
   }
 }

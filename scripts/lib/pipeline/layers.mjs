@@ -45,12 +45,15 @@ export function buildNodeLayers(osm) {
   const memorials = (osm.memorialNodes || [])
     .map((n) => ({ ...nodeAt(n), n: n.name || "", k: n.kind || "memorial", m: n.memorial || "" }))
     .filter(inBounds);
+  const powerPoles = (osm.powerNodes || [])
+    .map((n) => ({ ...nodeAt(n), k: n.kind === "tower" ? "tower" : n.kind === "portal" ? "portal" : "pole" }))
+    .filter(inBounds);
   fs.writeFileSync(
     path.join(OUT_DIR, "memorials.json"),
     JSON.stringify(memorials),
   );
   log(`memorials: ${memorials.length} exported -> memorials.json`);
-  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials };
+  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles };
 }
 
 export function buildOsmLayers(elements) {
@@ -71,13 +74,14 @@ export function buildOsmLayers(elements) {
   const roofOnly = []; // building=roof structures (roof without walls)
   const busStationAreas = []; // amenity=bus_station ground areas
   const fences = []; // barrier=fence lines
+  const powerLines = []; // overhead power lines
 
   // linear features are clipped a little inside the terrain mesh so nothing
   // floats past the edge of the world
   const CLIP = { minX: T_X0 + 10, maxX: T_X1 - 10, minZ: T_Z0 + 10, maxZ: T_Z1 - 10 };
 
   // helper: generate simplified, clipped, rounded road/rail/stream polylines
-  const addLines = (el, list, extra = null) => {
+  const addLines = (el, list, extra = null, simplifyTol = 0.8) => {
     for (const run of polylinesFromWay(el)) {
       const flat = [];
       for (const p of run) {
@@ -86,7 +90,7 @@ export function buildOsmLayers(elements) {
       }
       const clipped = clipFlat(flat, CLIP);
       if (!clipped) continue;
-      const s = simplifyFlat(clipped, 0.8);
+      const s = simplifyTol > 0 ? simplifyFlat(clipped, simplifyTol) : clipped;
       if (s.length < 4) continue;
       list.push({ ...extra, p: s.map((v) => Math.round(v * 10) / 10) });
     }
@@ -299,6 +303,13 @@ export function buildOsmLayers(elements) {
       const roof = roofInfo(t);
       if (roof) rec.roof = roof;
       buildings.push(rec);
+      continue;
+    }
+
+    // ---- power lines (overhead)
+    if (t.power === "line" || t.power === "minor_line" || t.power === "cable") {
+      // no simplification: keep vertices aligned with pole/tower nodes
+      addLines(el, powerLines, { k: t.power === "line" ? "line" : t.power === "minor_line" ? "minor" : "cable" }, 0);
       continue;
     }
 
@@ -560,5 +571,5 @@ export function buildOsmLayers(elements) {
     }
   }
 
-  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, skipped };
+  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, powerLines, skipped };
 }

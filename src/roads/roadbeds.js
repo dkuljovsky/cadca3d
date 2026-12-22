@@ -70,7 +70,8 @@ export async function smoothRoadBeds(terrain, city) {
     const path = PATHS.has(k);
     const rad = path ? 18 : BIG.has(k) ? 120 : MID.has(k) ? 80 : 40;
     const tgt = path ? 12 : BIG.has(k) ? 30 : MID.has(k) ? 20 : 12;
-    await grade(r.p, Math.min(30, r.w || cls.width), path ? 0.15 : 0.3, profiler.profile(r.p, rad, tgt));
+    // terrain graded to profile+0.08 (bed=-0.08) so it sits just under the drawn surface (yOff 0.16), matching road designCore
+    await grade(r.p, Math.min(30, r.w || cls.width), path ? -0.08 : 0.3, profiler.profile(r.p, rad, tgt));
   }
   for (let ri = 0; ri < rails.length; ri++) {
     await slice();

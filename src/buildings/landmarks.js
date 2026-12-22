@@ -11,11 +11,10 @@ export function addLandmarkDeco(out, lm, p, n, baseY, topY, minX, maxX, minZ, ma
   const metal = [0.55, 0.58, 0.62];
   const gold = [0.82, 0.72, 0.38];
 
-  if (lm.t === "church" || lm.t === "chapel") {
-    const chapel = lm.t === "chapel";
-    const tw = Math.min(span * 0.28, chapel ? 2.2 : 3.6);
+  if (lm.t === "church") {
+    const tw = Math.min(span * 0.28, 3.6);
     const hw = Math.max(1.2, tw);
-    const towerH = Math.max(chapel ? 6 : 10, (topY - baseY) * (chapel ? 0.55 : 0.75));
+    const towerH = Math.max(10, (topY - baseY) * 0.75);
     const towerBase = topY - 0.2;
     const towerTop = towerBase + towerH;
     // tower body
@@ -23,14 +22,27 @@ export function addLandmarkDeco(out, lm, p, n, baseY, topY, minX, maxX, minZ, ma
     // belfry band
     pushBox(out, cx, towerTop - hw * 0.35, cz, hw * 1.05, hw * 0.35, hw * 1.05, dark);
     // pyramidal spire
-    const spireH = hw * (chapel ? 1.8 : 2.4);
+    const spireH = hw * 2.4;
     pushPyramid(out, cx, towerTop, cz, hw * 1.05, spireH, hw * 1.05, roofRed);
     // cross
     const crossBase = towerTop + spireH;
-    const crossH = chapel ? 1.2 : 2.0;
+    const crossH = 2.0;
     const crossW = crossH * 0.45;
     pushBox(out, cx, crossBase + crossH * 0.5, cz, 0.12, crossH * 0.5, 0.12, gold);
     pushBox(out, cx, crossBase + crossH * 0.68, cz, crossW * 0.5, 0.1, 0.12, gold);
+  } else if (lm.t === "chapel") {
+    // smaller, simpler chapel: low turret, metal cone spire, small cross (no tall church tower)
+    const tw = Math.min(span * 0.18, 1.5);
+    const hw = Math.max(0.75, tw);
+    const base = topY - 0.1;
+    const turretH = Math.max(1.8, hw * 1.6);
+    pushBox(out, cx, base + turretH / 2, cz, hw, turretH / 2, hw, [0.86, 0.83, 0.78]);
+    const spireH = hw * 2.1;
+    pushCone(out, cx, base + turretH, cz, hw * 0.95, spireH, 8, [0.45, 0.52, 0.58]);
+    const crossBase = base + turretH + spireH;
+    const crossH = 0.9;
+    pushBox(out, cx, crossBase + crossH * 0.5, cz, 0.08, crossH * 0.5, 0.08, gold);
+    pushBox(out, cx, crossBase + crossH * 0.68, cz, crossH * 0.22, 0.07, 0.08, gold);
   } else if (lm.t === "townhall") {
     // small cupola / lantern
     const hw = Math.min(span * 0.18, 2.2);

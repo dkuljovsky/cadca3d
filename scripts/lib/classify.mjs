@@ -57,6 +57,7 @@ export const GREEN_TYPES = [
   "garden",
   "stadium",
   "landfill",
+  "allotments",
 ];
 export const GREEN_INDEX = new Map(GREEN_TYPES.map((n, i) => [n, i]));
 
