@@ -88,14 +88,45 @@ export function buildNodeLayers(osm) {
     .map((n) => {
       const p = nodeAt(n);
       const h = parseLen(n.height);
-      return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 5 };
+      const dir = parseFloat(n.direction);
+      const rec = { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 5 };
+      if (Number.isFinite(dir)) rec.dir = dir;
+      if (n.type) rec.t = String(n.type).slice(0, 24);
+      return rec;
     })
     .filter(inBounds);
   const waysideCrosses = (osm.waysideCrossNodes || [])
     .map((n) => {
       const p = nodeAt(n);
       const h = parseLen(n.height);
-      return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 2.4 };
+      const dir = parseFloat(n.direction);
+      const rec = { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 2.6 };
+      if (Number.isFinite(dir)) rec.dir = dir;
+      if (n.material) rec.m = String(n.material).slice(0, 24);
+      return rec;
+    })
+    .filter(inBounds);
+  const furniture = (osm.furnitureNodes || [])
+    .map((n) => {
+      const p = nodeAt(n);
+      const dir = parseFloat(n.direction);
+      const cap = parseInt(n.capacity, 10);
+      const rec = { ...p, k: n.kind };
+      if (n.type) rec.t = String(n.type).slice(0, 24);
+      if (Number.isFinite(dir)) rec.dir = dir;
+      if (Number.isFinite(cap) && cap > 0) rec.cap = cap;
+      return rec;
+    })
+    .filter(inBounds);
+  const waysideShrines = (osm.waysideShrineNodes || [])
+    .map((n) => {
+      const p = nodeAt(n);
+      const h = parseLen(n.height);
+      const dir = parseFloat(n.direction);
+      const rec = { ...p };
+      if (h > 0) rec.h = Math.round(h * 10) / 10;
+      if (Number.isFinite(dir)) rec.dir = dir;
+      return rec;
     })
     .filter(inBounds);
   const firepits = (osm.firepitNodes || [])
@@ -106,7 +137,7 @@ export function buildNodeLayers(osm) {
     JSON.stringify(memorials),
   );
   log(`memorials: ${memorials.length} exported -> memorials.json`);
-  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, huntingStands, waysideCrosses, firepits };
+  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits };
 }
 
 export function buildOsmLayers(elements) {
@@ -130,6 +161,7 @@ export function buildOsmLayers(elements) {
   const powerLines = []; // overhead power lines
   const chimneys = []; // chimney ways (nodes handled in buildNodeLayers)
   const fountainAreas = []; // fountain ways (nodes handled in buildNodeLayers)
+  const shrineWays = []; // historic=wayside_shrine outlines -> shrine model at centroid
 
   // linear features are clipped a little inside the terrain mesh so nothing
   // floats past the edge of the world
@@ -156,6 +188,25 @@ export function buildOsmLayers(elements) {
   for (const el of elements) {
     const t = el.tags;
     if (!t) continue;
+
+    // ---- wayside shrines mapped as outlines: render the shrine model at
+    // the centroid instead of a generic building box (small footprints
+    // only; a real chapel-sized outline stays a building)
+    if (t.historic === "wayside_shrine") {
+      const ring = ringFromWay(el);
+      if (ring && Math.abs(ringArea(ring)) < 30) {
+        let cx = 0, cz = 0;
+        const n = ring.length / 2 - 1;
+        for (let i = 0; i < n; i++) { cx += ring[i * 2]; cz += ring[i * 2 + 1]; }
+        const h = parseLen(t.height);
+        const dir = parseFloat(t.direction);
+        const rec = { x: round1(cx / n), z: round1(cz / n) };
+        if (h > 0) rec.h = Math.round(h * 10) / 10;
+        if (Number.isFinite(dir)) rec.dir = dir;
+        shrineWays.push(rec);
+        continue;
+      }
+    }
 
     // ---- platforms (ground surface)
     if (
@@ -723,5 +774,5 @@ export function buildOsmLayers(elements) {
     }
   }
 
-  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, powerLines, chimneys, fountainAreas, skipped };
+  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, powerLines, chimneys, fountainAreas, shrineWays, skipped };
 }

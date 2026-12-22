@@ -144,6 +144,8 @@ function parsePbf() {
     const commTowerNodes = [];
     const huntingStandNodes = [];
     const waysideCrossNodes = [];
+    const waysideShrineNodes = [];
+    const furnitureNodes = [];
     const firepitNodes = [];
     const stream = fs.createReadStream(PBF_FILE).pipe(parseOSM());
     stream.on("data", (items) => {
@@ -241,6 +243,33 @@ function parsePbf() {
                 name: it.tags.name || "",
                 height: it.tags.height || null,
                 material: it.tags.material || "",
+                direction: it.tags.direction || null,
+              });
+            }
+            if (it.tags && it.tags.historic === "wayside_shrine") {
+              waysideShrineNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                name: it.tags.name || "",
+                height: it.tags.height || null,
+                material: it.tags.material || "",
+                direction: it.tags.direction || null,
+              });
+            }
+            if (it.tags && (
+              it.tags.amenity === "bench" ||
+              it.tags.amenity === "waste_basket" ||
+              it.tags.amenity === "bicycle_parking" ||
+              it.tags.amenity === "post_box" ||
+              it.tags.tourism === "information"
+            )) {
+              furnitureNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                kind: it.tags.tourism === "information" ? "info" : it.tags.amenity,
+                type: it.tags.information || it.tags.bicycle_parking || "",
+                capacity: it.tags.capacity || null,
+                direction: it.tags.direction || null,
               });
             }
             if (it.tags && it.tags.leisure === "firepit") {
@@ -291,6 +320,8 @@ function parsePbf() {
                 lat: it.lat,
                 lon: it.lon,
                 height: it.tags.height || it.tags["stand:height"] || null,
+                direction: it.tags.direction || null,
+                type: it.tags["hunting_stand:type"] || it.tags.type || "",
               });
             }
           }
@@ -553,6 +584,8 @@ function parsePbf() {
         commTowerNodes,
         huntingStandNodes,
         waysideCrossNodes,
+      waysideShrineNodes,
+      furnitureNodes,
         firepitNodes,
       });
     });

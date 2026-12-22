@@ -113,7 +113,7 @@ export async function buildWater(city, terrain) {
   if (idx.length) {
     await slice();
     addChunkedGeometry(group, { pos, col, idx }, waterMat, {
-      cell: 512, dist: LOD.ground, name: "water-polygons", receiveShadow: false,
+      cell: 512, dist: LOD.ground, name: "water-polygons",
     });
   }
 
@@ -193,11 +193,11 @@ export async function buildWater(city, terrain) {
         side: THREE.DoubleSide,
         polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
       });
-      addChunkedGeometry(group, { pos: out.pos, uv: out.uv, idx: out.idx }, lineMat, {
-        cell: 512, dist: 3200, name: "water-streams", receiveShadow: false,
+      addChunkedGeometry(group, out, lineMat, {
+        cell: 512, dist: 3200, name: "water-streams",
       });
     }
   }
 
-  return group.children.length ? group : null;
+  return group.userData.chunkCount() ? group : null;
 }

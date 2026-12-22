@@ -38,6 +38,8 @@ import {
   buildCommTowers,
   buildHuntingStands,
   buildWaysideCrosses,
+  buildWaysideShrines,
+  buildSmallFurniture,
   buildFirepits,
 } from "./nature/index.js";
 import { buildForestCanopy } from "./nature/canopy.js";
@@ -478,12 +480,19 @@ async function boot() {
   const commTowers = buildCommTowers(city, terrain);
   if (commTowers) scene.add(commTowers);
   __mark("commTowers");
-  const huntingStands = buildHuntingStands(city, terrain);
+  const huntingStands = await buildHuntingStands(city, terrain);
   if (huntingStands) scene.add(huntingStands);
   __mark("huntingStands");
   const waysideCrosses = await buildWaysideCrosses(city, terrain);
   if (waysideCrosses) { scene.add(waysideCrosses); lodUpdaters.push(waysideCrosses); }
   __mark("waysideCrosses");
+  const waysideShrines = await buildWaysideShrines(city, terrain);
+  if (waysideShrines) { scene.add(waysideShrines); lodUpdaters.push(waysideShrines); }
+  __mark("waysideShrines");
+  console.info(`wayside crosses ${city.waysideCrosses?.length ?? 0}, shrines ${city.waysideShrines?.length ?? 0}, street furniture ${city.furniture?.length ?? 0} (rerun fetch-city.mjs if 0)`);
+  const smallFurniture = await buildSmallFurniture(city, terrain);
+  if (smallFurniture) { scene.add(smallFurniture); lodUpdaters.push(smallFurniture); }
+  __mark("smallFurniture");
   const firepits = buildFirepits(city, terrain);
   if (firepits) { scene.add(firepits); lodUpdaters.push(firepits); }
   __mark("firepits");
