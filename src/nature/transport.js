@@ -291,18 +291,19 @@ export function buildShelters(city, terrain) {
   }
 
   if (cabins.length) {
-    // Simple wooden cabin for forest/picnic/basic shelters.
+    // Wooden shelter/cabin (picnic / forest shelter).
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x7a5a3a, roughness: 0.95, metalness: 0.02 });
     const woodDarkMat = new THREE.MeshStandardMaterial({ color: 0x5a3f28, roughness: 0.95, metalness: 0.02 });
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.95, metalness: 0.02 });
     const n = cabins.length;
-    const floor = new THREE.InstancedMesh(new THREE.BoxGeometry(2.6, 0.12, 1.8), woodDarkMat, n);
-    const backWall = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, 1.5, 0.12), woodMat, n);
-    const leftWall = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.5, 1.6), woodMat, n);
-    const rightWall = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.5, 1.6), woodMat, n);
-    const roof = new THREE.InstancedMesh(new THREE.BoxGeometry(2.9, 0.14, 2.1), roofMat, n);
-    const beam = new THREE.InstancedMesh(new THREE.BoxGeometry(0.14, 1.8, 0.14), woodDarkMat, n * 2);
-    for (const m of [floor, backWall, leftWall, rightWall, roof, beam]) { m.castShadow = true; m.receiveShadow = true; }
+    // Layout (local coords): width X 3.4 (-1.7..1.7), depth Z 2.6 (-1.3 back .. 1.3 front), open front.
+    const floor = new THREE.InstancedMesh(new THREE.BoxGeometry(3.4, 0.16, 2.6), woodDarkMat, n);
+    const backWall = new THREE.InstancedMesh(new THREE.BoxGeometry(3.4, 1.9, 0.12), woodMat, n);
+    const leftWall = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.9, 2.48), woodMat, n);
+    const rightWall = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 1.9, 2.48), woodMat, n);
+    const roof = new THREE.InstancedMesh(new THREE.BoxGeometry(3.9, 0.16, 3.1), roofMat, n);
+    const post = new THREE.InstancedMesh(new THREE.BoxGeometry(0.16, 2.15, 0.16), woodDarkMat, n * 2);
+    for (const m of [floor, backWall, leftWall, rightWall, roof, post]) { m.castShadow = true; m.receiveShadow = true; }
 
     for (let i = 0; i < n; i++) {
       const s = cabins[i];
@@ -318,15 +319,21 @@ export function buildShelters(city, terrain) {
         mesh.setMatrixAt(idx, dummy.matrix);
       };
 
-      place(floor, i, 0, 0.06, 0, 1, 1, 1);
-      place(backWall, i, 0, 0.87, -0.74, 1, 1, 1);
-      place(leftWall, i, -1.14, 0.87, 0, 1, 1, 1);
-      place(rightWall, i, 1.14, 0.87, 0, 1, 1, 1);
-      place(roof, i, 0, 1.78, 0, 1, 1, 1, 0.12); // slight pitch
-      place(beam, i * 2, -1.05, 0.9, 0.78, 1, 1, 1);
-      place(beam, i * 2 + 1, 1.05, 0.9, 0.78, 1, 1, 1);
+      // Floor
+      place(floor, i, 0, 0.08, 0, 1, 1, 1);
+      // Back wall spans full width at the back edge.
+      place(backWall, i, 0, 1.11, -1.24, 1, 1, 1);
+      // Side walls start at the inner face of the back wall and run to the front edge.
+      // back wall inner face: z = -1.24 + 0.06 = -1.18; front edge: z = 1.30; depth 2.48; center z = 0.06
+      place(leftWall, i, -1.64, 1.11, 0.06, 1, 1, 1);
+      place(rightWall, i, 1.64, 1.11, 0.06, 1, 1, 1);
+      // Roof (slight pitch)
+      place(roof, i, 0, 2.22, 0.0, 1, 1, 1, 0.10);
+      // Front posts
+      place(post, i * 2 + 0, -1.64, 1.075, 1.18, 1, 1, 1);
+      place(post, i * 2 + 1,  1.64, 1.075, 1.18, 1, 1, 1);
     }
-    for (const m of [floor, backWall, leftWall, rightWall, roof, beam]) { m.instanceMatrix.needsUpdate = true; group.add(m); }
+    for (const m of [floor, backWall, leftWall, rightWall, roof, post]) { m.instanceMatrix.needsUpdate = true; group.add(m); }
   }
 
   return group;

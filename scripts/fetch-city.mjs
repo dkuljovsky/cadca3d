@@ -46,13 +46,15 @@ async function main() {
   const stepZ = (z1 - z0) / (NZ - 1);
 
   // ---- feature layers from the OSM extract
-  const { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles } =
+  const { treePoints, fuelStations, trafficSignals, busStops, fountains: fountainNodes, crossings, shelters, memorials, powerPoles, chimneys: chimneyNodes, commTowers, huntingStands } =
     buildNodeLayers(osm);
   const {
     buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban,
     treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly,
-    busStationAreas, fences, powerLines, skipped,
+    busStationAreas, fences, powerLines, chimneys: chimneyWays, fountainAreas, skipped,
   } = buildOsmLayers(osm.elements);
+  const chimneys = [...chimneyNodes, ...chimneyWays];
+  const fountains = [...fountainNodes, ...fountainAreas];
 
   const bridgeWays =
     roads.filter((r) => r.b > 0).length + rails.filter((r) => r.b > 0).length;
@@ -63,7 +65,7 @@ async function main() {
   log(
     `parkings ${parkings.length}, paved areas ${paved.length}, urban areas ${urban.length} (${(urbanArea / 1e6).toFixed(2)} kmÂ²), bridge ways ${bridgeWays}`,
   );
-  log(`power: ${powerPoles.length} poles/towers, ${powerLines.length} line ways`);
+  log(`power: ${powerPoles.length} poles/towers, ${powerLines.length} line ways, chimneys ${chimneys.length}, comm towers ${commTowers.length}, hunting stands ${huntingStands.length}`);
 
   const grid = new Float32Array(NX * NZ);
   let minH = Infinity,
@@ -152,6 +154,9 @@ async function main() {
     memorials,
     powerPoles,
     powerLines,
+    chimneys,
+    commTowers,
+    huntingStands,
   });
   log(
     `city.json: ${buildings.length} buildings, ${roads.length} roads, ${rails.length} rails, ` +

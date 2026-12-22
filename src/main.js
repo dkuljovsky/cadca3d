@@ -34,6 +34,9 @@ import {
   buildSwimmingPools,
   buildStreetLights,
   buildPowerLines,
+  buildChimneys,
+  buildCommTowers,
+  buildHuntingStands,
 } from "./nature/index.js";
 import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
@@ -464,6 +467,15 @@ async function boot() {
   const powerLines = buildPowerLines(city, terrain);
   if (powerLines) scene.add(powerLines);
   __mark("powerLines");
+  const chimneys = buildChimneys(city, terrain);
+  if (chimneys) scene.add(chimneys);
+  __mark("chimneys");
+  const commTowers = buildCommTowers(city, terrain);
+  if (commTowers) scene.add(commTowers);
+  __mark("commTowers");
+  const huntingStands = buildHuntingStands(city, terrain);
+  if (huntingStands) scene.add(huntingStands);
+  __mark("huntingStands");
   setLoading(78, "baking tree impostors");
   await pauseFrame();
   let treeImpostors = null;
@@ -1017,6 +1029,8 @@ async function boot() {
       camera.projectionMatrix.elements[5],
     );
     powerLines?.userData.update?.(camera.position);
+    huntingStands?.userData.update?.(camera.position);
+    commTowers?.userData.update?.(camera.position);
 
     // shadow box follows the active view, biased toward where it looks; the
     // map is only re-rendered when the box moves or the time of day changed

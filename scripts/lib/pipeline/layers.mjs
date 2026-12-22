@@ -48,12 +48,34 @@ export function buildNodeLayers(osm) {
   const powerPoles = (osm.powerNodes || [])
     .map((n) => ({ ...nodeAt(n), k: n.kind === "tower" ? "tower" : n.kind === "portal" ? "portal" : "pole" }))
     .filter(inBounds);
+  const chimneys = (osm.chimneyNodes || [])
+    .map((n) => {
+      const p = nodeAt(n);
+      const h = parseLen(n.height);
+      const d = parseLen(n.diameter);
+      return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 20, d: d > 0 ? Math.round(d * 10) / 10 : null };
+    })
+    .filter(inBounds);
+  const commTowers = (osm.commTowerNodes || [])
+    .map((n) => {
+      const p = nodeAt(n);
+      const h = parseLen(n.height);
+      return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 35, c: n.construction || "" };
+    })
+    .filter(inBounds);
+  const huntingStands = (osm.huntingStandNodes || [])
+    .map((n) => {
+      const p = nodeAt(n);
+      const h = parseLen(n.height);
+      return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 5 };
+    })
+    .filter(inBounds);
   fs.writeFileSync(
     path.join(OUT_DIR, "memorials.json"),
     JSON.stringify(memorials),
   );
   log(`memorials: ${memorials.length} exported -> memorials.json`);
-  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles };
+  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, huntingStands };
 }
 
 export function buildOsmLayers(elements) {
@@ -75,6 +97,8 @@ export function buildOsmLayers(elements) {
   const busStationAreas = []; // amenity=bus_station ground areas
   const fences = []; // barrier=fence lines
   const powerLines = []; // overhead power lines
+  const chimneys = []; // chimney ways (nodes handled in buildNodeLayers)
+  const fountainAreas = []; // fountain ways (nodes handled in buildNodeLayers)
 
   // linear features are clipped a little inside the terrain mesh so nothing
   // floats past the edge of the world
@@ -159,6 +183,30 @@ export function buildOsmLayers(elements) {
       }
       // if it's only a platform (no building), don't fall through to building/road logic except maybe not needed
       if (!t.building || t.building === "no") continue;
+    }
+
+    // ---- chimneys (ways; nodes handled separately)
+    if (t.man_made === "chimney") {
+      const ring = ringFromWay(el);
+      if (ring && ring.length >= 6) {
+        let sx = 0, sz = 0, n = 0;
+        for (let i = 0; i + 1 < ring.length - 2; i += 2) { sx += ring[i]; sz += ring[i + 1]; n++; }
+        if (n > 0) {
+          const h = parseLen(t.height) || parseLen(t["building:height"]) || 20;
+          const d = parseLen(t.diameter) || parseLen(t.width) || null;
+          chimneys.push({ x: round1(sx / n), z: round1(sz / n), h: Math.round(h * 10) / 10, d: d ? Math.round(d * 10) / 10 : null });
+        }
+      } else {
+        // line/point fallback
+        for (const run of polylinesFromWay(el)) {
+          if (!run.length) continue;
+          const [x, z] = project(run[0].lat, run[0].lon);
+          const h = parseLen(t.height) || parseLen(t["building:height"]) || 20;
+          chimneys.push({ x: round1(x), z: round1(z), h: Math.round(h * 10) / 10, d: null });
+          break;
+        }
+      }
+      continue;
     }
 
     // ---- buildings
@@ -401,6 +449,24 @@ export function buildOsmLayers(elements) {
       continue;
     }
 
+    // ---- fountains (ways; nodes handled separately)
+    if (t.amenity === "fountain" && !t.building) {
+      const ring = ringFromWay(el);
+      if (ring && ring.length >= 6) {
+        let sx = 0, sz = 0, n = 0;
+        for (let i = 0; i + 1 < ring.length - 2; i += 2) { sx += ring[i]; sz += ring[i + 1]; n++; }
+        if (n > 0) fountainAreas.push({ x: round1(sx / n), z: round1(sz / n), n: t.name || "" });
+      } else {
+        for (const run of polylinesFromWay(el)) {
+          if (!run.length) continue;
+          const [x, z] = project(run[0].lat, run[0].lon);
+          fountainAreas.push({ x: round1(x), z: round1(z), n: t.name || "" });
+          break;
+        }
+      }
+      continue;
+    }
+
     // ---- bus/station ground (asphalt)
     if (
       t.amenity === "bus_station" ||
@@ -571,5 +637,5 @@ export function buildOsmLayers(elements) {
     }
   }
 
-  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, powerLines, skipped };
+  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, powerLines, chimneys, fountainAreas, skipped };
 }

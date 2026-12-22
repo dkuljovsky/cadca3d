@@ -28,3 +28,6 @@ export {
 } from "./streetFurniture.js";
 export { buildStreetLights } from "./streetLights.js";
 export { buildPowerLines } from "./powerLines.js";
+export { buildChimneys } from "./chimneys.js";
+export { buildCommTowers } from "./commTowers.js";
+export { buildHuntingStands } from "./huntingStands.js";

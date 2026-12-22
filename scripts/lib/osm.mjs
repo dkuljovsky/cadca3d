@@ -7,7 +7,7 @@ import parseOSM from "osm-pbf-parser";
 import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 28; // bump when the parsed-extract shape changes
+const CACHE_V = 34; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -24,6 +24,7 @@ export const LANDUSE_GREEN = {
   flowerbed: "garden",
   greenfield: "grass",
   landfill: "landfill",
+  quarry: "quarry",
 };
 export const LEISURE_GREEN = {
   park: "park",
@@ -61,7 +62,8 @@ function wantsWay(t) {
     t.amenity === "clinic" ||
     t.amenity === "university" ||
     t.amenity === "school" ||
-    t.amenity === "bus_station"
+    t.amenity === "bus_station" ||
+    t.amenity === "fountain"
   )
     return true;
   if (
@@ -100,6 +102,7 @@ function wantsWay(t) {
   )
     return true;
   if (t.power === "line" || t.power === "minor_line" || t.power === "cable") return true;
+  if (t.man_made === "chimney") return true;
   return false;
 }
 
@@ -136,6 +139,9 @@ function parsePbf() {
     const shelterNodes = [];
     const memorialNodes = [];
     const powerNodes = [];
+    const chimneyNodes = [];
+    const commTowerNodes = [];
+    const huntingStandNodes = [];
     const stream = fs.createReadStream(PBF_FILE).pipe(parseOSM());
     stream.on("data", (items) => {
       for (const it of items) {
@@ -231,6 +237,36 @@ function parsePbf() {
                 lat: it.lat,
                 lon: it.lon,
                 kind: it.tags.power,
+              });
+            }
+            if (it.tags && it.tags.man_made === "chimney") {
+              chimneyNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                height: it.tags.height || it.tags["building:height"] || null,
+                diameter: it.tags.diameter || it.tags.width || null,
+                name: it.tags.name || "",
+              });
+            }
+            if (
+              it.tags &&
+              (it.tags["tower:type"] === "communication" ||
+                it.tags.man_made === "communications_tower" ||
+                (it.tags.man_made === "mast" && it.tags["tower:type"] === "communication"))
+            ) {
+              commTowerNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                height: it.tags.height || null,
+                construction: it.tags["tower:construction"] || "",
+                name: it.tags.name || "",
+              });
+            }
+            if (it.tags && it.tags.amenity === "hunting_stand") {
+              huntingStandNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                height: it.tags.height || it.tags["stand:height"] || null,
               });
             }
           }
@@ -476,7 +512,7 @@ function parsePbf() {
       }
 
       log(
-        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials, ${powerNodes.length} power nodes`,
+        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials, ${powerNodes.length} power nodes, ${chimneyNodes.length} chimneys, ${commTowerNodes.length} comm towers, ${huntingStandNodes.length} hunting stands`,
       );
       resolve({
         elements,
@@ -489,6 +525,9 @@ function parsePbf() {
         shelterNodes,
         memorialNodes,
         powerNodes,
+        chimneyNodes,
+        commTowerNodes,
+        huntingStandNodes,
       });
     });
     stream.on("error", reject);

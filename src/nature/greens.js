@@ -17,6 +17,7 @@ const OVERLAY_GREEN = {
   garden: 0x9cb58c,
   stadium: 0xa0af9c,
   allotments: 0x7fa35f,
+  quarry: 0x9a958d,
 };
 
 export async function buildGreens(city, terrain, anisotropy = 8) {
@@ -24,11 +25,13 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
   const pos = [], uv = [], col = [], idx = [];
   const cemPos = [], cemUv = [], cemCol = [], cemIdx = [];
   const pitchPos = [], pitchUv = [], pitchCol = [], pitchIdx = [];
+  const quarryPos = [], quarryUv = [], quarryCol = [], quarryIdx = [];
   const c = new THREE.Color();
   const types = city.meta.greenTypes;
   let count = 0;
   let cemCount = 0;
   let pitchCount = 0;
+  let quarryCount = 0;
 
   const greens = city.greens || [];
   for (let gi = 0; gi < greens.length; gi++) {
@@ -44,16 +47,18 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
 
     const isCemetery = type === "cemetery";
     const isPitch = type === "pitch";
+    const isQuarry = type === "quarry";
 
-    const P = isPitch ? pitchPos : isCemetery ? cemPos : pos;
-    const U = isPitch ? pitchUv : isCemetery ? cemUv : uv;
-    const Cc = isPitch ? pitchCol : isCemetery ? cemCol : col;
-    const I = isPitch ? pitchIdx : isCemetery ? cemIdx : idx;
+    const P = isPitch ? pitchPos : isCemetery ? cemPos : isQuarry ? quarryPos : pos;
+    const U = isPitch ? pitchUv : isCemetery ? cemUv : isQuarry ? quarryUv : uv;
+    const Cc = isPitch ? pitchCol : isCemetery ? cemCol : isQuarry ? quarryCol : col;
+    const I = isPitch ? pitchIdx : isCemetery ? cemIdx : isQuarry ? quarryIdx : idx;
     const base = P.length / 3;
-    const shadeBase = isPitch ? pitchCount : isCemetery ? cemCount : count;
+    const shadeBase = isPitch ? pitchCount : isCemetery ? cemCount : isQuarry ? quarryCount : count;
     const shade = isPitch ? 1.0 : 0.92 + hash01(shadeBase * 1.9 + 11) * 0.16;
     c.setHex(hex);
     if (isCemetery) c.setRGB(0.76, 0.74, 0.70);
+    if (isQuarry) c.setRGB(0.72, 0.70, 0.66);
     if (isPitch) {
       // Solid, recognizable pitch colors (no lines/textures).
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -82,8 +87,8 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
     const verts = [];
     const vmap = new Map();
     const midCache = new Map();
-    const uvScale = isCemetery ? 6 : 9;
-    const yOff = isPitch ? 0.18 : 0.12;
+    const uvScale = (isCemetery || isQuarry) ? 6 : 9;
+    const yOff = isPitch ? 0.18 : (isQuarry ? 0.10 : 0.12);
     const addVert = (x, z) => {
       const key = Math.round(x * 100) + "," + Math.round(z * 100);
       let vi = vmap.get(key);
@@ -127,7 +132,7 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
       }
       if ((++ops & 255) === 0) await slice();
     }
-    if (isPitch) pitchCount++; else if (isCemetery) cemCount++; else count++;
+    if (isPitch) pitchCount++; else if (isCemetery) cemCount++; else if (isQuarry) quarryCount++; else count++;
   }
 
   const group = new THREE.Group();
@@ -208,6 +213,33 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
     mesh.receiveShadow = true;
     mesh.renderOrder = 5;
     mesh.name = "pitches";
+    group.add(mesh);
+  }
+
+  if (quarryIdx.length) {
+    await slice();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(quarryPos, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(quarryUv, 2));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(quarryCol, 3));
+    geo.setIndex(quarryIdx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const mat = new THREE.MeshStandardMaterial({
+      map: makePavingTexture(anisotropy),
+      bumpMap: makePavingBump(anisotropy),
+      bumpScale: 1.0,
+      vertexColors: true,
+      roughness: 0.98,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    mesh.name = "quarries";
     group.add(mesh);
   }
 
