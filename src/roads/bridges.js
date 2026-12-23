@@ -201,6 +201,7 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
   if (nodeVar.size === 0) {
     const empty = new Map();
     empty.ramps = new Map();
+    empty.pathRamps = new Map();
     return empty;
   }
 
@@ -631,9 +632,21 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
     for (let i = 0; i < nItems; i++) {
       const ids = varOf[i];
       if (!ids) continue;
-      const p = items[i].p;
-      for (let k = 0; k < ids.length; k++)
-        pts.push({ w: i, v: ids[k], x: p[k * 2], z: p[k * 2 + 1], kind: kindOf(i) });
+      const p = items[i].p,
+        m = ids.length;
+      for (let k = 0; k < m; k++) {
+        const f = frameAt(p, k, m);
+        pts.push({
+          w: i,
+          v: ids[k],
+          x: p[k * 2],
+          z: p[k * 2 + 1],
+          tx: f.tx,
+          tz: f.tz,
+          layer: items[i].b,
+          kind: kindOf(i),
+        });
+      }
     }
     const PC = 16, pGrid = new Map();
     for (const q of pts) {
@@ -650,6 +663,11 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
         for (let dx = -1; dx <= 1; dx++)
           for (const o of pGrid.get(cx + dx + "," + (cz + dz)) || []) {
             if (o.w === q.w || o.kind === "path") continue;
+            // Only share a deck with a bridge on the same OSM level that runs
+            // alongside this path. A footbridge crossing under a higher
+            // viaduct (different layer, crossing angle) must stay below it.
+            if (o.layer !== q.layer) continue;
+            if (Math.abs(o.tx * q.tx + o.tz * q.tz) < 0.7) continue;
             if (Math.hypot(o.x - q.x, o.z - q.z) > 14) continue;
             if (y[o.v] > best) best = y[o.v];
           }
@@ -663,6 +681,84 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
       for (let k = 1; k < ids.length - 1; k++)
         if (!anchored[ids[k]])
           y[ids[k]] = (orig[k - 1] + orig[k] * 2 + orig[k + 1]) / 4;
+    }
+  }
+
+  // Footbridges are flat decks with ramps/stairs at the ends, but the
+  // taut-string solve gives them a sagging/tent profile between the
+  // clearance points over road and rail. Flatten path decks to a
+  // plateau at their high point, ramping down only near pinned ends.
+  for (let i = 0; i < nItems; i++) {
+    const ids = varOf[i];
+    if (!ids || kindOf(i) !== "path") continue;
+    const m = ids.length, sArr = sOf[i], L = sArr[m - 1];
+    if (L < 15) continue;
+    const it = items[i];
+    const hasSteps = (key) =>
+      (gAt.get(key) || []).some((g) => items[g.i].isSteps);
+    const liftStart = hasSteps(endKey(it, 0));
+    const liftEnd = hasSteps(endKey(it, 1));
+    // Array.from: Int32Array.map() would truncate the solved heights to ints.
+    const sorted = Array.from(ids, (v) => y[v]).sort((a, b) => a - b);
+    if (liftStart && liftEnd) {
+      // Stair-connected footbridge: one flat deck at the highest solved point;
+      // the adjoining stairs carry the climb down to the ground.
+      const plateau = sorted[sorted.length - 1];
+      for (let k = 0; k < m; k++) y[ids[k]] = Math.max(y[ids[k]], plateau);
+      continue;
+    }
+    const plateau = sorted[Math.floor(sorted.length * 0.9)];
+    const ramp = Math.min(18, L * 0.3);
+    for (let k = 0; k < m; k++) {
+      if (anchored[ids[k]]) continue;
+      const dEnd = Math.min(sArr[k], L - sArr[k]);
+      const t = Math.min(1, dEnd / ramp);
+      const ease = t * t * (3 - 2 * t);
+      y[ids[k]] = Math.max(y[ids[k]], y[ids[k]] + (plateau - y[ids[k]]) * ease);
+    }
+  }
+
+  // Footbridge stairs: the flat deck ends above the terrain, so the attached
+  // steps have to climb from the ground up to the deck head. Built as a
+  // separate ramp map because designRoads() clears the road ramp map.
+  const pathRamps = new Map();
+  for (let i = 0; i < nItems; i++) {
+    const ids = varOf[i];
+    if (!ids || kindOf(i) !== "path") continue;
+    const it = items[i], p = it.p, m = ids.length;
+    for (let e = 0; e < 2; e++) {
+      const key = endKey(it, e);
+      const headIdx = e === 0 ? 0 : m - 1;
+      const headY = y[ids[headIdx]];
+      const hx = p[headIdx * 2], hz = p[headIdx * 2 + 1];
+      if (headY - (terrain.heightAt(hx, hz) + baseYOf(i)) < 0.3) continue;
+      for (const g of gAt.get(key) || []) {
+        if (!items[g.i].isSteps || pathRamps.has(g.i)) continue;
+        const gp = items[g.i].p, gm = gp.length / 2, base = baseYOf(g.i);
+        const order = [];
+        for (let q = 0; q < gm; q++) order.push(g.e === 0 ? q : gm - 1 - q);
+        const far = order[gm - 1];
+        const farY = terrain.heightAt(gp[far * 2], gp[far * 2 + 1]) + base;
+        const yy = new Float64Array(gm);
+        let arc = 0, total = 0;
+        const seg = new Float64Array(gm);
+        for (let q = 1; q < gm; q++) {
+          const a = order[q - 1], b = order[q];
+          const h = Math.hypot(
+            gp[b * 2] - gp[a * 2],
+            gp[b * 2 + 1] - gp[a * 2 + 1],
+          );
+          seg[q] = h;
+          total += h;
+        }
+        yy[order[0]] = headY;
+        for (let q = 1; q < gm; q++) {
+          arc += seg[q];
+          const t = total > 0 ? arc / total : 1;
+          yy[order[q]] = headY + (farY - headY) * t;
+        }
+        pathRamps.set(g.i, { y: yy, from: g.e, cut: far });
+      }
     }
   }
 
@@ -792,6 +888,7 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
     ramps.set(i, { y: yy, from: 0, cut: m - 1 });
   }
   result.ramps = ramps;
+  result.pathRamps = pathRamps;
   return result;
 }
 

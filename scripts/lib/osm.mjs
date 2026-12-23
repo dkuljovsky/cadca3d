@@ -7,7 +7,7 @@ import parseOSM from "osm-pbf-parser";
 import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 37; // bump when the parsed-extract shape changes
+const CACHE_V = 38; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -219,6 +219,7 @@ function parsePbf() {
                 type: it.tags.shelter_type || "",
                 name: it.tags.name || "",
                 capacity: it.tags.capacity || null,
+                operator: it.tags.operator || it.tags.brand || "",
                 bench: it.tags.bench ? it.tags.bench === "yes" : null,
                 bin: it.tags.bin === "yes",
                 direction: it.tags.direction || null,
@@ -262,6 +263,7 @@ function parsePbf() {
               it.tags.amenity === "waste_basket" ||
               it.tags.amenity === "bicycle_parking" ||
               it.tags.amenity === "post_box" ||
+              it.tags.amenity === "atm" ||
               it.tags.tourism === "information"
             )) {
               furnitureNodes.push({

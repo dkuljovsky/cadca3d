@@ -79,7 +79,7 @@ function samplePolyline(p) {
   return { n, s, total, at };
 }
 
-export function addSteps(out, p, width, yOff, terrain) {
+export function addSteps(out, p, width, yOff, terrain, prof = null) {
   const { n, total, at } = samplePolyline(p);
   if (total < 0.4 || n < 2) {
     addRibbon(out, p, width, yOff, 4, terrain);
@@ -88,8 +88,10 @@ export function addSteps(out, p, width, yOff, terrain) {
   const treadDepth = 0.32;
   const count = Math.max(2, Math.round(total / treadDepth));
   const stepLen = total / count;
-  const yStart = terrain.heightAt(p[0], p[1]) + yOff;
-  const yEnd = terrain.heightAt(p[(n - 1) * 2], p[(n - 1) * 2 + 1]) + yOff;
+  const yStart = prof ? prof[0] : terrain.heightAt(p[0], p[1]) + yOff;
+  const yEnd = prof
+    ? prof[prof.length - 1]
+    : terrain.heightAt(p[(n - 1) * 2], p[(n - 1) * 2 + 1]) + yOff;
   const rise = (yEnd - yStart) / count;
   const hw = width / 2;
   const minClear = 0.08;

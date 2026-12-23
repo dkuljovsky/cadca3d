@@ -94,6 +94,12 @@ export async function buildSmallFurniture(city, terrain) {
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x24262a, roughness: 0.7, metalness: 0.3 });
   const postMat = new THREE.MeshStandardMaterial({ color: 0xe8641c, roughness: 0.5 }); // Slovenská pošta orange
   const labelMat = new THREE.MeshStandardMaterial({ color: 0xf2f0ea, roughness: 0.6 });
+  const screenMat = new THREE.MeshStandardMaterial({
+    color: 0x9fd8e8, emissive: 0x3a7a94, emissiveIntensity: 0.85, roughness: 0.25,
+  });
+  const cardLightMat = new THREE.MeshStandardMaterial({
+    color: 0x2ee66b, emissive: 0x1db954, emissiveIntensity: 1.2, roughness: 0.4,
+  });
   const mapTex = mapTexture();
   const mapMat = new THREE.MeshStandardMaterial({
     map: mapTex, color: mapTex ? 0xffffff : 0xdfe4da, roughness: 0.7,
@@ -119,6 +125,9 @@ export async function buildSmallFurniture(city, terrain) {
     board: { geo: boxGeo, mat: woodMat },
     mapFace: { geo: boxGeo, mat: mapMat, shadow: false },
     finger: { geo: boxGeo, mat: woodMat },
+    atmBody: { geo: boxGeo, mat: metalMat },
+    atmScreen: { geo: boxGeo, mat: screenMat, shadow: false },
+    atmLight: { geo: boxGeo, mat: cardLightMat, shadow: false },
   };
 
   for (const chunk of chunkItems(items, (it) => it).values()) {
@@ -183,6 +192,27 @@ export async function buildSmallFurniture(city, terrain) {
         P("postTop", 0, 1.21, 0, { roll: Math.PI / 2, sx: 0.42, sy: 0.56, sz: 0.42 });
         P("slot", 0, 1.08, 0.215, { sx: 0.34, sy: 0.045, sz: 0.02 });
         P("label", 0, 0.86, 0.215, { sx: 0.3, sy: 0.2, sz: 0.015 });
+      } else if (it.k === "atm") {
+        // freestanding/wall ATM: cabinet, glowing screen, keypad shelf,
+        // card slot with green light, operator-coloured sign band
+        const op = (it.op || "").toLowerCase();
+        const band = op.includes("sporiteľ") || op.includes("sporitel") ? 0x0057a8
+          : op.includes("vúb") || op.includes("vub") ? 0x003da5
+          : op.includes("tatra") ? 0x111111
+          : op.includes("čsob") || op.includes("csob") ? 0x0072bc
+          : op.includes("poštov") || op.includes("postov") ? 0xe8641c
+          : op.includes("prima") ? 0x8dc63f
+          : op.includes("365") ? 0xffd200
+          : 0x2e5a7a;
+        P("atmBody", 0, 0.85, 0, { sx: 0.72, sy: 1.7, sz: 0.55, color: 0xb8bcc0 });
+        P("atmBody", 0, 1.62, 0.01, { sx: 0.74, sy: 0.22, sz: 0.57, color: band });
+        P("slot", 0, 1.28, 0.26, { sx: 0.52, sy: 0.42, sz: 0.06 });
+        P("atmScreen", -0.06, 1.28, 0.295, { sx: 0.36, sy: 0.32, sz: 0.015 });
+        P("frame", 0.2, 1.28, 0.29, { sx: 0.1, sy: 0.3, sz: 0.02, color: 0x3a3e44 });
+        P("atmLight", 0.2, 1.38, 0.305, { sx: 0.07, sy: 0.025, sz: 0.012 });
+        P("slot", 0, 0.98, 0.285, { sx: 0.4, sy: 0.035, sz: 0.02 }); // cash slot
+        P("frame", 0, 0.88, 0.3, { sx: 0.56, sy: 0.05, sz: 0.14, color: 0x8a8e94 }); // shelf
+        P("frame", 0, 0.04, 0, { sx: 0.8, sy: 0.08, sz: 0.62, color: 0x55595e }); // plinth
       } else if (it.k === "info") {
         if (it.t === "guidepost") {
           P("frame", 0, 0.95, 0, { sx: 0.09, sy: 1.9, sz: 0.09, color: wood });

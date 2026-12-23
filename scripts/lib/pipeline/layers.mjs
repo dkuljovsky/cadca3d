@@ -45,6 +45,7 @@ export function buildNodeLayers(osm) {
       const dir = parseFloat(n.direction);
       const rec = { ...nodeAt(n), t: n.type || "", n: n.name || "" };
       if (Number.isFinite(cap) && cap > 0) rec.cap = cap;
+      if (n.operator) rec.op = String(n.operator).slice(0, 32);
       if (n.bench != null) rec.bench = !!n.bench;
       if (n.bin) rec.bin = true;
       if (Number.isFinite(dir)) rec.dir = dir;

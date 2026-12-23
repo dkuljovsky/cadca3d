@@ -40,7 +40,11 @@ export async function prepareBridgeDecks(city, terrain) {
   for (let i = 0; i < city.roads.length; i++) {
     await slice();
     const r = city.roads[i];
-    roadWays[i] = { ...r, p: subdivideFlat(r.p, 5) };
+    roadWays[i] = {
+      ...r,
+      p: subdivideFlat(r.p, 5),
+      isSteps: classes[r.k]?.name === "steps",
+    };
   }
   const railWays = new Array(city.rails.length);
   for (let i = 0; i < city.rails.length; i++) {
@@ -596,7 +600,16 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       );
     } else if (isSteps) {
       const stepYOff = 0.16;
-      addSteps(out, r.p, Math.max(1.2, width), stepYOff, terrain);
+      const sr = decks.pathRamps?.get(idx);
+      const stepProf = sr ? sr.y : null;
+      addSteps(
+        out,
+        r.p,
+        Math.max(1.2, width),
+        stepYOff,
+        terrain,
+        stepProf,
+      );
       for (let i = 0; i < r.p.length / 2 - 1; i++) {
         const ax = r.p[i * 2],
           az = r.p[i * 2 + 1],
@@ -607,8 +620,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           az,
           bx,
           bz,
-          ya: terrain.heightAt(ax, az) + stepYOff,
-          yb: terrain.heightAt(bx, bz) + stepYOff,
+          ya: stepProf ? stepProf[i] : terrain.heightAt(ax, az) + stepYOff,
+          yb: stepProf ? stepProf[i + 1] : terrain.heightAt(bx, bz) + stepYOff,
           hw: Math.max(1.2, width) / 2,
         });
       }

@@ -661,14 +661,14 @@ async function buildRoadOrienter(city, includePaths, slice) {
         nx = -tz; nz = tx;
       }
       const rot = Math.atan2(-nx, -nz); // local +Z faces the road
-      return { rot, nx, nz, tx, tz, dist: Math.sqrt(hit.d2), hit: true };
+      return { rot, nx, nz, tx, tz, dist: Math.sqrt(hit.d2), hw: s.hw, px: hit.px, pz: hit.pz, hit: true };
     }
     const rot = hash01(seed * 13.7 + x * 0.01 + z * 0.017) * Math.PI * 2;
     return {
       rot,
       nx: -Math.sin(rot), nz: -Math.cos(rot),
       tx: Math.cos(rot), tz: -Math.sin(rot),
-      dist: Infinity, hit: false,
+      dist: Infinity, hw: 0, px: x, pz: z, hit: false,
     };
   };
 }
@@ -679,6 +679,15 @@ function rotFromBearing(deg) {
   const n = Number(deg);
   if (!Number.isFinite(n)) return null;
   return Math.PI - (n * Math.PI) / 180;
+}
+
+// Push a point out of the carriageway to the roadside: OSM often maps
+// bus stops/signals on the road centreline or in a lane. Returns the
+// point unchanged when already clear of the road edge + clearance.
+export function roadsidePoint(o, x, z, clearance = 0.7) {
+  if (!o.hit || o.dist >= o.hw + clearance) return { x, z, moved: false };
+  const d = o.hw + clearance;
+  return { x: o.px + o.nx * d, z: o.pz + o.nz * d, moved: true };
 }
 
 // ------------------------------------------------------------ part kits
@@ -940,7 +949,10 @@ export async function buildShelters(city, terrain) {
       const s = pt[i];
       if (!dedupe.claim(s.x, s.z)) continue;
       const bearing = rotFromBearing(s.dir);
-      const rot = bearing ?? orient(s.x, s.z, { maxDist: 30, seed: i }).rot;
+      const o = orient(s.x, s.z, { maxDist: 30, seed: i });
+      const rot = bearing ?? o.rot;
+      const rp = roadsidePoint(o, s.x, s.z, 1.7);
+      s.x = rp.x; s.z = rp.z;
       const cap = Number(s.cap) || 0;
       const length = cap > 0 ? Math.max(3, Math.min(6.5, 2.2 + cap * 0.45)) : 4.2;
       const place = {
@@ -1111,8 +1123,10 @@ export async function buildBusStops(city, terrain) {
   const chunks = chunkPartsMap();
   for (let i = 0; i < stops.length; i++) {
     if ((i & 15) === 15) await slice();
-    const s = stops[i];
-    const o = orient(s.x, s.z, { maxDist: 25, seed: i });
+    const s0 = stops[i];
+    const o = orient(s0.x, s0.z, { maxDist: 25, seed: i });
+    const rp = roadsidePoint(o, s0.x, s0.z, 0.7);
+    const s = { ...s0, x: rp.x, z: rp.z };
     const rot = o.rot;
     const y = terrain.heightAt(s.x, s.z);
     const chunk = chunks.get(s.x, s.z);
@@ -1247,9 +1261,13 @@ export async function buildTrafficSignals(city, terrain) {
   for (let idx = 0; idx < items.length; idx++) {
     if ((idx & 15) === 15) await slice();
     const it = items[idx];
-    const x = it.x, z = it.z;
+    const o = orient(it.x, it.z, { maxDist: 30, seed: idx + 3 });
+    // Signals mapped in the carriageway (centre of junction) belong on
+    // a mast arm: pole at the roadside, head hung over the road.
+    const inRoad = o.hit && o.dist < o.hw + 0.3;
+    const rp = roadsidePoint(o, it.x, it.z, 0.55);
+    const x = rp.x, z = rp.z;
     const y = terrain.heightAt(x, z);
-    const o = orient(x, z, { maxDist: 30, seed: idx + 3 });
     const g = new THREE.Group();
     g.position.set(x, y, z);
     // Face approaching traffic: front is opposite the travel direction
@@ -1259,12 +1277,38 @@ export async function buildTrafficSignals(city, terrain) {
     const pole = new THREE.Mesh(poleGeo, poleMat);
     pole.castShadow = true;
     pole.receiveShadow = true;
+    if (inRoad) pole.scale.y = 1.65; // mast height for the arm
     g.add(pole);
 
     const box = new THREE.Mesh(boxGeo, boxMat);
     box.position.set(0, 3.1, 0.1);
     box.castShadow = true;
     g.add(box);
+    if (inRoad) {
+      // arm from pole top toward the road centre (+local direction of
+      // -n, expressed in the signal group's frame), head hung at its end
+      const armLen = Math.max(1.2, o.hw - 0.4);
+      const localYaw = Math.atan2(-o.nx, -o.nz) - g.rotation.y;
+      const arm = new THREE.Group();
+      arm.rotation.y = localYaw;
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, armLen), poleMat);
+      beam.position.set(0, 5.55, armLen / 2);
+      beam.castShadow = true;
+      arm.add(beam);
+      const brace = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, armLen * 0.72), poleMat);
+      brace.position.set(0, 5.15, armLen * 0.36);
+      brace.rotation.x = -0.62;
+      arm.add(brace);
+      const drop = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.5, 0.05), poleMat);
+      drop.position.set(0, 5.3, armLen);
+      arm.add(drop);
+      const head = new THREE.Mesh(boxGeo, boxMat);
+      head.position.set(0, 4.55, armLen);
+      head.rotation.y = -localYaw;
+      head.castShadow = true;
+      arm.add(head);
+      g.add(arm);
+    }
     const detail = new THREE.Group();
     detail.position.copy(g.position);
     detail.rotation.copy(g.rotation);
