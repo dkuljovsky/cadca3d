@@ -627,6 +627,7 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
   // in reality and share a deck level; solved independently the path
   // deck settles lower. Raise path deck vertices to the neighbouring
   // road/rail deck height, then smooth along the way.
+  const sharedPath = new Uint8Array(nItems);
   {
     const pts = [];
     for (let i = 0; i < nItems; i++) {
@@ -657,7 +658,7 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
     }
     for (const q of pts) {
       if (q.kind !== "path" || anchored[q.v]) continue;
-      let best = y[q.v];
+      let best = y[q.v], tied = false;
       const cx = Math.floor(q.x / PC), cz = Math.floor(q.z / PC);
       for (let dz = -1; dz <= 1; dz++)
         for (let dx = -1; dx <= 1; dx++)
@@ -669,8 +670,10 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
             if (o.layer !== q.layer) continue;
             if (Math.abs(o.tx * q.tx + o.tz * q.tz) < 0.7) continue;
             if (Math.hypot(o.x - q.x, o.z - q.z) > 14) continue;
+            tied = true;
             if (y[o.v] > best) best = y[o.v];
           }
+      if (tied) sharedPath[q.w] = 1;
       y[q.v] = best;
     }
     // smooth path decks along their way so the raise has no steps
@@ -690,7 +693,7 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
   // plateau at their high point, ramping down only near pinned ends.
   for (let i = 0; i < nItems; i++) {
     const ids = varOf[i];
-    if (!ids || kindOf(i) !== "path") continue;
+    if (!ids || kindOf(i) !== "path" || sharedPath[i]) continue;
     const m = ids.length, sArr = sOf[i], L = sArr[m - 1];
     if (L < 15) continue;
     const it = items[i];

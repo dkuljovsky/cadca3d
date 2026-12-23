@@ -357,7 +357,7 @@ export async function buildFences(city, terrain, opts = {}) {
   // runs along the edge). Short candidate runs are the edge band of a
   // bridge crossing over a ground fence, not a parapet, so they are
   // dropped unless they cover most of the fence.
-  const fenceLevels = (pts, allowDeck = true) => {
+  const fenceLevels = (pts, allowDeck = true, type = 'fence') => {
     const n = pts.length;
     const gy = pts.map(([x, z]) => terrain.heightAt(x, z));
     if (!deckYAt) {
@@ -403,6 +403,14 @@ export async function buildFences(city, terrain, opts = {}) {
       const deckWall = elevated > 0 && votes / elevated > 0.35;
       for (let i = 0; i < n; i++)
         cand[i] = deckWall && deckY[i] > gy[i] + 0.8;
+    } else if (type !== 'noise_barrier') {
+      // A ground fence briefly passing under/near an elevated bridge must not
+      // climb onto its deck: only let a barrier follow the deck when a real
+      // part of its length does. Deck-edge guard rails and small bridge
+      // fences pass this; park boundary fences crossing under a footbridge
+      // stay on the ground.
+      const votes = cand.filter(Boolean).length;
+      if (votes / n < 0.25) cand.fill(false);
     }
     const hs = pts.map((_, i) =>
       cand[i] && deckY[i] > -Infinity
@@ -564,7 +572,7 @@ export async function buildFences(city, terrain, opts = {}) {
     // rather than climbing onto a deck it merely runs alongside.
     const allowDeck = type !== 'noise_barrier' ? true
       : (f.l || 0) >= 1 ? true : 'edge';
-    const { hs, onDeck } = fenceLevels(pts, allowDeck);
+    const { hs, onDeck } = fenceLevels(pts, allowDeck, type);
     const MW = 2; // median window, points
     const med = hs.map((_, i) => {
       const a = hs
