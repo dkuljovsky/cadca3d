@@ -373,20 +373,22 @@ export function addRibbon(
       for (let i = 0; i < n; i++) {
         const f = frameAt(p, i, n);
         const hw = (width / 2) * f.scale;
-        F[i] =
-          Math.max(
-            terrain.heightAt(f.x, f.z),
-            terrain.heightAt(f.x + f.nx * hw, f.z + f.nz * hw),
-            terrain.heightAt(f.x - f.nx * hw, f.z - f.nz * hw),
-          ) + yOff;
+        F[i] = lightSkirt
+          ? terrain.heightAt(f.x, f.z) + yOff // paths are tilted to the ground across their width, not raised onto it
+          : Math.max(
+              terrain.heightAt(f.x, f.z),
+              terrain.heightAt(f.x + f.nx * hw, f.z + f.nz * hw),
+              terrain.heightAt(f.x - f.nx * hw, f.z - f.nz * hw),
+            ) + yOff;
       }
       let sp = 0;
       for (let i = 1; i < n; i++)
         sp += Math.hypot(p[i * 2] - p[i * 2 - 2], p[i * 2 + 1] - p[i * 2 - 1]);
       sp = sp / Math.max(1, n - 1) || 5;
       const big = smoothPasses >= 5; // roads (paths use a tighter easing)
-      const Rd = Math.max(1, Math.round((big ? 14 : 6) / sp));
-      const Rb = Math.max(1, Math.round((big ? 16 : 7) / sp));
+      // paths hug the ground: a short dilation/blur only (a wide envelope lifts them off the slope)
+      const Rd = lightSkirt ? 1 : Math.max(1, Math.round((big ? 14 : 6) / sp));
+      const Rb = lightSkirt ? 2 : Math.max(1, Math.round((big ? 16 : 7) / sp));
       let E = new Float64Array(n);
       for (let i = 0; i < n; i++) {
         let mx = -Infinity;
@@ -468,7 +470,8 @@ export function addRibbon(
       } else {
         // Smoothed profile, but never below terrain at center or either edge.
         const edgeClamp = i > 0 && i < n - 1;
-        const floor = Math.max(
+        const tc = terrain.heightAt(f.x, f.z);
+        const floor = lightSkirt ? tc + yOff : Math.max(
           terrain.heightAt(f.x, f.z) + yOff,
           terrain.heightAt(lx, lz) + yOff,
           terrain.heightAt(rx, rz) + yOff,
@@ -480,6 +483,13 @@ export function addRibbon(
       ly = y;
       ry = y;
       cy = y;
+      if (lightSkirt && !elevated) {
+        // follow the cross-slope: each edge keeps the ground's height difference to the centre
+        const tc = terrain.heightAt(f.x, f.z);
+        const cl = (v) => (v < -0.8 ? -0.8 : v > 0.8 ? 0.8 : v);
+        ly = y + cl(terrain.heightAt(lx, lz) - tc);
+        ry = y + cl(terrain.heightAt(rx, rz) - tc);
+      }
     } else {
       ly = terrain.heightAt(lx, lz) + yOff;
       ry = terrain.heightAt(rx, rz) + yOff;
@@ -627,6 +637,7 @@ export function addRibbon(
         const rr = (want * step) / 10;
         const gg = terrain.heightAt(top[0] + ox * rr, top[2] + oz * rr) - 0.2;
         if (gg >= top[1] - 0.15) break;
+        if (skirtOut.block && skirtOut.block(top[0] + ox * rr, top[2] + oz * rr, top[0], top[2])) break;
         run = rr;
         gy = gg;
       }

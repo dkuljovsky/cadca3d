@@ -260,7 +260,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         i1 = Math.floor((Math.max(ax, bx) + pad) / SEG_CELL);
       const j0 = Math.floor((Math.min(az, bz) - pad) / SEG_CELL),
         j1 = Math.floor((Math.max(az, bz) + pad) / SEG_CELL);
-      const seg = { ax, az, bx, bz, hw, wi, isPath };
+      const seg = { ax, az, bx, bz, hw, wi, isPath, lv: r.b > 0 ? 1 : 0 };
       for (let j = j0; j <= j1; j++)
         for (let i = i0; i <= i1; i++) {
           const key = i + "," + j;
@@ -270,6 +270,67 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         }
     }
   }
+  // One-way carriageways that start/end on a two-way road (a dual carriageway splitting into two one-way
+  // bridges, say): each one meets the two-way road in ITS lane (right-hand traffic), not on the centre line.
+  // Only the drawn geometry moves; the vertex count and the shared node stay untouched.
+  const nodeKey = (x, z) => Math.round(x * 10) + "," + Math.round(z * 10);
+  const twoWayAt = new Map(); // node -> widest two-way carriageway ending/passing there
+  for (let wi = 0; wi < roadWays.length; wi++) {
+    const r = roadWays[wi], cls = classes[r.k];
+    if (!cls || r.tu || r.ow || PATH_CLASSES.has(cls.name)) continue;
+    const w2 = roadWidth(r, cls), p = r.p;
+    for (const [x, z] of [[p[0], p[1]], [p[p.length - 2], p[p.length - 1]]]) {
+      const k = nodeKey(x, z);
+      if (!(twoWayAt.get(k) >= w2)) twoWayAt.set(k, w2);
+    }
+  }
+  const laneAlignedP = (r, width) => {
+    if (!r.ow || r.p.length < 6) return r.p;
+    const p = r.p, n = p.length / 2, rev = r.ow < 0;
+    const q = Array.from(p);
+    let any = false;
+    for (const atEnd of [false, true]) {
+      const e = atEnd ? n - 1 : 0;
+      const w2 = twoWayAt.get(nodeKey(p[e * 2], p[e * 2 + 1]));
+      if (!(w2 > width + 0.6)) continue;
+      const off = Math.min(6, (w2 - width) / 2);
+      // heading of travel at this end
+      const i0 = atEnd ? n - 2 : 0, i1 = atEnd ? n - 1 : 1;
+      let hx = p[i1 * 2] - p[i0 * 2], hz = p[i1 * 2 + 1] - p[i0 * 2 + 1];
+      if (rev) { hx = -hx; hz = -hz; }
+      const hl = Math.hypot(hx, hz) || 1;
+      const rx = -hz / hl, rz = hx / hl; // right of the direction of travel (x east, z south)
+      let L = 0; for (let k = 1; k < n; k++) L += Math.hypot(p[k * 2] - p[k * 2 - 2], p[k * 2 + 1] - p[k * 2 - 1]);
+      const T = Math.min(30, L * 0.6);
+      let sAcc = 0;
+      for (let k = 0; k < n; k++) {
+        const kk = atEnd ? n - 1 - k : k;
+        if (k) sAcc += Math.hypot(p[kk * 2] - p[(atEnd ? kk + 1 : kk - 1) * 2], p[kk * 2 + 1] - p[(atEnd ? kk + 1 : kk - 1) * 2 + 1]);
+        if (sAcc >= T) break;
+        const u = 1 - sAcc / T, f = u * u * (3 - 2 * u);
+        q[kk * 2] += rx * off * f; q[kk * 2 + 1] += rz * off * f;
+        any = true;
+      }
+    }
+    return any ? q : r.p;
+  };
+  // Embankment skirts must not run across another road: true when (x, z) lies on a ground carriageway
+  // that the skirt's own top edge (tx, tz) is not already part of / beside.
+  skirt.block = (x, z, tx, tz) => {
+    const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+    if (!arr) return false;
+    for (const s of arr) {
+      if (s.isPath || s.lv) continue;
+      const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
+      const dist = (px, pz) => {
+        let t = ((px - s.ax) * dx + (pz - s.az) * dz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
+        return Math.hypot(px - (s.ax + dx * t), pz - (s.az + dz * t));
+      };
+      if (dist(tx, tz) < s.hw + 1.5) continue; // the road this skirt belongs to (or runs right beside)
+      if (dist(x, z) < s.hw + 0.3) return true;
+    }
+    return false;
+  };
   const nearestRoadSeg = (x, z) => {
     const arr = segGrid.get(
       Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL),
@@ -330,6 +391,37 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       if (ex * ex + ez * ez < (s.hw + margin) * (s.hw + margin)) return false;
     }
     return true;
+  };
+  // A footway / track that ends on a road is drawn only up to the carriageway edge (it used to run on to the
+  // centreline, as a raised tongue lying on the asphalt).
+  const trimPathEnds = (p) => {
+    const gap = (x, z) => {
+      const h = nearestRoadSeg(x, z);
+      return h ? Math.sqrt(h.d2) - h.s.hw : Infinity;
+    };
+    const q = Array.from(p);
+    for (const atEnd of [false, true]) {
+      for (let guard = 0; guard < 6 && q.length > 4; guard++) {
+        const n = q.length / 2;
+        const e = atEnd ? n - 1 : 0, f = atEnd ? n - 2 : 1; // end vertex, its inner neighbour
+        const ex = q[e * 2], ez = q[e * 2 + 1];
+        if (gap(ex, ez) > -0.2) break; // end is not inside a carriageway
+        const fx = q[f * 2], fz = q[f * 2 + 1];
+        if (gap(fx, fz) <= -0.2) { // neighbour inside too: drop the end vertex and look again
+          q.splice(e * 2, 2);
+          continue;
+        }
+        let lo = 0, hi = 1; // t from the inner neighbour (outside) to the end (inside)
+        for (let it = 0; it < 14; it++) {
+          const t = (lo + hi) / 2;
+          if (gap(fx + (ex - fx) * t, fz + (ez - fz) * t) > -0.1) lo = t; else hi = t;
+        }
+        q[e * 2] = fx + (ex - fx) * hi;
+        q[e * 2 + 1] = fz + (ez - fz) * hi;
+        break;
+      }
+    }
+    return q.length >= 4 ? q : p;
   };
   const offsetFromRoad = (p, halfW) => {
     const n = p.length / 2;
@@ -468,9 +560,10 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         ? offsetFromRoad(r.p, width / 2)
         : r.p;
     if (bd) {
+      const bp = laneAlignedP(r, width);
       addRibbon(
         out,
-        r.p,
+        bp,
         width,
         0,
         isPath ? 3 : 12,
@@ -482,7 +575,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       if (bd.len >= 3.5)
         addBridgeStructure(
           concrete,
-          r.p,
+          bp,
           bd.deck,
           width,
           roadKind(r),
@@ -497,7 +590,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         );
       addDeckSegments(
         deckSegs,
-        r.p,
+        bp,
         bd.deck,
         width / 2 + (isPath ? 0.05 : 0.35),
       );
@@ -606,7 +699,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
             r.p.slice(g0 * 2, g1 * 2 + 2),
             lvl ? lvl.slice(g0, g1 + 1) : null,
           );
-      } else drawGround(walkPath, lvl);
+      } else drawGround(isPath && !dprof && !lvl ? trimPathEnds(walkPath) : walkPath, lvl);
     }
   }
 

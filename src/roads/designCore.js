@@ -213,7 +213,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   }
 
   // ------------------------------------------------------------ clearance under bridges
-  const CLEAR = 6.2; // deck surface to road surface below
+  const CLEAR = 5.9; // deck surface to road design level below (deck off 5.6 + road yOff 0.2 + margin)
   const ub = new Float64Array(N).fill(Infinity);
   for (const w of ways) {
     for (let k = 0; k < w.n; k++) {
@@ -408,6 +408,28 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
       }
     }
   }
+  // Terrain must also stay clear of bridge decks: ground roads beside or below a bridge pull the terrain up
+  // (embankment fill), and where the deck is lower than that fill the soil would stick through the lanes.
+  // These samples are hard caps only (projection / min-cap); they never pull the terrain up.
+  const nR = sY.length;
+  const BRIDGE_CLEAR = 1.2, ABUT_FREE = 12;
+  for (const b of bridgeSegs) {
+    const dx = b.bx - b.ax, dz = b.bz - b.az, len = Math.hypot(dx, dz) || 1;
+    const nx_ = -dz / len, nz_ = dx / len, hwB = b.hw + 1.5;
+    const steps = Math.max(1, Math.ceil(len / 1.5));
+    for (let q = 0; q <= steps; q++) {
+      const t = q / steps, px = b.ax + dx * t, pz = b.az + dz * t;
+      // clearance grows from 0.12 m at an abutment to BRIDGE_CLEAR 12 m inside the span
+      const dEnd = Math.min(Math.hypot(px - b.ex0, pz - b.ez0), Math.hypot(px - b.ex1, pz - b.ez1));
+      const ymax = b.ya + (b.yb - b.ya) * t - Math.min(BRIDGE_CLEAR, 0.12 + dEnd * ((BRIDGE_CLEAR - 0.12) / ABUT_FREE));
+      for (let o = -2; o <= 2; o++) {
+        const fi = (px + nx_ * hwB * (o / 2) - x0) / stepX, fj = (pz + nz_ * hwB * (o / 2) - z0) / stepZ;
+        const i = Math.floor(fi), j = Math.floor(fj);
+        if (i < 0 || j < 0 || i >= NX - 1 || j >= NZ - 1) continue;
+        sCell.push(j * NX + i); sFx.push(fi - i); sFz.push(fj - j); sY.push(ymax);
+      }
+    }
+  }
   const nS = sY.length;
   const before = new Float32Array(heights);
   // Least-squares fit of the terrain nodes to the road surface. A road with a constant cross level and
@@ -417,13 +439,13 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   {
     const nodeId = new Int32Array(heights.length).fill(-1);
     const nodes = [];
-    for (let s = 0; s < nS; s++) {
+    for (let s = 0; s < nR; s++) {
       const c = sCell[s];
       for (const k of [c, c + 1, c + NX, c + NX + 1]) if (nodeId[k] < 0) { nodeId[k] = nodes.length; nodes.push(k); }
     }
     const M = nodes.length;
-    const sI = new Int32Array(nS * 4), sW = new Float32Array(nS * 4), sT = new Float32Array(nS);
-    for (let s = 0; s < nS; s++) {
+    const sI = new Int32Array(nR * 4), sW = new Float32Array(nR * 4), sT = new Float32Array(nS);
+    for (let s = 0; s < nR; s++) {
       const c = sCell[s], fx = sFx[s], fz = sFz[s], lo = fx + fz <= 1;
       sI[s * 4] = nodeId[c]; sI[s * 4 + 1] = nodeId[c + 1]; sI[s * 4 + 2] = nodeId[c + NX]; sI[s * 4 + 3] = nodeId[c + NX + 1];
       sW[s * 4] = lo ? 1 - fx - fz : 0; sW[s * 4 + 1] = lo ? fx : 1 - fz; sW[s * 4 + 2] = lo ? fz : 1 - fx; sW[s * 4 + 3] = lo ? 0 : fx + fz - 1;
@@ -432,10 +454,10 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     const MU = 1.0;
     const h0 = new Float64Array(M), h = new Float64Array(M), diag = new Float64Array(M).fill(MU);
     for (let n = 0; n < M; n++) h0[n] = h[n] = heights[nodes[n]];
-    for (let s = 0; s < nS * 4; s++) diag[sI[s]] += sW[s] * sW[s];
+    for (let s = 0; s < nR * 4; s++) diag[sI[s]] += sW[s] * sW[s];
     const apply = (v, out) => {
       for (let n = 0; n < M; n++) out[n] = MU * v[n];
-      for (let s = 0; s < nS; s++) {
+      for (let s = 0; s < nR; s++) {
         const o = s * 4;
         const r = sW[o] * v[sI[o]] + sW[o + 1] * v[sI[o + 1]] + sW[o + 2] * v[sI[o + 2]] + sW[o + 3] * v[sI[o + 3]];
         out[sI[o]] += sW[o] * r; out[sI[o + 1]] += sW[o + 1] * r; out[sI[o + 2]] += sW[o + 2] * r; out[sI[o + 3]] += sW[o + 3] * r;
@@ -443,7 +465,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     };
     const b = new Float64Array(M);
     for (let n = 0; n < M; n++) b[n] = MU * h0[n];
-    for (let s = 0; s < nS; s++) { const o = s * 4, t = sT[s]; b[sI[o]] += sW[o] * t; b[sI[o + 1]] += sW[o + 1] * t; b[sI[o + 2]] += sW[o + 2] * t; b[sI[o + 3]] += sW[o + 3] * t; }
+    for (let s = 0; s < nR; s++) { const o = s * 4, t = sT[s]; b[sI[o]] += sW[o] * t; b[sI[o + 1]] += sW[o + 1] * t; b[sI[o + 2]] += sW[o + 2] * t; b[sI[o + 3]] += sW[o + 3] * t; }
     const Ah = new Float64Array(M), r = new Float64Array(M), z = new Float64Array(M), pv = new Float64Array(M), Ap = new Float64Array(M);
     apply(h, Ah);
     let rz = 0;
@@ -507,6 +529,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
       }
     }
   }
+  for (let q = nR; q < nS; q++) refCell[sCell[q]] = 1; // bridge cap samples need their cells refined too
   const fineRef = new Int32Array(NX * NZ);
   let nFine = 0;
   let fineOut = null;
@@ -549,10 +572,10 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     // least squares over the free sub-nodes (fixed ones act as constants)
     const MU2 = 0.3;
     const diag = new Float64Array(M).fill(MU2);
-    for (let s = 0; s < nS * 4; s++) diag[fI[s]] += fW[s] * fW[s];
+    for (let s = 0; s < nR * 4; s++) diag[fI[s]] += fW[s] * fW[s];
     const applyF = (v, out) => {
       for (let n = 0; n < M; n++) out[n] = fixed[n] ? v[n] : MU2 * v[n];
-      for (let s = 0; s < nS; s++) {
+      for (let s = 0; s < nR; s++) {
         const o = s * 4;
         let r = 0;
         for (let q = 0; q < 4; q++) { const n = fI[o + q]; if (!fixed[n]) r += fW[o + q] * v[n]; }
@@ -561,7 +584,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     };
     const bb = new Float64Array(M);
     for (let n = 0; n < M; n++) bb[n] = fixed[n] ? fH[n] : MU2 * fH0[n];
-    for (let s = 0; s < nS; s++) {
+    for (let s = 0; s < nR; s++) {
       const o = s * 4; let fixedPart = 0;
       for (let q = 0; q < 4; q++) if (fixed[fI[o + q]]) fixedPart += fW[o + q] * fH[fI[o + q]];
       const t = fT[s] - fixedPart;
