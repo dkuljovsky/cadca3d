@@ -1,9 +1,9 @@
 ﻿<!doctype html>
-<html lang="en">
+<html lang="sk">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Čadca 3D — walkable map</title>
+    <title>Čadca 3D – prechádzateľná mapa</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0a'/%3E%3Cpath d='M6 24V14l6-3 5 2v3h4l5-3v11z' fill='%23f2f2f2'/%3E%3C/svg%3E"
@@ -16,38 +16,36 @@
 
     <div id="hud" class="hidden">
       <div class="card" id="status">
-        <span id="mode-badge">WALKING</span>
+        <span id="mode-badge">CHÔDZA</span>
         <span id="status-speed">0.0 m/s</span>
         <span id="status-elev">—</span>
-        <span id="status-time">Day</span>
+        <span id="status-time">Deň</span>
       </div>
     </div>
 
     <div id="minimap-wrap" class="hidden">
       <canvas id="minimap" width="220" height="220"></canvas>
-      <div class="north">N</div>
+      <div class="north">S</div>
     </div>
 
     <div id="fullmap" class="hidden">
       <canvas id="fullmap-canvas" width="880" height="880"></canvas>
-      <div class="north">N</div>
-      <div class="fullmap-hint">M — close map</div>
+      <div class="north">S</div>
+      <div class="fullmap-hint">M – zavrieť mapu</div>
     </div>
 
     <div id="touch-controls">
-      <div id="touch-stick" aria-label="Move"><div id="touch-knob"></div></div>
+      <div id="touch-stick" aria-label="Pohyb"><div id="touch-knob"></div></div>
       <div id="touch-actions">
         <button class="tbtn" data-action="menu" aria-label="Menu">MENU</button>
-        <button class="tbtn" data-action="jump" aria-label="Jump / ascend">
-          JUMP
+        <button class="tbtn" data-action="jump" aria-label="Skok / stúpanie">
+          SKOK
         </button>
-        <button class="tbtn" data-action="car" aria-label="Car">CAR</button>
-        <button class="tbtn" data-action="fly" aria-label="Fly">FLY</button>
-        <button class="tbtn" data-action="sky" aria-label="Time of day">
-          SKY
-        </button>
-        <button class="tbtn" data-action="down" aria-label="Descend / crouch">
-          DOWN
+        <button class="tbtn" data-action="car" aria-label="Auto">AUTO</button>
+        <button class="tbtn" data-action="fly" aria-label="Let">LET</button>
+        <button class="tbtn" data-action="sky" aria-label="Čas dňa">ČAS</button>
+        <button class="tbtn" data-action="down" aria-label="Klesanie / drep">
+          DOLU
         </button>
       </div>
     </div>
@@ -56,108 +54,113 @@
 
     <div id="overlay">
       <div class="panel">
-        <div class="eyebrow" id="menu-eyebrow">3D map · OpenStreetMap</div>
-        <h1>Čadca and its surroundings <span>3D</span></h1>
+        <div class="eyebrow" id="menu-eyebrow">3D mapa · OpenStreetMap</div>
+        <h1>Čadca a okolie <span>3D</span></h1>
         <p class="lede" id="menu-lede">
-          Explore the town of Čadca and its surroundings in northern Slovakia -
-          every building, street, river and hill generated from OpenStreetMap
-          data and real elevation.
+          Preskúmajte mesto Čadca a jeho okolie na severnom Slovensku – každá
+          budova, ulica, rieka a kopec sú vygenerované z dát OpenStreetMap a
+          skutočnej nadmorskej výšky.
         </p>
 
         <div id="menu-progress" class="hidden">
           <div class="progress-track"><div id="loading-fill"></div></div>
-          <div id="loading-detail">Building the town…</div>
+          <div id="loading-detail">Staviame mesto…</div>
         </div>
 
-        <button id="start-btn">Start</button>
+        <button id="start-btn">Štart</button>
         <button id="settings-btn" class="ghost" aria-expanded="false">
-          Settings
+          Nastavenia
         </button>
 
         <div id="settings" class="hidden">
           <div class="set-row">
-            <span>Quality</span>
+            <span>Kvalita</span>
             <div class="segmented" id="set-quality">
-              <button data-quality="full">Full</button>
-              <button data-quality="low">Low</button>
+              <button data-quality="full">Plná</button>
+              <button data-quality="low">Nízka</button>
             </div>
           </div>
           <div class="set-row">
-            <span>Time of day</span>
-            <select id="set-time" aria-label="Time of day"></select>
+            <span>Čas dňa</span>
+            <select id="set-time" aria-label="Čas dňa"></select>
           </div>
           <div class="set-row">
-            <span>Look sensitivity</span>
+            <span>Citlivosť pohľadu</span>
             <input
               id="set-sens"
               type="range"
               min="50"
               max="200"
               step="5"
-              aria-label="Look sensitivity"
+              aria-label="Citlivosť pohľadu"
             />
           </div>
           <div class="set-row">
-            <span>Field of view</span>
+            <span>Zorné pole</span>
             <input
               id="set-fov"
               type="range"
               min="60"
               max="90"
               step="1"
-              aria-label="Field of view"
+              aria-label="Zorné pole"
             />
           </div>
           <label class="set-row">
-            <span>Minimap</span>
+            <span>Minimapa</span>
             <input id="set-minimap" type="checkbox" class="switch" />
           </label>
           <label class="set-row">
-            <span>Status bar</span>
+            <span>Stavový riadok</span>
             <input id="set-status" type="checkbox" class="switch" />
           </label>
           <label class="set-row">
-            <span>Mute</span>
+            <span>Stlmiť zvuk</span>
             <input id="set-mute" type="checkbox" class="switch" />
           </label>
           <label class="set-row" id="set-fullscreen-row">
-            <span>Fullscreen</span>
+            <span>Celá obrazovka</span>
             <input id="set-fullscreen" type="checkbox" class="switch" />
           </label>
         </div>
 
         <div class="controls-grid controls-kb" id="menu-controls">
           <div>
-            <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Walk</span>
+            <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Chôdza</span>
           </div>
-          <div><kbd>Mouse</kbd><span>Look</span></div>
-          <div><kbd>Shift</kbd><span>Sprint</span></div>
-          <div><kbd>Space</kbd><span>Jump</span></div>
-          <div><kbd>Ctrl</kbd><span>Crouch</span></div>
-          <div><kbd>F</kbd><span>Fly</span></div>
-          <div><kbd>V</kbd><span>Drive</span></div>
-          <div><kbd>N</kbd><span>Time of day</span></div>
-          <div><kbd>M</kbd><span>Full map</span></div>
-          <div><kbd>U</kbd><span>Hide UI</span></div>
-          <div><kbd>H</kbd><span>Status bar</span></div>
-          <div><kbd>P</kbd><span>Copy position link</span></div>
+          <div><kbd>Myš</kbd><span>Pohľad</span></div>
+          <div><kbd>Shift</kbd><span>Šprint</span></div>
+          <div><kbd>Space</kbd><span>Skok</span></div>
+          <div><kbd>Ctrl</kbd><span>Drep</span></div>
+          <div><kbd>F</kbd><span>Let</span></div>
+          <div><kbd>V</kbd><span>Jazda</span></div>
+          <div><kbd>N</kbd><span>Čas dňa</span></div>
+          <div><kbd>M</kbd><span>Celá mapa</span></div>
+          <div><kbd>U</kbd><span>Skryť rozhranie</span></div>
+          <div><kbd>H</kbd><span>Stavový riadok</span></div>
+          <div><kbd>P</kbd><span>Kopírovať odkaz na pozíciu</span></div>
           <div><kbd>Esc</kbd><span>Menu</span></div>
         </div>
         <div class="controls-grid controls-touch">
-          <div><kbd>Stick</kbd><span>Move · full push sprints</span></div>
-          <div><kbd>Drag</kbd><span>Look</span></div>
-          <div><kbd>JUMP</kbd><span>Jump / ascend</span></div>
-          <div><kbd>DOWN</kbd><span>Crouch / descend</span></div>
-          <div><kbd>CAR</kbd><span>Drive</span></div>
-          <div><kbd>FLY</kbd><span>Fly</span></div>
-          <div><kbd>SKY</kbd><span>Time of day</span></div>
+          <div><kbd>Páčka</kbd><span>Pohyb · plný posun = šprint</span></div>
+          <div><kbd>Potiahnutie</kbd><span>Pohľad</span></div>
+          <div><kbd>SKOK</kbd><span>Skok / stúpanie</span></div>
+          <div><kbd>DOLU</kbd><span>Drep / klesanie</span></div>
+          <div><kbd>AUTO</kbd><span>Jazda</span></div>
+          <div><kbd>LET</kbd><span>Let</span></div>
+          <div><kbd>ČAS</kbd><span>Čas dňa</span></div>
           <div><kbd>MENU</kbd><span>Menu</span></div>
         </div>
 
         <div class="credit">
-          © OpenStreetMap contributors (ODbL) · Elevation: ÚGKK SR DMR 5.0 (CC
-          BY 4.0) · Trees: deni_spa (CC BY 4.0)
+          © prispievatelia OpenStreetMap (ODbL) · Výškový model: ÚGKK SR DMR 5.0
+          (CC BY 4.0) · Stromy: deni_spa (CC BY 4.0)
         </div>
+
+        <footer class="author">
+          Autor: Dávid Kuljovský
+          <a href="https://kuljovsky.dev">&lt;kuljovsky.dev&gt;</a>
+        </footer>
       </div>
     </div>
 

@@ -11,7 +11,7 @@
 
 export const TIMES = [
   {
-    name: "Day",
+    name: "Deň",
     at: "2026-05-15T14:30:00Z", // 16:30 CEST, warm late afternoon
     sun: 2.25,
     sunCol: 0xffe1b8,
@@ -31,7 +31,7 @@ export const TIMES = [
     stars: 0,
   },
   {
-    name: "Sunset",
+    name: "Západ slnka",
     at: "2026-05-15T17:45:00Z", // 19:45 CEST, sun 4.5° up in the WNW
     sun: 2.3,
     sunCol: 0xffb07a,
@@ -51,7 +51,7 @@ export const TIMES = [
     stars: 0.42, // faint dusk: only the brighter stars, away from the sun
   },
   {
-    name: "Night",
+    name: "Noc",
     at: "2026-05-15T21:30:00Z", // 23:30 CEST, sun 19.7° below the horizon
     sun: 0.06,
     sunCol: 0x9fb6ff,
@@ -71,7 +71,7 @@ export const TIMES = [
     stars: 1,
   },
   {
-    name: "Sunrise",
+    name: "Východ slnka",
     at: "2026-05-15T03:38:00Z", // 05:38 CEST, sun 4.5° up in the ENE
     sun: 2.15,
     sunCol: 0xffd3ab,

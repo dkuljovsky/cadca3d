@@ -11,6 +11,11 @@
   box-sizing: border-box;
 }
 
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
 html,
 body {
   margin: 0;
@@ -150,6 +155,17 @@ kbd {
 #toast.show {
   opacity: 1;
   transform: translate(-50%, 0);
+}
+
+footer.author {
+  margin-top: 16px;
+  text-align: center;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.32);
+
+  a {
+    color: rgba(255, 255, 255, 0.48);
+  }
 }
 
 /* ---------- minimap ---------- */

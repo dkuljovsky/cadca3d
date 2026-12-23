@@ -136,34 +136,36 @@ function setUiState(state) {
   uiState = state;
   paused = state === "paused";
   if (state === "menu") {
-    startBtn.textContent = "Start";
+    startBtn.textContent = "Štart";
     startBtn.disabled = false;
-    fineEl.textContent = "Nothing is built until you press Start.";
+    if (fineEl) fineEl.textContent = "Mesto sa stavia až po stlačení Štart.";
   } else if (state === "building") {
-    startBtn.textContent = "Building…";
+    startBtn.textContent = "Staviam…";
     startBtn.disabled = true;
     progressEl.classList.remove("hidden");
-    fineEl.textContent = "Generating buildings, streets, forests and terrain.";
+    if (fineEl) fineEl.textContent = "Generujem budovy, ulice, lesy a terén.";
   } else if (state === "ready") {
-    startBtn.textContent = "Enter Čadca";
+    startBtn.textContent = "Vstúpiť do Čadce";
     startBtn.disabled = false;
     progressEl.classList.add("hidden");
-    fineEl.textContent = TOUCH_UI
-      ? "Tap Enter to explore. MENU opens the settings."
-      : "Pointer lock will capture your mouse. Press Esc for the menu.";
+    if (fineEl)
+      fineEl.textContent = TOUCH_UI
+        ? "Ťuknutím na Vstúpiť začnite. MENU otvorí nastavenia."
+        : "Kurzor myši sa uzamkne. Esc otvorí menu.";
     if (TOUCH_UI)
       setTimeout(() => game?.resume(), 60);
   } else if (state === "paused") {
-    eyebrowEl.textContent = "Paused";
-    startBtn.textContent = "Resume";
+    eyebrowEl.textContent = "Pozastavené";
+    startBtn.textContent = "Pokračovať";
     startBtn.disabled = false;
     settingsEl.classList.remove("hidden");
     settingsBtn.setAttribute("aria-expanded", "true");
-    fineEl.textContent = TOUCH_UI
-      ? "Tap MENU in game to come back here."
-      : "Press Esc in game to come back here.";
+    if (fineEl)
+      fineEl.textContent = TOUCH_UI
+        ? "V hre ťuknite na MENU a vrátite sa sem."
+        : "V hre stlačte Esc a vrátite sa sem.";
   } else if (state === "playing") {
-    eyebrowEl.textContent = "Walkable 3D map · OpenStreetMap";
+    eyebrowEl.textContent = "Prechádzateľná 3D mapa · OpenStreetMap";
   }
 }
 
@@ -362,7 +364,7 @@ async function boot() {
   }
 
   // ---------------------------------------------------------- load data
-  setLoading(6, "loading map data");
+  setLoading(6, "načítavam dáta mapy");
   const [city, tbuf] = await Promise.all([
     fetch("data/city.json").then((r) => {
       if (!r.ok) throw new Error("data/city.json: HTTP " + r.status);
@@ -382,10 +384,10 @@ async function boot() {
   } catch {
     /* optional */
   }
-  document.title = `${city.meta.name} 3D — walkable map`;
+  document.title = `${city.meta.name} 3D – prechádzateľná mapa`;
   __mark("load map data");
 
-  setLoading(15, "shaping terrain");
+  setLoading(15, "tvarujem terén");
   await pauseFrame();
   const terrain = createTerrain(city.meta, tbuf);
   __mark("createTerrain");
@@ -395,7 +397,7 @@ async function boot() {
   // The numeric solver runs in a Web Worker so the loading screen stays responsive.
   const roadPre = await prepareBridgeDecks(city, terrain);
   __mark("prepareBridgeDecks");
-  setLoading(16, "designing streets & slopes");
+  setLoading(16, "navrhujem ulice a svahy");
   const roadDesign = await designRoads(terrain, city, roadPre, {
     onProgress: (f) => setLoading(16 + f * 15),
   });
@@ -547,7 +549,7 @@ async function boot() {
 
   setLoading(
     32,
-    `extruding ${city.buildings.length.toLocaleString("en")} buildings`,
+    `vytváram ${city.buildings.length.toLocaleString("sk")} budov`,
   );
   await pauseFrame();
   const bld = await buildBuildings(city, terrain, maxAniso);
@@ -565,7 +567,7 @@ async function boot() {
   }
   if (bld.landmarkMesh) scene.add(bld.landmarkMesh);
 
-  setLoading(58, "laying streets & rails");
+  setLoading(58, "ukladám ulice a koľaje");
   await pauseFrame();
   // Groups with distance-LOD tiers register here; updated per frame.
   const lodUpdaters = [terrainMesh];
@@ -683,7 +685,7 @@ async function boot() {
     terrainMat.needsUpdate = true;
   }
 
-  setLoading(70, "planting parks, rivers & forests");
+  setLoading(70, "sadím parky, rieky a lesy");
   await pauseFrame();
   const greens = await buildGreens(city, terrain, maxAniso);
   if (greens) {
@@ -764,7 +766,7 @@ async function boot() {
     lodUpdaters.push(firepits);
   }
   __mark("firepits");
-  setLoading(78, "baking tree impostors");
+  setLoading(78, "pripravujem textúry stromov");
   await pauseFrame();
   let treeImpostors = null;
   try {
@@ -773,7 +775,7 @@ async function boot() {
     console.warn("[trees] impostor bake failed, using procedural trees:", err);
   }
   __mark("prepareTreeImpostors");
-  setLoading(80, "growing forests");
+  setLoading(80, "generujem lesy");
   await pauseFrame();
   const trees = buildTrees(city, terrain, {
     collision: bld.collision,
@@ -799,7 +801,7 @@ async function boot() {
       const n = trees.userData.chunks;
       if (n === lastChunks) break;
       lastChunks = n;
-      setLoading(80 + Math.min(5, n / 12), `growing forests (${n} chunks)`);
+      setLoading(80 + Math.min(5, n / 12), `generujem lesy (${n} dielov)`);
       await yieldToBrowser();
     }
   }
@@ -825,7 +827,7 @@ async function boot() {
     canopyBuilding = true;
     try {
       const g = await buildForestCanopy(city, terrain, {
-        onProgress: (f) => setLoading(86 + f * 4, "shading the far forest"),
+        onProgress: (f) => setLoading(86 + f * 4, "stíňujem vzdialený les"),
         maxDist: CANOPY_MAX,
         crown: treeImpostors?.crownColor,
       });
@@ -890,10 +892,10 @@ async function boot() {
   // const grounds = buildLandmarkGrounds(city, terrain, bld.collision);
   // if (grounds) scene.add(grounds);
 
-  setLoading(90, "loading custom models");
+  setLoading(90, "načítavam vlastné modely");
   await loadCustomModels(city, terrain, scene, bld.collision);
 
-  setLoading(93, "drawing the minimap");
+  setLoading(93, "kreslím minimapu");
   await pauseFrame();
   const minimap = createMinimap(city, terrain);
   const fullmap = createMinimap(city, terrain, $("#fullmap-canvas"), 1050);
@@ -1090,7 +1092,7 @@ async function boot() {
       (player.fly
         ? ` h=${Math.max(0, player.pos.y - terrain.heightAt(player.pos.x, player.pos.z)).toFixed(1)}`
         : "");
-    const ok = () => toast("Copied " + short);
+    const ok = () => toast("Skopírované: " + short);
     const fallback = () => {
       // Clipboard API unavailable (permissions, focus, insecure context):
       // log it and select it in a temporary field so Ctrl+C still works.
@@ -1108,7 +1110,7 @@ async function boot() {
       }
       ta.remove();
       if (copied) ok();
-      else toast("Clipboard blocked - " + short + " (logged to console)");
+      else toast("Schránka nedostupná – " + short + " (zapísané do konzoly)");
     };
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(url).then(ok, fallback);
@@ -1199,10 +1201,10 @@ async function boot() {
 
   function updateHud() {
     badge.textContent = driveMode
-      ? "DRIVING"
+      ? "JAZDA"
       : player.fly
-        ? "FLYING"
-        : "WALKING";
+        ? "LET"
+        : "CHÔDZA";
     statusEl.classList.toggle("flying", player.fly && !driveMode);
     speedEl.textContent = driveMode
       ? Math.round(car.speedMs * 3.6) +
@@ -1261,7 +1263,7 @@ async function boot() {
       }
     }
     dpr.reset();
-    toast(low ? "Low performance mode" : "Full quality");
+    toast(low ? "Nízkovýkonový režim" : "Plná kvalita");
   }
   if (game) {
     game.qualityReady = true;
@@ -1481,7 +1483,7 @@ async function boot() {
   __mark("setup+first frame");
 
   // ---------------------------------------------------------- done
-  setLoading(100, "ready");
+  setLoading(100, "hotovo");
   if (SHOT) {
     overlay.classList.add("hidden");
     hud.classList.add("hidden");
@@ -1527,11 +1529,11 @@ function startBoot() {
     progressEl.classList.remove("hidden");
     const detail = $("#loading-detail");
     if (detail) {
-      detail.textContent = "Failed to load: " + err.message;
+      detail.textContent = "Načítanie zlyhalo: " + err.message;
       detail.style.color = "#f2f2f2";
       detail.style.fontWeight = "700";
     }
-    startBtn.textContent = "Failed — reload to retry";
+    startBtn.textContent = "Zlyhalo – obnovte stránku";
     startBtn.disabled = true;
   });
 }
