@@ -4,7 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Čadca 3D — walkable map</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0a'/%3E%3Cpath d='M6 24V14l6-3 5 2v3h4l5-3v11z' fill='%23f2f2f2'/%3E%3C/svg%3E" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0a'/%3E%3Cpath d='M6 24V14l6-3 5 2v3h4l5-3v11z' fill='%23f2f2f2'/%3E%3C/svg%3E"
+    />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -35,11 +38,17 @@
       <div id="touch-stick" aria-label="Move"><div id="touch-knob"></div></div>
       <div id="touch-actions">
         <button class="tbtn" data-action="menu" aria-label="Menu">MENU</button>
-        <button class="tbtn" data-action="jump" aria-label="Jump / ascend">JUMP</button>
+        <button class="tbtn" data-action="jump" aria-label="Jump / ascend">
+          JUMP
+        </button>
         <button class="tbtn" data-action="car" aria-label="Car">CAR</button>
         <button class="tbtn" data-action="fly" aria-label="Fly">FLY</button>
-        <button class="tbtn" data-action="sky" aria-label="Time of day">SKY</button>
-        <button class="tbtn" data-action="down" aria-label="Descend / crouch">DOWN</button>
+        <button class="tbtn" data-action="sky" aria-label="Time of day">
+          SKY
+        </button>
+        <button class="tbtn" data-action="down" aria-label="Descend / crouch">
+          DOWN
+        </button>
       </div>
     </div>
 
@@ -47,11 +56,12 @@
 
     <div id="overlay">
       <div class="panel">
-        <div class="eyebrow" id="menu-eyebrow">Walkable 3D map · OpenStreetMap</div>
-        <h1>Čadca<span>3D</span></h1>
+        <div class="eyebrow" id="menu-eyebrow">3D map · OpenStreetMap</div>
+        <h1>Čadca and its surroundings <span>3D</span></h1>
         <p class="lede" id="menu-lede">
-          Explore the real town of Čadca in northern Slovakia — every building, street,
-          river and hill generated from OpenStreetMap data and real elevation.
+          Explore the town of Čadca and its surroundings in northern Slovakia -
+          every building, street, river and hill generated from OpenStreetMap
+          data and real elevation.
         </p>
 
         <div id="menu-progress" class="hidden">
@@ -60,7 +70,9 @@
         </div>
 
         <button id="start-btn">Start</button>
-        <button id="settings-btn" class="ghost" aria-expanded="false">Settings</button>
+        <button id="settings-btn" class="ghost" aria-expanded="false">
+          Settings
+        </button>
 
         <div id="settings" class="hidden">
           <div class="set-row">
@@ -76,11 +88,25 @@
           </div>
           <div class="set-row">
             <span>Look sensitivity</span>
-            <input id="set-sens" type="range" min="50" max="200" step="5" aria-label="Look sensitivity" />
+            <input
+              id="set-sens"
+              type="range"
+              min="50"
+              max="200"
+              step="5"
+              aria-label="Look sensitivity"
+            />
           </div>
           <div class="set-row">
             <span>Field of view</span>
-            <input id="set-fov" type="range" min="60" max="90" step="1" aria-label="Field of view" />
+            <input
+              id="set-fov"
+              type="range"
+              min="60"
+              max="90"
+              step="1"
+              aria-label="Field of view"
+            />
           </div>
           <label class="set-row">
             <span>Minimap</span>
@@ -101,7 +127,9 @@
         </div>
 
         <div class="controls-grid controls-kb" id="menu-controls">
-          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Walk</span></div>
+          <div>
+            <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Walk</span>
+          </div>
           <div><kbd>Mouse</kbd><span>Look</span></div>
           <div><kbd>Shift</kbd><span>Sprint</span></div>
           <div><kbd>Space</kbd><span>Jump</span></div>
@@ -125,8 +153,11 @@
           <div><kbd>SKY</kbd><span>Time of day</span></div>
           <div><kbd>MENU</kbd><span>Menu</span></div>
         </div>
-        <div class="fine" id="menu-fine">Nothing is built until you press Start.</div>
-        <div class="credit">© OpenStreetMap contributors (ODbL) · Elevation: ÚGKK SR DMR 5.0 (CC BY 4.0) · Trees: deni_spa (CC BY 4.0)</div>
+
+        <div class="credit">
+          © OpenStreetMap contributors (ODbL) · Elevation: ÚGKK SR DMR 5.0 (CC
+          BY 4.0) · Trees: deni_spa (CC BY 4.0)
+        </div>
       </div>
     </div>
 

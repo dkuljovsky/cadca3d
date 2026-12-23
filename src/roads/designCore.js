@@ -68,7 +68,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
       zs[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       arc[k] = s;
     }
-    ways.push({ idx, name, grp, w: Math.min(30, r.w || classes[r.k].width), n: n + 1, v0: N, xs, zs, arc, L });
+    ways.push({ idx, dual: !!r.ow && (name === 'motorway' || name === 'trunk'), name, grp, w: Math.min(30, r.w || classes[r.k].width), n: n + 1, v0: N, xs, zs, arc, L });
     N += n + 1;
   });
   if (!ways.length) return null;
@@ -169,34 +169,35 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   }
   // parallel roads (dual carriageways, ramps running next to the main line) must stay level with
   // each other: a soft tie between nodes of different ways that run side by side
-  const PAR_R = 10, W_PAR = 10;
+  const PAR_R = 10, W_PAR = 10, PAR_FAR = 36, W_PAR_FAR = 5; // the two carriageways of a motorway stay level with each other
   let nPar = 0;
   for (let wi = 0; wi < ways.length; wi++) {
     const w = ways[wi];
     for (let k = 1; k < w.n - 1; k++) {
       const x = w.xs[k], z = w.zs[k];
       const dx = w.xs[k + 1] - w.xs[k - 1], dz = w.zs[k + 1] - w.zs[k - 1], dl = Math.hypot(dx, dz) || 1;
-      const s = nearestSeg(x, z, wi, PAR_R, (wj, kk) => {
+      const s = nearestSeg(x, z, wi, w.dual ? PAR_FAR : PAR_R, (wj, kk) => {
         if (wj < wi) return true; // each pair once
         const o = ways[wj];
         const ox = o.xs[kk + 1] - o.xs[kk], oz = o.zs[kk + 1] - o.zs[kk], ol = Math.hypot(ox, oz) || 1;
         return Math.abs((dx * ox + dz * oz) / (dl * ol)) < 0.85;
       });
-      if (!s) continue;
+      if (!s || (s.d > PAR_R && !ways[s.wi].dual)) continue;
       const a = ways[s.wi].v0 + s.k;
-      addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, W_PAR);
+      addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, s.d > PAR_R ? W_PAR_FAR : W_PAR);
       nPar++;
     }
   }
   // roads whose footprints overlap (merges, hairpins next to a main road, crossings at grade) share one
   // surface there whatever their direction, otherwise one of them is buried or floats
-  const OVL_R = 4.5, W_OVL = 40;
+  const OVL_R = 4.5, W_OVL = 40, OVL_MAX = 10, OVL_F = 1;
   let nOvl = 0;
   for (let wi = 0; wi < ways.length; wi++) {
     const w = ways[wi];
     for (let k = 1; k < w.n - 1; k++) {
-      const s = nearestSeg(w.xs[k], w.zs[k], wi, OVL_R, (wj) => wj < wi);
-      if (!s) continue;
+      const s = nearestSeg(w.xs[k], w.zs[k], wi, OVL_MAX, (wj) => wj < wi);
+      // footprints (not just centre lines) must share one surface: reach = half widths + margin
+      if (!s || s.d > Math.min(OVL_MAX, Math.max(OVL_R, (w.w + ways[s.wi].w) / 2 * OVL_F + 1))) continue;
       const a = ways[s.wi].v0 + s.k;
       addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, W_OVL);
       nOvl++;
@@ -308,8 +309,9 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     for (const w of ways) {
       for (let k = 0; k < w.n - 1; k++) {
         const a = w.v0 + k, b = a + 1, ds = w.arc[k + 1] - w.arc[k];
-        const lim = w.grp.g * ds * (round < 20 ? 0.93 : 0.97), d = y[b] - y[a];
-        if (Math.abs(d) > w.grp.g * ds) viol++;
+        const gk = w.grp.g;
+        const lim = gk * ds * (round < 20 ? 0.93 : 0.97), d = y[b] - y[a];
+        if (Math.abs(d) > gk * ds) viol++;
         worst = Math.max(worst, Math.abs(d) / ds);
         if (Math.abs(d) > lim) { dyn2.a.push(a); dyn2.b.push(b); dyn2.d.push(Math.sign(d) * lim); dyn2.w.push(Wg); }
       }
