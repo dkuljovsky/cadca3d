@@ -1,7 +1,7 @@
 // Facade textures: window/door painting, weathering, per-style facades and
 // the style picked for each building. 4 bays x 4 floors per tile.
 
-import { makeCanvas, canvasTex, mulberry32, wrapBlotch } from "./core.js";
+import { makeCanvas, canvasTex, mulberry32, wrapBlotch, speckle } from "./core.js";
 
 function windowPath(c, wx, wy, ww, wh, arch) {
   c.beginPath();
@@ -565,16 +565,29 @@ function makeFacadeTextures(styleOrAnisotropy = 8, maybeAnisotropy = 8) {
   }
 
   const S = 512, CELL = 128, N = 4;
-  const [c, ctx] = makeCanvas(S, S);
+  // Colour and bump render at 2x (1024px over the 16 m tile): at street
+  // level a 512 tile is ~32 px/m and windows/frames go soft. All drawing
+  // below stays in 512-space via the context transform. Emissive/glass
+  // masks stay 512 — they carry no fine detail.
+  const SS = 2;
+  const [c, ctx] = makeCanvas(S * SS, S * SS);
   const [ec, ectx] = makeCanvas(S, S);
   const [gc, gctx] = makeCanvas(S, S);
-  const [bc, bctx] = makeCanvas(S, S);
-  const pack = () => ({
+  const [bc, bctx] = makeCanvas(S * SS, S * SS);
+  ctx.scale(SS, SS);
+  bctx.scale(SS, SS);
+  const pack = () => {
+    // fine plaster/masonry grain at device resolution, so flat painted
+    // areas don't read as airbrushed gradients up close
+    speckle(ctx, S * SS, S * SS, 6);
+    speckle(bctx, S * SS, S * SS, 9);
+    return {
     map: canvasTex(c, { anisotropy }),
     emissiveMap: canvasTex(ec, { anisotropy }),
     glassMap: canvasTex(gc, { srgb: false, anisotropy }),
     bumpMap: canvasTex(bc, { srgb: false, anisotropy }),
-  });
+    };
+  };
 
   let seed = (style.length * 2654435761 + 0x9e3779b9) >>> 0;
   const rnd = mulberry32(seed);

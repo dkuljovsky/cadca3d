@@ -129,6 +129,10 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
       const t = garageTints[Math.abs((((b.p?.[0] || 0) * 10) | 0) + (((b.p?.[1] || 0) * 10) | 0) * 5) % garageTints.length];
       cr = t[0]; cg = t[1]; cb = t[2];
     }
+    // Per-building bay offset so identical styles don't repeat the same
+    // window/curtain/door pattern in lockstep down a street. Quarter-tile
+    // steps keep windows on the bay grid; v stays ground-anchored.
+    const uOff = Math.floor(hash01(bi * 3.71 + p[0] * 0.013) * 4) * 0.25;
     const lodKey = chunkKeyAt(p[0], p[1]);
     const L = lodBufIn(lodKey);
     // The distant proxy is an oriented four-sided footprint: enough to retain
@@ -186,19 +190,33 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
       const len = Math.hypot(dx, dz);
       if (len < 0.05) continue;
       const nx = dz / len, nz = -dx / len; // outward normal for CCW ring
-      const u0 = cum / U_TILE, u1 = (cum + len) / U_TILE;
+      const u0 = uOff + cum / U_TILE, u1 = uOff + (cum + len) / U_TILE;
       cum += len;
       if (facadeStyle === "apartment" || facadeStyle === "retail" || facadeStyle === "commercial" || facadeStyle === "office") {
         wallEdges.push({ ax, az, bx, bz, len, nx, nz });
       }
 
+      // Two-row wall quad: the bottom ~1.4 m darkens toward the ground
+      // (baked AO / splash-zone grime) instead of meeting the pavement
+      // at full brightness.
+      const midY = Math.min(topY - 0.05, groundY + 1.4);
+      const vMid = vBase + ((midY - baseY) / (topY - baseY)) * (vTop - vBase);
       const o = W.pos.length / 3;
-      W.pos.push(ax, baseY, az, bx, baseY, bz, bx, topY, bz, ax, topY, az);
-      W.nor.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
-      W.uv.push(u0, vBase, u1, vBase, u1, vTop, u0, vTop);
-      W.col.push(cr, cg, cb, cr, cg, cb, cr, cg, cb, cr, cg, cb);
+      W.pos.push(
+        ax, baseY, az, bx, baseY, bz,
+        bx, midY, bz, ax, midY, az,
+        bx, topY, bz, ax, topY, az,
+      );
+      for (let k = 0; k < 6; k++) W.nor.push(nx, 0, nz);
+      W.uv.push(u0, vBase, u1, vBase, u1, vMid, u0, vMid, u1, vTop, u0, vTop);
+      const ao = 0.76;
+      W.col.push(
+        cr * ao, cg * ao, cb * ao, cr * ao, cg * ao, cb * ao,
+        cr, cg, cb, cr, cg, cb,
+        cr, cg, cb, cr, cg, cb,
+      );
       // counter-clockwise seen from outside so the geometric normal matches (nx, nz)
-      W.idx.push(o, o + 2, o + 1, o, o + 3, o + 2);
+      W.idx.push(o, o + 2, o + 1, o, o + 3, o + 2, o + 3, o + 4, o + 2, o + 3, o + 5, o + 4);
     }
 
     // inner courtyard walls (holes)
@@ -229,7 +247,7 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
           const len = Math.hypot(dx, dz);
           if (len < 0.05) continue;
           const nx = dz / len, nz = -dx / len; // outward from building mass = into courtyard for CW hole
-          const u0 = hcum / U_TILE, u1 = (hcum + len) / U_TILE;
+          const u0 = uOff + hcum / U_TILE, u1 = uOff + (hcum + len) / U_TILE;
           hcum += len;
 
           const o = W.pos.length / 3;
@@ -462,14 +480,20 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vBldWorldPos;\nuniform sampler2D glassMap;")
         .replace(
+          "#include <roughnessmap_fragment>",
+          `#include <roughnessmap_fragment>
+           // window glass is smooth even though the wall around it is not
+           roughnessFactor = mix(roughnessFactor, 0.12, texture2D(glassMap, vMapUv).r);`
+        )
+        .replace(
           "#include <emissivemap_fragment>",
           `#include <emissivemap_fragment>
            float litHash = fract(sin(dot(floor(vBldWorldPos.xz / 10.0), vec2(12.9898, 78.233))) * 43758.5453);
            totalEmissiveRadiance *= step(0.38, litHash);
            // Glossy window glass up close: cheap sky reflection with fresnel,
-           // faded out past ~30 m so it costs nothing at city scale.
+           // faded out past ~70 m so it costs nothing at city scale.
            float camDist = distance(cameraPosition, vBldWorldPos);
-           float nearFade = 1.0 - smoothstep(20.0, 30.0, camDist);
+           float nearFade = 1.0 - smoothstep(45.0, 70.0, camDist);
            if (nearFade > 0.0) {
              float glassMask = texture2D(glassMap, vMapUv).r;
              if (glassMask > 0.05) {

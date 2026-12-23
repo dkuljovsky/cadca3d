@@ -102,9 +102,13 @@ function projectToSegment(px, pz, ax, az, bx, bz) {
 
 export function buildTunnels(city, terrain, classes, anisotropy = 8) {
   const records = [];
-  const roadBuf = { pos: [], uv: [], idx: [] };
-  const boreBuf = { pos: [], uv: [], idx: [] };
-  const portalBuf = { pos: [], idx: [] };
+  const roadBuf = { pos: [], uv: [], col: [], idx: [] };
+  const boreBuf = { pos: [], uv: [], col: [], idx: [] };
+  const portalBuf = { pos: [], uv: [], col: [], idx: [] };
+  const fixtureBuf = { pos: [], idx: [] };   // emissive ceiling light panels
+  const reflectorBuf = { pos: [], idx: [] }; // amber wall delineators
+  const poolBuf = { pos: [], uv: [], idx: [] }; // additive light pools on road
+  const fixturePos = []; // world positions for the pooled point lights
 
   // Building footprints near portals: a tunnel mouth that would be punched
   // through a building is skipped instead.
@@ -147,60 +151,132 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     const wallH = clearance * 0.55;
     const crownH = clearance;
 
+    // Resample the centreline every <=6 m: OSM vertices can be 50 m+ apart,
+    // which would make the bore faceted and the daylight falloff (vertex
+    // colours, below) step visibly.
+    const samples = [];
+    {
+      const totalLen = cum[cum.length - 1];
+      const step = 6;
+      let seg = 0;
+      for (let d = 0; d <= totalLen; d += step) {
+        while (seg < n - 2 && cum[seg + 1] < d) seg++;
+        const segLen = Math.max(0.001, cum[seg + 1] - cum[seg]);
+        const t = Math.max(0, Math.min(1, (d - cum[seg]) / segLen));
+        samples.push({
+          x: pts[seg][0] + (pts[seg + 1][0] - pts[seg][0]) * t,
+          z: pts[seg][1] + (pts[seg + 1][1] - pts[seg][1]) * t,
+          y: roadY[seg] + (roadY[seg + 1] - roadY[seg]) * t,
+          d,
+        });
+      }
+      samples.push({ x: pts[n - 1][0], z: pts[n - 1][1], y: roadY[n - 1], d: totalLen });
+      // tangent/normal per sample
+      for (let i = 0; i < samples.length; i++) {
+        const a = samples[Math.max(0, i - 1)], b = samples[Math.min(samples.length - 1, i + 1)];
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const len = Math.hypot(dx, dz) || 1;
+        samples[i].tx = dx / len; samples[i].tz = dz / len;
+        samples[i].nx = -dz / len; samples[i].nz = dx / len;
+      }
+      rec._samples = samples;
+      rec._totalLen = totalLen;
+    }
+    // Daylight falloff: full brightness at the portals, ~10% deep inside.
+    // Baked into vertex colours because the bore doesn't receive shadows
+    // (sun/hemisphere would otherwise light the interior like outdoors).
+    const daylight = (d) => {
+      const fromPortal = Math.min(d, rec._totalLen - d);
+      return 0.1 + 0.9 * Math.exp(-fromPortal / 16);
+    };
+
     // 1. Continuous roadway ribbon inside the tunnel
     const rBase = roadBuf.pos.length / 3;
-    for (let i = 0; i < n; i++) {
-      const [x, z] = pts[i];
-      const prev = pts[Math.max(0, i - 1)];
-      const next = pts[Math.min(n - 1, i + 1)];
-      const dx = next[0] - prev[0];
-      const dz = next[1] - prev[1];
-      const len = Math.hypot(dx, dz) || 1;
-      const nx = -dz / len;
-      const nz = dx / len;
-      const endBoost = (i === 0 || i === n - 1) ? 0.35 : 0.16;
-      const y = roadY[i] + endBoost;
-
+    samples.forEach((sm, i) => {
+      const endBoost = (i === 0 || i === samples.length - 1) ? 0.35 : 0.16;
+      const y = sm.y + endBoost;
       roadBuf.pos.push(
-        x - nx * (halfW * 0.98), y, z - nz * (halfW * 0.98),
-        x + nx * (halfW * 0.98), y, z + nz * (halfW * 0.98),
+        sm.x - sm.nx * (halfW * 0.98), y, sm.z - sm.nz * (halfW * 0.98),
+        sm.x + sm.nx * (halfW * 0.98), y, sm.z + sm.nz * (halfW * 0.98),
       );
-      const v = cum[i] / 12;
+      const v = sm.d / 12;
       roadBuf.uv.push(0, v, 1, v);
-      if (i < n - 1) {
+      const f = Math.max(0.12, daylight(sm.d));
+      roadBuf.col.push(f, f, f * 1.04, f, f, f * 1.04);
+      if (i < samples.length - 1) {
         const a = rBase + i * 2;
         roadBuf.idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
       }
-    }
+    });
 
-    // 2. White arch bore (full tube so terrain grass is never visible inside)
+    // 2. Arch bore (full tube so terrain grass is never visible inside)
     const ringCount = ARCH_SEGMENTS + 1;
     const bBase = boreBuf.pos.length / 3;
-    for (let i = 0; i < n; i++) {
-      const [x, z] = pts[i];
-      const prev = pts[Math.max(0, i - 1)];
-      const next = pts[Math.min(n - 1, i + 1)];
-      const dx = next[0] - prev[0];
-      const dz = next[1] - prev[1];
-      const len = Math.hypot(dx, dz) || 1;
-      const nx = -dz / len;
-      const nz = dx / len;
-      const y0 = roadY[i];
-
-      for (let s = 0; s < ringCount; s++) {
-        const t = -1 + (2 * s) / ARCH_SEGMENTS;
-        const p = archPoint(x, z, nx, nz, y0, halfW, wallH, crownH, t);
+    samples.forEach((sm, i) => {
+      const f = daylight(sm.d);
+      for (let sIdx = 0; sIdx < ringCount; sIdx++) {
+        const t = -1 + (2 * sIdx) / ARCH_SEGMENTS;
+        const p = archPoint(sm.x, sm.z, sm.nx, sm.nz, sm.y, halfW, wallH, crownH, t);
         boreBuf.pos.push(p[0], p[1], p[2]);
-        // lining texture: ~2.5 tiles around the arch, one every 8 m along
-        boreBuf.uv.push((s / ARCH_SEGMENTS) * 2.5, cum[i] / 8);
+        // lining texture: 2 tiles around the arch, one every 8 m along
+        boreBuf.uv.push((sIdx / ARCH_SEGMENTS) * 2, sm.d / 8);
+        const crownSoot = 1 - 0.3 * (1 - t * t); // crown darker than walls
+        const cf = f * crownSoot;
+        boreBuf.col.push(cf, cf, cf * 1.05);
       }
-
-      if (i < n - 1) {
-        for (let s = 0; s < ARCH_SEGMENTS; s++) {
-          const a = bBase + i * ringCount + s;
-          const b = bBase + (i + 1) * ringCount + s;
+      if (i < samples.length - 1) {
+        for (let sIdx = 0; sIdx < ARCH_SEGMENTS; sIdx++) {
+          const a = bBase + i * ringCount + sIdx;
+          const b = bBase + (i + 1) * ringCount + sIdx;
           boreBuf.idx.push(a, a + 1, b, a + 1, b + 1, b);
         }
+      }
+    });
+
+    // 2b. Ceiling light fixtures every 12 m, amber wall delineators offset
+    // by half a spacing, and an additive pool of light on the roadway.
+    const addBox = (buf, cx, cy, cz, tx, tz, nx, nz, halfLen, halfWid, halfH) => {
+      const base = buf.pos.length / 3;
+      for (const sy of [-1, 1])
+        for (const [st, sn] of [[-1, -1], [1, -1], [1, 1], [-1, 1]])
+          buf.pos.push(
+            cx + tx * st * halfLen + nx * sn * halfWid,
+            cy + sy * halfH,
+            cz + tz * st * halfLen + nz * sn * halfWid,
+          );
+      const quads = [[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]];
+      for (const [a, b, c2, d2] of quads) buf.idx.push(base + a, base + b, base + c2, base + a, base + c2, base + d2);
+    };
+    for (let d = 6; d < rec._totalLen - 3; d += 12) {
+      // interpolate the sample frame at distance d
+      let i = 0;
+      while (i < samples.length - 2 && samples[i + 1].d < d) i++;
+      const a = samples[i], b = samples[i + 1];
+      const t = Math.max(0, Math.min(1, (d - a.d) / Math.max(0.001, b.d - a.d)));
+      const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t, y = a.y + (b.y - a.y) * t;
+      const tx = a.tx, tz = a.tz, nx = a.nx, nz = a.nz;
+      const crownY = y + crownH - 0.32;
+      addBox(fixtureBuf, x, crownY, z, tx, tz, nx, nz, 1.3, 0.28, 0.07);
+      fixturePos.push([x, crownY - 0.3, z]);
+      // light pool on the road
+      const pBase = poolBuf.pos.length / 3;
+      for (const [st, sn] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        poolBuf.pos.push(x + tx * st * 4.2 + nx * sn * halfW * 0.62, y + 0.22, z + tz * st * 4.2 + nz * sn * halfW * 0.62);
+        poolBuf.uv.push((st + 1) / 2, (sn + 1) / 2);
+      }
+      poolBuf.idx.push(pBase, pBase + 1, pBase + 2, pBase, pBase + 2, pBase + 3);
+      // delineators halfway to the next fixture
+      const d2 = d + 6;
+      if (d2 < rec._totalLen - 3) {
+        let j = 0;
+        while (j < samples.length - 2 && samples[j + 1].d < d2) j++;
+        const a2 = samples[j], b2 = samples[j + 1];
+        const t2 = Math.max(0, Math.min(1, (d2 - a2.d) / Math.max(0.001, b2.d - a2.d)));
+        const x2 = a2.x + (b2.x - a2.x) * t2, z2 = a2.z + (b2.z - a2.z) * t2, y2 = a2.y + (b2.y - a2.y) * t2;
+        for (const side of [-1, 1])
+          addBox(reflectorBuf,
+            x2 + a2.nx * side * (halfW - 0.18), y2 + 0.95, z2 + a2.nz * side * (halfW - 0.18),
+            a2.tx, a2.tz, a2.nx, a2.nz, 0.09, 0.05, 0.14);
       }
     }
 
@@ -248,6 +324,14 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
       const base = portalBuf.pos.length / 3;
       const allPts = [...innerFront, ...outerFront, ...innerBack, ...outerBack];
       for (const p of allPts) portalBuf.pos.push(p[0], p[1], p[2]);
+      // lining texture around the collar; back (inside) end darker
+      const groups = [0, 0, 1, 1]; // front groups bright, back groups shaded
+      for (let g = 0; g < 4; g++)
+        for (let sIdx = 0; sIdx < ringCount; sIdx++) {
+          portalBuf.uv.push((sIdx / ARCH_SEGMENTS) * 2, groups[g] * (PORTAL_DEPTH / 8));
+          const f = groups[g] ? 0.5 : 1.0;
+          portalBuf.col.push(f, f, f);
+        }
 
       const offInF = 0;
       const offOutF = ringCount;
@@ -300,11 +384,11 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     const boreMat = new THREE.MeshStandardMaterial({
         map: lining.map,
         bumpMap: lining.bumpMap,
-        bumpScale: 0.8,
-        roughness: 0.9,
+        bumpScale: 0.9,
+        roughness: 0.95,
         metalness: 0,
-        // faint fill so the bore isn't pitch black at night
-        emissive: 0x14171c,
+        vertexColors: true, // baked daylight falloff from the portals
+        emissive: 0x05070a,
         side: THREE.DoubleSide,
         depthWrite: true,
         polygonOffset: true,
@@ -321,6 +405,7 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     const roadMat = new THREE.MeshStandardMaterial({
         map: roadTex,
         roughness: 0.92,
+        vertexColors: true,
         side: THREE.DoubleSide,
         polygonOffset: true,
         polygonOffsetFactor: -4,
@@ -332,9 +417,14 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
       { cell: 512, dist: 3200, name: "tunnel-roads", renderOrder: 5 });
   }
   if (portalBuf.idx.length) {
+    const lining = makeTunnelMaps(anisotropy);
     const portalMat = new THREE.MeshStandardMaterial({
-      color: 0x7c7870,
-      roughness: 0.9,
+      map: lining.map,
+      bumpMap: lining.bumpMap,
+      bumpScale: 0.7,
+      color: 0xa8a49a,
+      roughness: 0.92,
+      vertexColors: true,
       side: THREE.DoubleSide,
     });
     addChunkedGeometry(group,
@@ -342,6 +432,68 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
       portalMat,
       { cell: 512, dist: 2600, name: "tunnel-portals", castShadow: true });
   }
+
+  if (fixtureBuf.idx.length) {
+    const fixtureMat = new THREE.MeshBasicMaterial({ color: 0xffe9c0 });
+    addChunkedGeometry(group, fixtureBuf, fixtureMat,
+      { cell: 512, dist: 1600, name: "tunnel-lights", renderOrder: 6, receiveShadow: false });
+    const reflectorMat = new THREE.MeshBasicMaterial({ color: 0xff9a2a });
+    addChunkedGeometry(group, reflectorBuf, reflectorMat,
+      { cell: 512, dist: 900, name: "tunnel-delineators", renderOrder: 6, receiveShadow: false });
+    // soft radial gradient for the roadway light pools
+    const [pc, pctx] = (() => {
+      const cv = document.createElement("canvas");
+      cv.width = cv.height = 128;
+      return [cv, cv.getContext("2d")];
+    })();
+    const grad = pctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+    grad.addColorStop(0, "rgba(255,214,150,0.55)");
+    grad.addColorStop(0.55, "rgba(255,196,120,0.22)");
+    grad.addColorStop(1, "rgba(255,190,110,0)");
+    pctx.fillStyle = grad;
+    pctx.fillRect(0, 0, 128, 128);
+    const poolTex = new THREE.CanvasTexture(pc);
+    const poolMat = new THREE.MeshBasicMaterial({
+      map: poolTex, transparent: true, depthWrite: false,
+      blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    });
+    addChunkedGeometry(group, poolBuf, poolMat,
+      { cell: 512, dist: 1200, name: "tunnel-light-pools", renderOrder: 7, receiveShadow: false });
+  }
+
+  // Pooled point lights: a handful of real lights that hop to the fixtures
+  // nearest the camera, so walls/road/car actually catch the tunnel
+  // lighting without paying for a light per fixture.
+  const lightPool = [];
+  for (let i = 0; i < 4; i++) {
+    const pl = new THREE.PointLight(0xffd9a0, 0, 42, 1.7);
+    group.add(pl);
+    lightPool.push(pl);
+  }
+  let lastLightCam = null;
+  const updateLights = (camPos) => {
+    if (!fixturePos.length) return;
+    if (lastLightCam && camPos.distanceToSquared(lastLightCam) < 9) return;
+    lastLightCam = camPos.clone();
+    const near = fixturePos
+      .map((p) => [(p[0] - camPos.x) ** 2 + (p[1] - camPos.y) ** 2 + (p[2] - camPos.z) ** 2, p])
+      .filter(([d2]) => d2 < 90 * 90)
+      .sort((a, b) => a[0] - b[0])
+      .slice(0, lightPool.length);
+    lightPool.forEach((pl, i) => {
+      if (i < near.length) {
+        pl.position.set(near[i][1][0], near[i][1][1], near[i][1][2]);
+        pl.intensity = 90;
+      } else {
+        pl.intensity = 0;
+      }
+    });
+  };
+  const lodUpdate = group.userData.update;
+  group.userData.update = (camPos) => {
+    lodUpdate(camPos);
+    updateLights(camPos);
+  };
 
   function queryTunnelAt(x, z, yRef, yTol = 6.0) {
     let best = null;

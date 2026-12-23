@@ -8,7 +8,7 @@ export function qualityPreset(low, maxDpr) {
         buildingNear: 350,
         buildings: 1800,
         trees: 900,
-        shadowStep: 24,
+        shadowStep: 8,
       }
     : {
         dpr: maxDpr,
@@ -16,6 +16,6 @@ export function qualityPreset(low, maxDpr) {
         buildingNear: 650,
         buildings: 4200,
         trees: 1400,
-        shadowStep: 5,
+        shadowStep: 2.5,
       };
 }

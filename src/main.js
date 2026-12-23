@@ -944,6 +944,12 @@ async function boot() {
   let hudTimer = 0;
   let shadowX = NaN,
     shadowZ = NaN;
+  let prevFocusX = NaN,
+    prevFocusZ = NaN;
+  const _shadowUp = new THREE.Vector3();
+  const _shadowRight = new THREE.Vector3();
+  const _shadowFwd = new THREE.Vector3();
+  const _shadowCentre = new THREE.Vector3();
 
   // Ornamental building detail (trim, chimneys, parapets, balconies) and the
   // building walls/roofs are merged into spatial buckets; only buckets near
@@ -1058,8 +1064,13 @@ async function boot() {
     commTowers?.userData.update?.(camera.position);
     for (const o of lodUpdaters) o.userData.update?.(camera.position);
 
-    // shadow box follows the active view, biased toward where it looks; the
-    // map is only re-rendered when the box moves or the time of day changed
+    // Shadow box follows the active view, biased toward where it looks.
+    // The map is cached (autoUpdate off) and re-rendered when the box has
+    // moved enough — but anything that MOVES (the car, the player in fly
+    // mode) casts a shadow from the cached map, so while driving or moving
+    // fast it must refresh every frame or the car's shadow lags seconds
+    // behind and jumps. The box centre is snapped to the shadow texel grid
+    // in light space so edges don't shimmer as it follows.
     const focus = driveMode ? car.position : player.pos;
     const fx = driveMode ? Math.sin(car.rotation) : -Math.sin(player.yaw),
       fz = driveMode ? Math.cos(car.rotation) : -Math.cos(player.yaw);
@@ -1067,19 +1078,29 @@ async function boot() {
       tz = focus.z + fz * 70;
     const sdx = tx - shadowX,
       sdz = tz - shadowZ;
-    // driving moves fast: refresh the shadow map less often
-    const step = driveMode ? Math.max(shadowStep, 12) : shadowStep;
+    const focusSpeed = dt > 0 && Number.isFinite(prevFocusX)
+      ? Math.hypot(focus.x - prevFocusX, focus.z - prevFocusZ) / dt
+      : 0;
+    prevFocusX = focus.x;
+    prevFocusZ = focus.z;
+    const movingFast = driveMode || focusSpeed > 8;
     if (
       shadowDirty ||
       !Number.isFinite(shadowX) ||
-      sdx * sdx + sdz * sdz > step * step
+      movingFast ||
+      sdx * sdx + sdz * sdz > shadowStep * shadowStep
     ) {
-      sunLight.target.position.set(tx, focus.y, tz);
-      sunLight.position.set(
-        tx + lightDir.x * 420,
-        focus.y + lightDir.y * 420,
-        tz + lightDir.z * 420,
-      );
+      // snap the target to the texel grid (300 m box / 1024 texels)
+      const texel = 300 / 1024;
+      const up = Math.abs(lightDir.y) > 0.95 ? _shadowUp.set(1, 0, 0) : _shadowUp.set(0, 1, 0);
+      const right = _shadowRight.crossVectors(up, lightDir).normalize();
+      const fwd = _shadowFwd.crossVectors(lightDir, right).normalize();
+      const centre = _shadowCentre.set(tx, focus.y, tz);
+      const ru = Math.round(centre.dot(right) / texel) * texel - centre.dot(right);
+      const fv = Math.round(centre.dot(fwd) / texel) * texel - centre.dot(fwd);
+      centre.addScaledVector(right, ru).addScaledVector(fwd, fv);
+      sunLight.target.position.copy(centre);
+      sunLight.position.copy(centre).addScaledVector(lightDir, 420);
       sunLight.target.updateMatrixWorld();
       renderer.shadowMap.needsUpdate = true;
       shadowX = tx;

@@ -13,43 +13,49 @@ import * as THREE from "three";
 function buildCarAssets() {
   const assets = {};
 
+  // Curved profile (shape +x = rear): rounded nose and tail, a hood that
+  // flows into a rising beltline, and a larger multi-segment bevel so the
+  // flanks roll into the top instead of meeting at a hard edge.
   const bodyShape = new THREE.Shape();
-  bodyShape.moveTo(-2.2, 0.3);
-  bodyShape.lineTo(-2.3, 0.58);
-  bodyShape.lineTo(-1.2, 0.7);
-  bodyShape.lineTo(-0.5, 0.8);
-  bodyShape.lineTo(1.0, 0.95);
-  bodyShape.lineTo(2.2, 1.15);
-  bodyShape.lineTo(2.4, 1.15);
-  bodyShape.lineTo(2.4, 0.5);
-  bodyShape.lineTo(2.1, 0.3);
+  bodyShape.moveTo(-2.12, 0.32);
+  bodyShape.quadraticCurveTo(-2.38, 0.38, -2.36, 0.62); // rounded nose
+  bodyShape.quadraticCurveTo(-2.33, 0.79, -1.98, 0.83); // hood leading edge
+  bodyShape.quadraticCurveTo(-1.25, 0.89, -0.65, 0.93); // hood to cowl
+  bodyShape.quadraticCurveTo(0.4, 0.99, 1.15, 1.06); // rising beltline
+  bodyShape.quadraticCurveTo(1.9, 1.13, 2.26, 1.12); // rear deck
+  bodyShape.quadraticCurveTo(2.47, 1.1, 2.45, 0.8); // rounded tail
+  bodyShape.quadraticCurveTo(2.43, 0.48, 2.18, 0.34);
+  bodyShape.lineTo(-2.12, 0.32);
 
   assets.carBodyGeo = new THREE.ExtrudeGeometry(bodyShape, {
-    depth: 2.5,
+    depth: 2.34,
     bevelEnabled: true,
-    bevelSegments: 2,
+    bevelSegments: 4,
     steps: 1,
-    bevelSize: 0.1,
-    bevelThickness: 0.1,
+    bevelSize: 0.16,
+    bevelThickness: 0.16,
+    curveSegments: 14,
   });
-  assets.carBodyGeo.translate(0, 0, -1.25);
+  assets.carBodyGeo.translate(0, 0, -1.17);
 
   const glassShape = new THREE.Shape();
-  glassShape.moveTo(-0.8, 0.65);
-  glassShape.lineTo(-0.2, 1.25);
-  glassShape.lineTo(0.8, 1.25);
-  glassShape.lineTo(2.1, 1.0);
-  glassShape.lineTo(0.9, 0.85);
+  glassShape.moveTo(-0.88, 0.68);
+  glassShape.quadraticCurveTo(-0.58, 1.16, -0.16, 1.3); // curved windshield
+  glassShape.quadraticCurveTo(0.35, 1.39, 0.86, 1.32); // arched roof
+  glassShape.quadraticCurveTo(1.62, 1.18, 2.06, 1.01); // sloping rear glass
+  glassShape.quadraticCurveTo(1.25, 0.87, 0.9, 0.85);
+  glassShape.lineTo(-0.88, 0.68);
 
   assets.carGlassGeo = new THREE.ExtrudeGeometry(glassShape, {
-    depth: 1.8,
+    depth: 1.72,
     bevelEnabled: true,
-    bevelSegments: 2,
+    bevelSegments: 3,
     steps: 1,
-    bevelSize: 0.05,
-    bevelThickness: 0.05,
+    bevelSize: 0.07,
+    bevelThickness: 0.07,
+    curveSegments: 14,
   });
-  assets.carGlassGeo.translate(0, 0, -0.9);
+  assets.carGlassGeo.translate(0, 0, -0.86);
 
   assets.carTailGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.1, 16);
   assets.carTailGeo.rotateX(Math.PI / 2);
@@ -65,9 +71,13 @@ function buildCarAssets() {
   assets.carRimGeoFront = new THREE.CylinderGeometry(0.25, 0.25, 0.45, 8);
   assets.carRimGeoFront.rotateZ(Math.PI / 2);
 
-  assets.matGlass = new THREE.MeshStandardMaterial({
-    color: 0x111111,
+  assets.matGlass = new THREE.MeshPhysicalMaterial({
+    color: 0x18242f,
     flatShading: true,
+    roughness: 0.12,
+    metalness: 0.55,
+    transparent: true,
+    opacity: 0.92,
   });
   assets.matWheel = new THREE.MeshStandardMaterial({
     color: 0x111111,
@@ -103,7 +113,7 @@ const angDiff = (a, b) => {
 // angle, peaks near 8.7 deg and then falls to ~76 % of the peak, so a car that
 // is pushed past the limit slides instead of snapping back or sticking.
 const TYRE_B = 12,
-  TYRE_C = 1.45;
+  TYRE_C = 1.3; // gentler falloff past the peak: slides are catchable
 const tyreLat = (alpha, D) => -D * Math.sin(TYRE_C * Math.atan(TYRE_B * alpha));
 
 // ---------------------------------------------------------------- car
@@ -135,7 +145,7 @@ export class Car {
     this.reverseRatio = 3.4;
     this.maxBrake = 1.0; // x g at full pedal (limited by grip)
     this.vMax = 58; // m/s, electronic limiter (~210 km/h)
-    this.tractionControl = 0.78; // share of rear grip the throttle may use
+    this.tractionControl = 0.62; // share of rear grip the throttle may use
 
     // ---- state
     this.position = new THREE.Vector3(); // on the ground below the CG
@@ -188,7 +198,10 @@ export class Car {
       carRimGeoFront, carRimGeoRear, matRim,
     } = this.assets;
 
-    const bodyMat = new THREE.MeshStandardMaterial({ color: colorHex, flatShading: true });
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: colorHex, flatShading: true,
+      roughness: 0.34, metalness: 0.12, clearcoat: 0.65, clearcoatRoughness: 0.25,
+    });
     // the body is a child so that it can roll / pitch on its springs while
     // the wheels stay on the road
     this.body = new THREE.Group();
@@ -208,17 +221,76 @@ export class Car {
     this.tailLightMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.15 });
     for (const sx of [-0.85, 0.85]) {
       const t = new THREE.Mesh(carTailGeo, this.tailLightMat);
-      t.position.set(sx, 1, -2.5);
+      t.position.set(sx, 0.98, -2.52);
       this.body.add(t);
     }
 
     this.hlMat = new THREE.MeshStandardMaterial({ color: 0xffffee, emissive: 0xffffee, emissiveIntensity: 0.15 });
     for (const sx of [0.8, -0.8]) {
       const hl = new THREE.Mesh(carHlGeo, this.hlMat);
-      hl.position.set(sx, 0.6, 2.45);
+      hl.position.set(sx, 0.62, 2.36);
       hl.rotation.x = 0.15;
       this.body.add(hl);
     }
+
+    // ---- detail trim (same silhouette, more read at street level)
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x232527, roughness: 0.85 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd8dde2, metalness: 0.9, roughness: 0.25 });
+    const plateMat = new THREE.MeshStandardMaterial({ color: 0xeef0ee, roughness: 0.5 });
+    const amberMat = new THREE.MeshStandardMaterial({ color: 0xd97c1e, emissive: 0x7a3c00, emissiveIntensity: 0.35 });
+    const addBox = (mat, sx, sy, sz, x, y, z, rx = 0) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+      m.position.set(x, y, z);
+      m.rotation.x = rx;
+      m.castShadow = true;
+      this.body.add(m);
+      return m;
+    };
+    // bumpers, skirts, grille, plates
+    addBox(trimMat, 2.52, 0.3, 0.2, 0, 0.42, 2.42);
+    addBox(trimMat, 2.52, 0.3, 0.2, 0, 0.42, -2.42);
+    addBox(trimMat, 0.09, 0.2, 2.7, 1.33, 0.3, 0);
+    addBox(trimMat, 0.09, 0.2, 2.7, -1.33, 0.3, 0);
+    addBox(trimMat, 1.25, 0.17, 0.07, 0, 0.64, 2.48);
+    addBox(chromeMat, 0.34, 0.05, 0.05, 0, 0.64, 2.52);
+    addBox(plateMat, 0.52, 0.13, 0.04, 0, 0.4, 2.54);
+    addBox(plateMat, 0.52, 0.13, 0.04, 0, 0.62, -2.54);
+    for (const sx of [-1.08, 1.08]) addBox(amberMat, 0.3, 0.09, 0.06, sx, 0.58, 2.48);
+    // mirrors, door handles, B-pillars
+    for (const side of [-1, 1]) {
+      addBox(trimMat, 0.16, 0.05, 0.05, side * 1.4, 1.02, 0.62);
+      addBox(bodyMat, 0.1, 0.17, 0.26, side * 1.5, 1.06, 0.62);
+      addBox(chromeMat, 0.04, 0.045, 0.3, side * 1.37, 0.84, 0.25);
+      addBox(chromeMat, 0.04, 0.045, 0.3, side * 1.37, 0.84, -0.95);
+      addBox(trimMat, 0.05, 0.52, 0.09, side * 0.94, 1.02, -0.15);
+    }
+    // wheel-arch trim
+    const archGeo = new THREE.TorusGeometry(0.52, 0.07, 8, 14, Math.PI);
+    for (const side of [-1, 1]) for (const zz of [1.45, -1.45]) {
+      const arch = new THREE.Mesh(archGeo, trimMat);
+      arch.position.set(side * 1.34, 0.44, zz);
+      arch.rotation.y = Math.PI / 2;
+      this.body.add(arch);
+    }
+    // roof spoiler lip, antenna fin, exhaust
+    addBox(bodyMat, 2.0, 0.06, 0.38, 0, 1.19, -2.05, 0.12);
+    addBox(bodyMat, 0.05, 0.14, 0.3, 0, 1.36, -1.15, -0.25);
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.22, 10), chromeMat);
+    exhaust.rotation.x = Math.PI / 2;
+    exhaust.position.set(0.78, 0.27, -2.56);
+    this.body.add(exhaust);
+    // simple interior visible through the glass
+    const cabinMat = new THREE.MeshStandardMaterial({ color: 0x2b2e33, roughness: 0.95 });
+    addBox(cabinMat, 1.7, 0.24, 0.42, 0, 0.88, 0.72);
+    for (const sx of [-0.42, 0.42]) {
+      addBox(cabinMat, 0.56, 0.16, 0.52, sx, 0.62, -0.05);
+      addBox(cabinMat, 0.56, 0.66, 0.15, sx, 0.94, -0.34, -0.16);
+    }
+    addBox(cabinMat, 1.5, 0.55, 0.16, 0, 0.9, -1.15, -0.14);
+    const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.028, 8, 20), cabinMat);
+    wheel.position.set(0.42, 0.94, 0.48);
+    wheel.rotation.x = -0.45;
+    this.body.add(wheel);
 
     // headlights: one spot light, only switched on at night (setNight)
     this.headlight = new THREE.SpotLight(0xfff0d0, 0, 110, 0.62, 0.7, 1.3);
@@ -243,6 +315,13 @@ export class Car {
       const spin = new THREE.Group();
       spin.add(new THREE.Mesh(w.geo, matWheel));
       spin.add(new THREE.Mesh(w.rim, matRim));
+      // five spokes + hub so rotation reads at speed
+      const spokeMat = new THREE.MeshStandardMaterial({ color: 0x3a3f44, metalness: 0.7, roughness: 0.35 });
+      for (let i = 0; i < 5; i++) {
+        const spoke = new THREE.Mesh(new THREE.BoxGeometry(w.radius * 1.15, w.radius * 0.34, w.radius * 1.5), spokeMat);
+        spoke.rotation.x = (i / 5) * Math.PI;
+        spin.add(spoke);
+      }
       steer.add(spin);
       this.group.add(steer);
       if (w.front) this.frontWheelGroups.push(steer);
@@ -312,7 +391,7 @@ export class Car {
     }
     const w = this.wheelGround;
     // the body must clear crests and dips between the axles too: use the centre as a floor
-    this.gRaw = Math.max(sum / 4, this.surfaceAt(this.position.x, this.position.z, yRef));
+    this.gRaw = Math.max(sum / 4, Math.min(this.surfaceAt(this.position.x, this.position.z, yRef), sum / 4 + 0.12));
     this.gMin = minG;
     this.slopePitch = Math.atan2((w[0] + w[1] - w[2] - w[3]) / 2, this.L);
     this.slopeRoll = Math.atan2((w[0] + w[2] - w[1] - w[3]) / 2, this.track);
@@ -354,11 +433,11 @@ export class Car {
     // ---- steering: pedal-like. Keys ramp the wheel, releasing centres it; the lock
     // shrinks with speed (what a driver would do) so digital input cannot spin the car
     const st = clamp(inputs.steerTarget || 0, -1, 1);
-    const rate = st === 0 ? 5.5 : Math.sign(st) !== Math.sign(this.steering) && this.steering !== 0 ? 7 : 3.4;
+    const rate = st === 0 ? 5.5 : Math.sign(st) !== Math.sign(this.steering) && this.steering !== 0 ? 7 : 2.8;
     this.steering += clamp(st - this.steering, -rate * dt, rate * dt);
     const spd = Math.abs(this.u);
     const slipBoost = 0.9 * Math.abs(this.slipAngle); // extra lock so a slide can be caught
-    const lock = clamp(Math.atan((this.L * 9.0) / Math.max(spd * spd, 1)) + 0.05 + slipBoost, 0.06, 0.55);
+    const lock = clamp(Math.atan((this.L * 7.6) / Math.max(spd * spd, 1)) + 0.04 + slipBoost, 0.055, 0.52);
     this.steerAngle = this.steering * lock;
 
     const n = Math.max(1, Math.ceil(dt * 100));
@@ -385,7 +464,7 @@ export class Car {
     let ax = 0, ay = 0;
     if (grounded) {
       // ---- surface under each axle
-      const muRoad = 1.05, muGrass = 0.62;
+      const muRoad = 1.16, muGrass = 0.68;
       const muF = muGrass + (muRoad - muGrass) * this.roadFront;
       const muR = muGrass + (muRoad - muGrass) * this.roadRear;
       const crr = 0.055 + (0.014 - 0.055) * this.onRoadFrac;
@@ -433,12 +512,21 @@ export class Car {
       const FbF = Math.min(0.66 * demand, availF * 0.98);
       let FbR = Math.min(0.34 * demand, availR * 0.98);
       if (c.hand > 0) FbR = Math.max(FbR, 0.55 * availR * c.hand);
-      const FxF = -sg * FbF;
-      let FxR = Fd - sg * FbR;
-      // traction control: the throttle may only use part of the rear grip
-      const tcMax = this.tractionControl * availR;
-      if (Fd > 0 && FxR > tcMax) FxR = tcMax;
-      else if (Fd < 0 && FxR < -tcMax && u <= 0.5) FxR = -tcMax;
+      // drive split 40/60 front/rear: pure RWD saturated the rear axle's
+      // friction ellipse under power and the tail stepped out too easily
+      let FxF = -sg * FbF + 0.4 * Fd;
+      let FxR = 0.6 * Fd - sg * FbR;
+      // traction control: the throttle may only use part of each axle's grip
+      const tcMaxF = this.tractionControl * availF;
+      const tcMaxR = this.tractionControl * availR;
+      if (Fd > 0) {
+        if (FxF > tcMaxF) FxF = tcMaxF;
+        if (FxR > tcMaxR) FxR = tcMaxR;
+      } else if (Fd < 0 && u <= 0.5) {
+        if (FxF < -tcMaxF) FxF = -tcMaxF;
+        if (FxR < -tcMaxR) FxR = -tcMaxR;
+      }
+      FxF = clamp(FxF, -availF * 0.995, availF * 0.995);
       FxR = clamp(FxR, -availR * 0.995, availR * 0.995);
 
       // ---- friction ellipse -> what is left for cornering
@@ -470,7 +558,15 @@ export class Car {
 
       const Fx = FxFb + FxR - drag - roll + gx;
       const Fy = FyFb + FyR + gy;
-      const Mz = a * FyFb - b * FyR - 700 * r;
+      let Mz = a * FyFb - b * FyR - (700 + 55 * Math.abs(u)) * r;
+      // mild stability control: when the body slip angle grows (and the
+      // handbrake isn't asking for a slide), yaw the nose toward the
+      // velocity vector so the slide is caught instead of spinning
+      if (u > 3 && c.hand === 0) {
+        const slipNow = Math.atan2(vl, Math.max(u, 2));
+        if (Math.abs(slipNow) > 0.09)
+          Mz += clamp((slipNow - Math.sign(slipNow) * 0.09) * 9000, -2600, 2600);
+      }
       ax = Fx / m;
       ay = Fy / m;
       this.accLong += (ax - this.accLong) * Math.min(1, h * 10);
@@ -544,8 +640,8 @@ export class Car {
   stepVertical(h) {
     const g = this.gRaw;
     const prevF = this.gF;
-    this.gF += (g - this.gF) * (1 - Math.exp(-h * 45));
-    if (this.gF < g - 0.04) this.gF = g - 0.04; // never lag more than 4 cm below the surface
+    this.gF += (g - this.gF) * (1 - Math.exp(-h * 22));
+    if (this.gF < g - 0.1) this.gF = g - 0.1; // never lag more than 10 cm below the surface
     const vyG = (this.gF - prevF) / h;
     if (this.airborne) {
       this.vy -= G * h;
@@ -554,7 +650,7 @@ export class Car {
         // landing: the suspension takes the hit, some speed is lost on a hard one
         const impact = -this.vy;
         this.position.y = this.gF;
-        this.bounceV += Math.min(impact, 12) * 0.9;
+        this.bounceV += Math.min(impact, 12) * 0.55;
         if (impact > 4) {
           this.u *= 1 - Math.min(0.15, (impact - 4) * 0.02);
           this.landed = 0;
@@ -573,13 +669,14 @@ export class Car {
         this.position.y = this.gF;
         // vertical ground acceleration excites the springs (soft ride over bumps)
         const az = (vyG - this.vyG) / h;
-        this.bounceV -= clamp(az, -40, 40) * h * 0.35;
+        this.bounceV -= clamp(az, -25, 25) * h * 0.16;
       }
     }
     this.vyG = vyG;
-    // body spring (visual): omega ~ 11 rad/s, damping ratio ~ 0.45
-    this.bounceV += (-121 * this.bounce - 10 * this.bounceV) * h;
-    this.bounce = clamp(this.bounce + this.bounceV * h, -0.18, 0.12);
+    // body spring (visual): omega ~ 9.5 rad/s, damping ratio ~ 0.68
+    // (was 0.45 — underdamped, which read as bounciness over every joint)
+    this.bounceV += (-90 * this.bounce - 13 * this.bounceV) * h;
+    this.bounce = clamp(this.bounce + this.bounceV * h, -0.13, 0.09);
     this.landed += h;
     // never below the surface under any wheel
     if (this.position.y < this.gMin - 0.02) this.position.y = this.gMin - 0.02;
@@ -587,15 +684,15 @@ export class Car {
 
   // ------------------------------------------------------------ visuals
   applyTransform(dt) {
-    const k = dt > 0 ? 1 - Math.exp(-dt * 9) : 1;
+    const k = dt > 0 ? 1 - Math.exp(-dt * 6.5) : 1;
     // body angles: follow the plane through the wheels (spring-like), plus
     // lean from accelerations
     const pitchTarget = this.airborne ? this.pitchS * 0.98 : this.slopePitch;
     const rollTarget = this.airborne ? this.rollS * 0.98 : this.slopeRoll;
     this.pitchS += (pitchTarget - this.pitchS) * k;
     this.rollS += (rollTarget - this.rollS) * k;
-    const leanPitch = clamp(this.accLong * 0.0045, -0.05, 0.05); // nose dives under braking
-    const leanRoll = clamp(this.accLat * 0.0075, -0.09, 0.09); // rolls out of the corner
+    const leanPitch = clamp(this.accLong * 0.0035, -0.04, 0.04); // nose dives under braking
+    const leanRoll = clamp(this.accLat * 0.0058, -0.07, 0.07); // rolls out of the corner
 
     this.group.position.copy(this.position);
     this.group.rotation.y = this.rotation;
@@ -611,9 +708,9 @@ export class Car {
     const offs = [[this.a, hw], [this.a, -hw], [-this.b, hw], [-this.b, -hw]];
     for (let i = 0; i < 4; i++) {
       const plane = y0 + Math.tan(this.pitchS) * offs[i][0] + Math.tan(this.rollS) * offs[i][1] * 0 + Math.tan(this.rollS) * offs[i][1];
-      const dy = this.airborne ? -0.12 : clamp(w[i] - plane, -0.14, 0.14);
+      const dy = this.airborne ? -0.12 : clamp(w[i] - plane, -0.1, 0.1);
       const node = this.wheelNodes[i];
-      node.position.y += (node.userData.baseY + dy - node.position.y) * Math.min(1, dt * 20 + (dt ? 0 : 1));
+      node.position.y += (node.userData.baseY + dy - node.position.y) * (dt ? 1 - Math.exp(-dt * 12) : 1);
     }
 
     // wheels + lights
@@ -686,7 +783,7 @@ export class ChaseCamera {
       const posK = this.ready ? k(9) : 1;
       this.pos.x += (car.position.x - this.pos.x) * posK;
       this.pos.z += (car.position.z - this.pos.z) * posK;
-      this.pos.y += (car.position.y - this.pos.y) * (this.ready ? k(6) : 1);
+      this.pos.y += (car.position.y - this.pos.y) * (this.ready ? k(4) : 1);
       camPos = new THREE.Vector3(this.pos.x - sy * dist, this.pos.y + height, this.pos.z - cy * dist);
       lookAt = new THREE.Vector3(this.pos.x + sy * 7, this.pos.y + 1.1 + Math.min(speed, 40) * 0.01, this.pos.z + cy * 7);
       // keep above the ground / road / deck
@@ -695,7 +792,7 @@ export class ChaseCamera {
     }
 
     if (!this.ready) cam.position.copy(camPos);
-    else cam.position.lerp(camPos, this.mode === "hood" ? 1 : k(8));
+    else cam.position.lerp(camPos, this.mode === "hood" ? 1 : k(6.5));
     this.look.copy(this.ready ? this.look.lerp(lookAt, k(7)) : lookAt);
     cam.up.set(0, 1, 0);
     cam.lookAt(this.look);
@@ -746,7 +843,13 @@ export class CarAudio {
     const ctx = (this.ctx = new AC());
     this.master = ctx.createGain();
     this.master.gain.value = 0;
-    this.master.connect(ctx.destination);
+    // gentle compression glues engine/wind/tyre layers and stops clipping
+    this.comp = ctx.createDynamicsCompressor();
+    this.comp.threshold.value = -18;
+    this.comp.ratio.value = 4;
+    this.comp.attack.value = 0.004;
+    this.comp.release.value = 0.18;
+    this.master.connect(this.comp).connect(ctx.destination);
 
     this.lp = ctx.createBiquadFilter();
     this.lp.type = "lowpass";
@@ -758,13 +861,27 @@ export class CarAudio {
     this.o1.type = "sawtooth";
     this.o2 = ctx.createOscillator();
     this.o2.type = "square";
+    this.o3 = ctx.createOscillator(); // detuned twin for thickness
+    this.o3.type = "sawtooth";
     const g2 = ctx.createGain();
     g2.gain.value = 0.35;
-    this.o1.connect(this.lp);
+    const g3 = ctx.createGain();
+    g3.gain.value = 0.22;
+    // soft saturation = exhaust rasp instead of a clean synth buzz
+    this.shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = i / 128 - 1;
+      curve[i] = Math.tanh(2.2 * x) * 0.85;
+    }
+    this.shaper.curve = curve;
+    this.o1.connect(this.shaper).connect(this.lp);
+    this.o3.connect(g3).connect(this.shaper);
     this.o2.connect(g2).connect(this.lp);
     this.lp.connect(this.engGain).connect(this.master);
     this.o1.start();
     this.o2.start();
+    this.o3.start();
 
     const len = ctx.sampleRate * 2;
     const buf = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -787,6 +904,7 @@ export class CarAudio {
     this.wind = mkNoise("lowpass", 700, 0.4);
     this.tyre = mkNoise("bandpass", 1500, 2.5);
     this.road = mkNoise("lowpass", 180, 0.7);
+    this.intake = mkNoise("bandpass", 900, 1.1); // induction hiss under load
   }
 
   update(car, active) {
@@ -799,13 +917,20 @@ export class CarAudio {
     const f = (rpm / 60) * 2; // 4-stroke, 4 cylinders: 2 firings per revolution
     this.o1.frequency.setTargetAtTime(f, t, 0.03);
     this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    this.lp.frequency.setTargetAtTime(350 + rpm * 0.55 + car.throttle * 500, t, 0.05);
-    this.engGain.gain.setTargetAtTime(0.16 + 0.34 * car.throttle + 0.05 * (rpm / 6600), t, 0.05);
+    this.o3.frequency.setTargetAtTime(f * 1.006, t, 0.03);
+    // filter opens with load, closes on overrun (engine braking burble)
+    const load = car.throttle;
+    this.lp.frequency.setTargetAtTime(300 + rpm * 0.42 + load * 900, t, 0.05);
+    this.lp.Q.setTargetAtTime(1 + load * 1.6, t, 0.08);
+    this.engGain.gain.setTargetAtTime(0.1 + 0.3 * load + 0.09 * (rpm / 6600), t, 0.05);
+    this.intake.f.frequency.setTargetAtTime(500 + rpm * 0.38, t, 0.06);
+    this.intake.g.gain.setTargetAtTime(load * 0.055 * Math.min(1, rpm / 3000), t, 0.06);
     const v = car.speedMs;
     this.wind.g.gain.setTargetAtTime(Math.min(0.5, (v * v) / 4200), t, 0.1);
     this.wind.f.frequency.setTargetAtTime(400 + v * 18, t, 0.1);
     this.road.g.gain.setTargetAtTime(Math.min(0.22, v / 130) * (car.onRoadFrac > 0.5 ? 1 : 1.6), t, 0.1);
     this.tyre.g.gain.setTargetAtTime(car.airborne ? 0 : car.skid * 0.35 * Math.min(1, v / 8), t, 0.04);
+    this.tyre.f.frequency.setTargetAtTime(1100 + car.skid * 900, t, 0.05);
   }
 
   toggleMute() {

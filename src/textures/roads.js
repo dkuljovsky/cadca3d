@@ -850,60 +850,126 @@ export function makeParkingTexture(anisotropy = 8) {
 }
 
 /**
- * Tunnel lining: cast-concrete arch segments with panel joints, grime
- * streaks and damp patches. Tiled ~2.5x around the bore and every ~8 m
- * along it (see the bore UVs in roads/tunnels.js), seamless both ways.
+ * Tunnel lining: precast concrete arch segments. UV space (see bore UVs in
+ * roads/tunnels.js): u runs around the arch, 2 tiles per bore, so u=0 and
+ * u=1 in tile space are foot/crown on one side and crown/foot on the
+ * other — the painting is symmetric in x so soot (crown) and splash grime
+ * (foot) both land at the tile edges. v runs along the tunnel, one tile
+ * every 8 m. Seamless both ways.
  */
 export function makeTunnelMaps(anisotropy = 8) {
   const S = 512;
   const rnd = mulberry(91731);
   const [c, ctx] = makeCanvas(S, S);
   const [bc, bctx] = makeCanvas(S, S);
-  ctx.fillStyle = "#8e8c86";
+  ctx.fillStyle = "#7a776f";
   ctx.fillRect(0, 0, S, S);
   bctx.fillStyle = "#808080";
   bctx.fillRect(0, 0, S, S);
 
+  // per-panel tonal variation (4 around x 2 along per tile)
+  const PX = S / 4, PY = S / 2;
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 2; j++) {
+      const v = (rnd() - 0.5) * 22;
+      ctx.fillStyle = v > 0 ? `rgba(196,192,180,${v / 160})` : `rgba(44,42,38,${-v / 140})`;
+      ctx.fillRect(i * PX, j * PY, PX, PY);
+    }
+  }
   // broad damp / soot variation
-  wrapBlotch(ctx, S, rnd, 46, "rgba(58,56,52,A)", 20, 90, 0.08);
-  wrapBlotch(ctx, S, rnd, 30, "rgba(176,172,160,A)", 18, 70, 0.09);
-  wrapBlotch(bctx, S, rnd, 36, "rgba(120,120,120,A)", 20, 80, 0.1);
+  wrapBlotch(ctx, S, rnd, 52, "rgba(46,44,40,A)", 20, 95, 0.1);
+  wrapBlotch(ctx, S, rnd, 26, "rgba(176,172,160,A)", 18, 70, 0.08);
+  wrapBlotch(bctx, S, rnd, 36, "rgba(118,118,118,A)", 20, 80, 0.1);
 
-  // precast panel joints: longitudinal seams and ring joints around the arch
+  // soot at the crown + splash grime at the foot: both are tile x-edges
+  for (const edge of [0, S]) {
+    const dir = edge === 0 ? 1 : -1;
+    const g = ctx.createLinearGradient(edge, 0, edge + dir * S * 0.24, 0);
+    g.addColorStop(0, "rgba(30,29,26,0.42)");
+    g.addColorStop(1, "rgba(30,29,26,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(Math.min(edge, edge + dir * S * 0.24), 0, S * 0.24, S);
+  }
+
+  // panel joints with a light lip, offset half a panel off the tile edge
   const joint = (x, y, w, h) => {
-    ctx.fillStyle = "rgba(30,29,27,0.55)";
+    ctx.fillStyle = "rgba(26,25,23,0.62)";
     ctx.fillRect(x, y, w, h);
-    bctx.fillStyle = "rgba(20,20,20,0.8)";
+    bctx.fillStyle = "rgba(16,16,16,0.85)";
     bctx.fillRect(x, y, w, h);
-    ctx.fillStyle = "rgba(210,206,196,0.18)"; // light lip on the far edge
-    ctx.fillRect(x, y + h, w, 1);
+    ctx.fillStyle = "rgba(214,210,198,0.16)";
+    if (w > h) ctx.fillRect(x, y + h, w, 1);
+    else ctx.fillRect(x + w, y, 1, h);
   };
-  const PX = S / 4,
-    PY = S / 2;
-  // offset by half a panel so no joint sits exactly on the tile edge (the
-  // texture wraps and an edge-straddling line would show a seam)
-  for (let x = PX / 2; x < S; x += PX) joint(x, 0, 2, S);
-  for (let y = PY / 2; y < S; y += PY) joint(0, y, S, 2);
+  for (let x = PX / 2; x < S; x += PX) joint(x, 0, 3, S);
+  for (let y = PY / 2; y < S; y += PY) joint(0, y, S, 3);
 
-  // grime streaks running down the wall (along the tunnel)
-  for (let i = 0; i < 46; i++) {
-    const x = rnd() * S,
-      y = rnd() * S,
-      w = 2 + rnd() * 10,
-      h = 60 + rnd() * 180,
-      a = 0.04 + rnd() * 0.08;
+  // segment bolts near panel corners + formwork tie holes
+  const bolt = (x, y, r, dark) => {
     for (const ox of [-S, 0, S]) {
-      const g = ctx.createLinearGradient(0, y, 0, y + h);
-      g.addColorStop(0, `rgba(38,36,32,${a})`);
-      g.addColorStop(1, "rgba(38,36,32,0)");
-      ctx.fillStyle = g;
-      ctx.fillRect(x + ox, y, w, h);
+      ctx.fillStyle = dark;
+      ctx.beginPath(); ctx.arc(x + ox, y, r, 0, Math.PI * 2); ctx.fill();
+      bctx.fillStyle = "rgba(30,30,30,0.8)";
+      bctx.beginPath(); bctx.arc(x + ox, y, r, 0, Math.PI * 2); bctx.fill();
+    }
+  };
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 2; j++) {
+      const x0 = i * PX + PX / 2, y0 = j * PY + PY / 2;
+      for (const [dx, dy] of [[14, 14], [PX - 14, 14], [14, PY - 14], [PX - 14, PY - 14]])
+        bolt((x0 + dx) % S, (y0 + dy) % S, 3.2, "rgba(38,37,34,0.75)");
+      bolt((x0 + PX / 2) % S, (y0 + PY / 2) % S, 2.2, "rgba(52,50,46,0.55)");
     }
   }
 
-  // fine grain + pitting
-  speckle(ctx, S, S, 9);
-  speckle(bctx, S, S, 12);
+  // water streaks run DOWN the arch (x direction), mostly from ring joints
+  for (let i = 0; i < 60; i++) {
+    const y = rnd() * S;
+    const x0 = rnd() * S;
+    const len = 50 + rnd() * 190;
+    const dir = x0 < S / 2 ? -1 : 1; // toward the nearer foot
+    const w = 2 + rnd() * 9;
+    const a = 0.05 + rnd() * 0.1;
+    for (const oy of [-S, 0, S]) {
+      const g = ctx.createLinearGradient(x0, 0, x0 + dir * len, 0);
+      g.addColorStop(0, `rgba(34,33,29,${a})`);
+      g.addColorStop(1, "rgba(34,33,29,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(Math.min(x0, x0 + dir * len), y + oy, len, w);
+    }
+  }
+  // pale calcite weeps
+  for (let i = 0; i < 18; i++) {
+    const y = rnd() * S, x0 = rnd() * S, len = 30 + rnd() * 90;
+    const dir = x0 < S / 2 ? -1 : 1;
+    const g = ctx.createLinearGradient(x0, 0, x0 + dir * len, 0);
+    g.addColorStop(0, "rgba(206,202,188,0.13)");
+    g.addColorStop(1, "rgba(206,202,188,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(Math.min(x0, x0 + dir * len), y, len, 3 + rnd() * 6);
+  }
+
+  // longitudinal cable conduit on each wall (symmetric x), with brackets
+  for (const fx of [0.17, 0.83]) {
+    const x = fx * S;
+    ctx.fillStyle = "rgba(40,40,42,0.85)";
+    ctx.fillRect(x - 3, 0, 6, S);
+    ctx.fillStyle = "rgba(190,190,196,0.35)";
+    ctx.fillRect(x - 3, 0, 1.5, S);
+    bctx.fillStyle = "rgba(200,200,200,0.7)";
+    bctx.fillRect(x - 3, 0, 6, S);
+    ctx.fillStyle = "rgba(30,30,32,0.9)";
+    for (let y = 32; y < S; y += 128) ctx.fillRect(x - 6, y, 12, 5);
+  }
+  // worn white guide stripe low on each wall
+  for (const fx of [0.045, 0.955]) {
+    ctx.fillStyle = "rgba(222,218,204,0.5)";
+    ctx.fillRect(fx * S - 4, 0, 8, S);
+  }
+
+  // fine grain + pitting (also erodes the guide stripe)
+  speckle(ctx, S, S, 11);
+  speckle(bctx, S, S, 14);
 
   return {
     map: canvasTex(c, { anisotropy }),

@@ -51,6 +51,18 @@ export class Player {
     this.onGround = true;
     this.speed = 0;
     this.bob = 0;
+    this._vel = new THREE.Vector3(); // horizontal walk velocity
+    this._flyVel = new THREE.Vector3();
+    this._coyote = 0;
+    this._jumpBuffer = 0;
+    this._jumpCut = false;
+    this._prevSpace = false;
+    this._eyeH = EYE;
+    this._bobAmp = 0.045;
+    this._lean = 0;
+    this._landDip = 0;
+    this._landDipV = 0;
+    this._baseFov = camera.fov;
     this.camY = this.pos.y + EYE; // smoothed eye height, see update()
     this.onAction = null;
     this.onLockChange = null;
@@ -175,6 +187,8 @@ export class Player {
 
   toggleFly() {
     this.fly = !this.fly;
+    this._flyVel.set(0, 0, 0);
+    this._vel.set(0, 0, 0);
     if (this.fly) {
       this.onGround = false;
       this.vy = 0;
@@ -254,87 +268,201 @@ export class Player {
   }
 
   update(dt) {
+    if (dt <= 0) return;
     const k = this.keys;
     const f = (k.has("KeyW") || k.has("ArrowUp") ? 1 : 0) - (k.has("KeyS") || k.has("ArrowDown") ? 1 : 0);
     const s = (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0) - (k.has("KeyA") || k.has("ArrowLeft") ? 1 : 0);
-    const sprint = k.has("ShiftLeft") || k.has("ShiftRight");
+    const sprintKey = k.has("ShiftLeft") || k.has("ShiftRight");
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+    const space = k.has("Space");
+    if (space && !this._prevSpace) this._jumpBuffer = 0.12; // jump buffering
+    else this._jumpBuffer = Math.max(0, this._jumpBuffer - dt);
+    this._prevSpace = space;
 
     if (this.fly) {
       const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
       // camera-relative forward (includes pitch) and horizontal right
       const fx = -sin * cp, fy = sp, fz = -cos * cp;
       const rx = cos, rz = -sin;
-      const up = (k.has("Space") ? 1 : 0) - (k.has("KeyC") || k.has("ControlLeft") ? 1 : 0);
-      let vx = fx * f + rx * s;
-      let vy = fy * f + up;
-      let vz = fz * f + rz * s;
-      const len = Math.hypot(vx, vy, vz);
-      if (len > 0) {
-        const sp2 = (this.flySpeed * (sprint ? 3 : 1)) / len;
-        vx *= sp2; vy *= sp2; vz *= sp2;
+      const up = (space ? 1 : 0) - (k.has("KeyC") || k.has("ControlLeft") ? 1 : 0);
+      let wx = fx * f + rx * s;
+      let wy = fy * f + up;
+      let wz = fz * f + rz * s;
+      const wl = Math.hypot(wx, wy, wz);
+      const targetSpeed = wl > 0 ? this.flySpeed * (sprintKey ? 3 : 1) : 0;
+      if (wl > 0) { wx = (wx / wl) * targetSpeed; wy = (wy / wl) * targetSpeed; wz = (wz / wl) * targetSpeed; }
+      // smooth acceleration instead of instant start/stop; fast enough
+      // (tau ~0.14 s) to still feel like a camera, not a vehicle
+      const blend = 1 - Math.exp(-dt * 7);
+      this._flyVel.x += (wx - this._flyVel.x) * blend;
+      this._flyVel.y += (wy - this._flyVel.y) * blend;
+      this._flyVel.z += (wz - this._flyVel.z) * blend;
+      // Substep so the ground clamp follows terrain instead of staircasing
+      // at boost speed (135+ m/s is metres per frame).
+      const dist = this._flyVel.length() * dt;
+      const steps = Math.max(1, Math.min(48, Math.ceil(dist / 1.5)));
+      const h = dt / steps;
+      for (let i = 0; i < steps; i++) {
+        this.pos.x += this._flyVel.x * h;
+        this.pos.y += this._flyVel.y * h;
+        this.pos.z += this._flyVel.z * h;
+        if (!this.noclip) {
+          const tuFly = this.tunnelAt ? this.tunnelAt(this.pos.x, this.pos.z, this.pos.y + 0.6, 16.0) : null;
+          const gy = tuFly
+            ? tuFly.roadY + 0.6
+            : Math.max(
+                this.terrain.heightAt(this.pos.x, this.pos.z) + 0.6,
+                this.bridgeAt ? this.bridgeAt(this.pos.x, this.pos.z, this.pos.y + 0.6) + 0.02 : -Infinity
+              );
+          if (this.pos.y < gy) {
+            this.pos.y = gy;
+            if (this._flyVel.y < 0) this._flyVel.y = 0; // slide along the ground, don't keep pushing into it
+          }
+        }
+        if (this.pos.y > 2500) this.pos.y = 2500;
       }
-      this.pos.x += vx * dt;
-      this.pos.y += vy * dt;
-      this.pos.z += vz * dt;
-      if (!this.noclip) {
-        const tuFly = this.tunnelAt ? this.tunnelAt(this.pos.x, this.pos.z, this.pos.y + 0.6, 16.0) : null;
-        const gy = tuFly
-          ? tuFly.roadY + 0.6
-          : Math.max(
-              this.terrain.heightAt(this.pos.x, this.pos.z) + 0.6,
-              this.bridgeAt ? this.bridgeAt(this.pos.x, this.pos.z, this.pos.y + 0.6) + 0.02 : -Infinity
-            );
-        if (this.pos.y < gy) this.pos.y = gy;
-      }
-      if (this.pos.y > 2500) this.pos.y = 2500;
-      this.speed = len > 0 ? this.flySpeed * (sprint ? 3 : 1) : 0;
+      this.speed = this._flyVel.length();
       this.bob *= Math.max(0, 1 - dt * 6);
+      this._eyeH += (EYE - this._eyeH) * (1 - Math.exp(-dt * 10));
     } else {
-      let mx = -sin * f + cos * s;
-      let mz = -cos * f - sin * s;
-      const ml = Math.hypot(mx, mz);
-      const speed = sprint ? SPRINT_SPEED : WALK_SPEED;
-      let moved = 0;
-      if (ml > 0) {
-        mx /= ml; mz /= ml;
-        const step = speed * dt;
-        const nx = this.pos.x + mx * step, nz = this.pos.z + mz * step;
-        const footY = this.pos.y + 0.2;
-        if (!this.blocked(nx, nz, footY)) { this.pos.x = nx; this.pos.z = nz; moved = step; }
-        else if (!this.blocked(nx, this.pos.z, footY)) { this.pos.x = nx; moved = step; }
-        else if (!this.blocked(this.pos.x, nz, footY)) { this.pos.z = nz; moved = step; }
+      const crouch = k.has("ControlLeft") || k.has("KeyC");
+      // sprint only when moving mostly forward (no sprint-strafing/backpedal)
+      const sprinting = sprintKey && f > 0 && !crouch;
+      let targetSpeed = crouch ? 2.3 : sprinting ? SPRINT_SPEED : WALK_SPEED;
+      if (f < 0) targetSpeed *= 0.72; // backpedalling is slower
+      else if (f === 0 && s !== 0) targetSpeed *= 0.85; // pure strafe
+      // wish direction in world space
+      let wx = -sin * f + cos * s;
+      let wz = -cos * f - sin * s;
+      const wl = Math.hypot(wx, wz);
+      if (wl > 0) { wx = (wx / wl) * targetSpeed; wz = (wz / wl) * targetSpeed; }
+
+      // slope factor: climbing costs speed, descending gains a little
+      if (this.onGround && wl > 0) {
+        const ahead = this.surfaceAt(
+          this.pos.x + (wx / targetSpeed) * 1.2,
+          this.pos.z + (wz / targetSpeed) * 1.2,
+          this.pos.y + 0.6
+        );
+        const grade = (ahead - this.pos.y) / 1.2;
+        const factor = Math.max(0.55, Math.min(1.18, 1 - grade * 0.55));
+        wx *= factor; wz *= factor;
       }
+
+      // velocity with ground friction / air control instead of instant
+      // start-stop: snappy on the ground, momentum-preserving in the air
+      const accel = this.onGround ? 46 : 11;
+      const dvx = wx - this._vel.x, dvz = wz - this._vel.z;
+      const dv = Math.hypot(dvx, dvz);
+      const maxDv = accel * dt;
+      if (dv > 0) {
+        const t = Math.min(1, maxDv / dv);
+        this._vel.x += dvx * t;
+        this._vel.z += dvz * t;
+      }
+      // move in small substeps with axis sliding (no tunnelling, no sticking)
+      const moveDist = Math.hypot(this._vel.x, this._vel.z) * dt;
+      const steps = Math.max(1, Math.min(24, Math.ceil(moveDist / 0.14)));
+      const h = dt / steps;
+      let moved = 0;
+      for (let i = 0; i < steps; i++) {
+        const nx = this.pos.x + this._vel.x * h;
+        const nz = this.pos.z + this._vel.z * h;
+        const footY = this.pos.y + 0.2;
+        if (!this.blocked(nx, nz, footY)) {
+          moved += Math.hypot(nx - this.pos.x, nz - this.pos.z);
+          this.pos.x = nx; this.pos.z = nz;
+        } else if (!this.blocked(nx, this.pos.z, footY)) {
+          moved += Math.abs(nx - this.pos.x);
+          this.pos.x = nx;
+          this._vel.z *= 0.6;
+        } else if (!this.blocked(this.pos.x, nz, footY)) {
+          moved += Math.abs(nz - this.pos.z);
+          this.pos.z = nz;
+          this._vel.x *= 0.6;
+        } else {
+          this._vel.x *= 0.4; this._vel.z *= 0.4;
+          break;
+        }
+      }
+
       const gy = this.surfaceAt(this.pos.x, this.pos.z, this.pos.y + 0.6);
       if (this.onGround) {
+        this._coyote = 0.12;
         if (gy < this.pos.y - 0.6) {
           // walked off an edge (bridge, tunnel, roof): fall, don't snap down
           this.onGround = false;
           this.vy = 0;
         } else {
           this.pos.y = gy; // small steps and slopes are followed directly
-          if (k.has("Space")) { this.vy = JUMP_V; this.onGround = false; }
         }
+      } else {
+        this._coyote = Math.max(0, this._coyote - dt);
+      }
+      // jump: buffered input + coyote time, so presses just before landing
+      // or just after leaving a ledge still count
+      if ((this.onGround || this._coyote > 0) && this._jumpBuffer > 0 && !crouch) {
+        this.vy = JUMP_V;
+        this.onGround = false;
+        this._coyote = 0;
+        this._jumpBuffer = 0;
+        this._jumpCut = false;
       }
       if (!this.onGround) {
-        this.vy -= GRAVITY * dt;
+        // variable jump height: releasing Space early cuts the rise;
+        // gravity is stronger on the way down for a snappier arc
+        if (!space && !this._jumpCut && this.vy > 2.4) {
+          this.vy = 2.4;
+          this._jumpCut = true;
+        }
+        this.vy -= GRAVITY * (this.vy < 0 ? 1.4 : 1) * dt;
+        if (this.vy < -38) this.vy = -38;
         this.pos.y += this.vy * dt;
-        if (this.pos.y <= gy) { this.pos.y = gy; this.vy = 0; this.onGround = true; }
+        if (this.pos.y <= gy) {
+          const impact = -this.vy;
+          this.pos.y = gy;
+          this.vy = 0;
+          this.onGround = true;
+          if (impact > 3) this._landDipV -= Math.min(2.2, (impact - 3) * 0.22);
+        }
       }
-      this.speed = dt > 0 ? moved / dt : 0;
-      if (moved > 0 && this.onGround) this.bob += dt * (speed / WALK_SPEED) * 7.2;
+      this.speed = Math.hypot(this._vel.x, this._vel.z);
+      const speedFrac = this.speed / WALK_SPEED;
+      if (moved > 0 && this.onGround) this.bob += dt * speedFrac * 7.2;
       else this.bob *= Math.max(0, 1 - dt * 8);
+      this._bobAmp += ((this.onGround ? Math.min(0.075, 0.028 + speedFrac * 0.02) : 0) - this._bobAmp) *
+        (1 - Math.exp(-dt * 8));
+      // crouch lowers the eye; sprint widens FOV a touch
+      this._eyeH += ((crouch ? 1.18 : EYE) - this._eyeH) * (1 - Math.exp(-dt * 12));
+      const fovTarget = this._baseFov + (sprinting && this.speed > WALK_SPEED * 1.4 ? 6 : 0);
+      if (Math.abs(this.camera.fov - fovTarget) > 0.02) {
+        this.camera.fov += (fovTarget - this.camera.fov) * (1 - Math.exp(-dt * 6));
+        this.camera.updateProjectionMatrix();
+      }
+      // strafe lean
+      const leanTarget = -s * Math.min(1, this.speed / WALK_SPEED) * 0.016;
+      this._lean += (leanTarget - this._lean) * (1 - Math.exp(-dt * 8));
     }
 
-    const bobY = this.fly ? 0 : Math.sin(this.bob) * 0.045;
-    // Low-pass the eye height so the faceted terrain / road surface (and the
-    // small height steps where road ribbons overlap) reads as a slope instead
-    // of a staircase, while keeping the feet exactly on the ground.
-    const targetY = this.pos.y + EYE + bobY;
-    const tau = this.fly ? 0.04 : 0.12;
-    if (Math.abs(targetY - this.camY) > 2) this.camY = targetY;
-    else this.camY += (targetY - this.camY) * (1 - Math.exp(-dt / tau));
+    // landing dip spring (visual only)
+    this._landDipV += (-90 * this._landDip - 11 * this._landDipV) * dt;
+    this._landDip += this._landDipV * dt;
+
+    const bobY = this.fly ? 0 : Math.sin(this.bob) * this._bobAmp;
+    const targetY = this.pos.y + this._eyeH + bobY + this._landDip;
+    if (this.fly) {
+      // No eye-height smoothing in fly mode: the low-pass lagged metres
+      // behind at boost speed and fought the ground clamp, which read as
+      // stutter when descending fast. Substepped movement is smooth
+      // enough on its own.
+      this.camY = targetY;
+    } else {
+      // Low-pass the eye height so faceted terrain reads as a slope
+      // instead of a staircase, while feet stay exactly on the ground.
+      if (Math.abs(targetY - this.camY) > 2) this.camY = targetY;
+      else this.camY += (targetY - this.camY) * (1 - Math.exp(-dt / 0.12));
+    }
     this.camera.position.set(this.pos.x, this.camY, this.pos.z);
-    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    this.camera.rotation.set(this.pitch, this.yaw, this.fly ? 0 : this._lean);
   }
 }
