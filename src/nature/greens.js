@@ -8,6 +8,7 @@ import { makeGrassTexture, makePavingTexture, makePavingBump } from "../textures
 import { triangulateRing } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
 import { makeLodGroup, addChunkedGeometry, LOD } from "./lod.js";
+import { classifyPitch, buildPitchDetails } from "./pitches.js";
 
 const OVERLAY_GREEN = {
   grass: 0x9bb48a,
@@ -32,6 +33,7 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
   let count = 0;
   let cemCount = 0;
   let pitchCount = 0;
+  const pitchRecords = [];
   let quarryCount = 0;
 
   const greens = city.greens || [];
@@ -61,27 +63,8 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
     if (isCemetery) c.setRGB(0.76, 0.74, 0.70);
     if (isQuarry) c.setRGB(0.72, 0.70, 0.66);
     if (isPitch) {
-      // Solid, recognizable pitch colors (no lines/textures).
-      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-      for (let i = 0; i < g.p.length; i += 2) {
-        const x = g.p[i], z = g.p[i + 1];
-        if (x < minX) minX = x; if (x > maxX) maxX = x;
-        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-      }
-      const w = maxX - minX, h = maxZ - minZ;
-      const longSide = Math.max(w, h);
-      const area = Math.abs(ringArea(g.p));
-      const sport = String(g.s || "").toLowerCase();
-      const hasSoccer = /(?:^|;|\s)(soccer|football|futsal)(?:$|;|\s)/.test(sport);
-      const hasCourtSport = /(?:^|;|\s)(tennis|basketball|volleyball|beachvolleyball|handball|netball|badminton|multi|skateboard|hockey|ice_hockey|table_tennis)(?:$|;|\s)/.test(sport);
-      const hasTennis = /(?:^|;|\s)(tennis)(?:$|;|\s)/.test(sport);
-      const isFootball = sport ? (hasSoccer && !hasCourtSport) : (longSide >= 60 || area >= 3000);
-      const isCourt = !isFootball;
-      if (hasTennis || (isCourt && !sport)) {
-        // Tennis courts (or small untagged courts) use blue hardcourt color.
-        c.setHex(0x355a92);
-      } else if (isCourt) c.setRGB(0.42, 0.62, 0.52); // other generic courts
-      else c.setRGB(0.34, 0.62, 0.34); // football pitch green
+      c.setHex(classifyPitch(g).color);
+      pitchRecords.push(g);
     }
     const color = [c.r * shade, c.g * shade, c.b * shade];
 
@@ -208,6 +191,15 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
       { pos: quarryPos, uv: quarryUv, col: quarryCol, idx: quarryIdx }, mat,
       { cell: 512, dist: LOD.ground, name: "quarries" });
   }
+
+  const details = buildPitchDetails(pitchRecords, terrain, anisotropy);
+  if (details) group.add(details);
+  // forward LOD updates into the nested pitch-details group
+  const baseUpdate = group.userData.update;
+  group.userData.update = (camPos) => {
+    baseUpdate(camPos);
+    details?.userData.update?.(camPos);
+  };
 
   return group.children.length ? group : null;
 }

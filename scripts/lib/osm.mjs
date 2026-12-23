@@ -7,7 +7,7 @@ import parseOSM from "osm-pbf-parser";
 import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 36; // bump when the parsed-extract shape changes
+const CACHE_V = 37; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -142,6 +142,7 @@ function parsePbf() {
     const powerNodes = [];
     const chimneyNodes = [];
     const commTowerNodes = [];
+    const observationTowerNodes = [];
     const huntingStandNodes = [];
     const waysideCrossNodes = [];
     const waysideShrineNodes = [];
@@ -312,6 +313,18 @@ function parsePbf() {
                 lon: it.lon,
                 height: it.tags.height || null,
                 construction: it.tags["tower:construction"] || "",
+                name: it.tags.name || "",
+              });
+            }
+            if (
+              it.tags &&
+              it.tags["tower:type"] === "observation" &&
+              (it.tags.man_made === "tower" || it.tags.building === "tower")
+            ) {
+              observationTowerNodes.push({
+                lat: it.lat,
+                lon: it.lon,
+                height: it.tags.height || null,
                 name: it.tags.name || "",
               });
             }
@@ -582,6 +595,7 @@ function parsePbf() {
         powerNodes,
         chimneyNodes,
         commTowerNodes,
+        observationTowerNodes,
         huntingStandNodes,
         waysideCrossNodes,
       waysideShrineNodes,

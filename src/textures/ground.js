@@ -551,7 +551,7 @@ export function makePitchLinesTexture(anisotropy = 8) {
   const marginY = H * 0.05;
   const iw = W - marginX * 2;
   const ih = H - marginY * 2;
-  const line = Math.max(6, W * 0.012);
+  const line = Math.max(4, W * 0.005);
   ctx.strokeStyle = "rgba(255,255,255,0.92)";
   ctx.lineWidth = line;
   ctx.lineJoin = "miter";
@@ -681,4 +681,99 @@ export function makeCourtTexture(anisotropy = 8) {
   ctx.strokeRect(innerX, marginY + ih - innerH, innerW, innerH);
 
   return canvasTex(c, { repeat: [1, 1], anisotropy });
+}
+
+/**
+ * Court line markings only (transparent background), drawn over the solid
+ * court colour. Texture V runs along the court's long axis.
+ */
+function makeCourtLinesTexture(kind, anisotropy = 8) {
+  const W = 768, H = 1280;
+  const [c, ctx] = makeCanvas(W, H);
+  ctx.clearRect(0, 0, W, H);
+  const mx = W * 0.07, my = H * 0.05;
+  const iw = W - mx * 2, ih = H - my * 2;
+  const line = Math.max(4, W * 0.007);
+  ctx.strokeStyle = "rgba(255,255,255,0.92)";
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.lineWidth = line;
+  ctx.lineJoin = "miter";
+  ctx.lineCap = "square";
+  const rect = (x, y, w, h) => ctx.strokeRect(x, y, w, h);
+  const hline = (y, x0 = mx, x1 = mx + iw) => {
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+  };
+  const vline = (x, y0 = my, y1 = my + ih) => {
+    ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
+  };
+  rect(mx, my, iw, ih); // boundary
+
+  if (kind === "tennis") {
+    // doubles sidelines are the boundary; singles lines inset
+    vline(mx + iw * 0.14);
+    vline(mx + iw * 0.86);
+    // net line (centre) + service lines
+    hline(my + ih / 2, mx - W * 0.02, mx + iw + W * 0.02);
+    hline(my + ih * 0.29, mx + iw * 0.14, mx + iw * 0.86);
+    hline(my + ih * 0.71, mx + iw * 0.14, mx + iw * 0.86);
+    // centre service line + centre marks
+    vline(W / 2, my + ih * 0.29, my + ih * 0.71);
+    vline(W / 2, my, my + ih * 0.025);
+    vline(W / 2, my + ih * 0.975, my + ih);
+  } else if (kind === "basketball") {
+    hline(my + ih / 2);
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, iw * 0.17, 0, Math.PI * 2);
+    ctx.stroke();
+    for (const top of [true, false]) {
+      const y0 = top ? my : my + ih;
+      const dir = top ? 1 : -1;
+      // key / paint
+      rect(W / 2 - iw * 0.17, top ? y0 : y0 - ih * 0.24, iw * 0.34, ih * 0.24);
+      // free-throw circle
+      ctx.beginPath();
+      ctx.arc(W / 2, y0 + dir * ih * 0.24, iw * 0.17, 0, Math.PI * 2);
+      ctx.stroke();
+      // three-point arc + corner lines
+      const hx = W / 2, hy = y0 + dir * ih * 0.075;
+      ctx.beginPath();
+      ctx.arc(hx, hy, iw * 0.42, top ? 0.12 : Math.PI + 0.12, top ? Math.PI - 0.12 : Math.PI * 2 - 0.12);
+      ctx.stroke();
+      vline(mx + iw * 0.06, top ? y0 : y0 - ih * 0.14, top ? y0 + ih * 0.14 : y0);
+      vline(mx + iw * 0.94, top ? y0 : y0 - ih * 0.14, top ? y0 + ih * 0.14 : y0);
+      // restricted arc
+      ctx.beginPath();
+      ctx.arc(hx, hy, iw * 0.11, top ? 0 : Math.PI, top ? Math.PI : Math.PI * 2);
+      ctx.stroke();
+    }
+  } else if (kind === "volleyball") {
+    hline(my + ih / 2); // centre (under net)
+    hline(my + ih * 0.335); // attack lines
+    hline(my + ih * 0.665);
+  } else {
+    // generic multi-sport court
+    hline(my + ih / 2);
+    ctx.beginPath();
+    ctx.arc(W / 2, H / 2, iw * 0.16, 0, Math.PI * 2);
+    ctx.stroke();
+    rect(W / 2 - iw * 0.24, my, iw * 0.48, ih * 0.2);
+    rect(W / 2 - iw * 0.24, my + ih * 0.8, iw * 0.48, ih * 0.2);
+  }
+  const tex = canvasTex(c, { repeat: [1, 1], anisotropy });
+  tex.wrapS = tex.wrapT = 1001; // ClampToEdgeWrapping
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function makeTennisLinesTexture(anisotropy = 8) {
+  return makeCourtLinesTexture("tennis", anisotropy);
+}
+export function makeBasketballLinesTexture(anisotropy = 8) {
+  return makeCourtLinesTexture("basketball", anisotropy);
+}
+export function makeVolleyballLinesTexture(anisotropy = 8) {
+  return makeCourtLinesTexture("volleyball", anisotropy);
+}
+export function makeMultiCourtLinesTexture(anisotropy = 8) {
+  return makeCourtLinesTexture("multi", anisotropy);
 }

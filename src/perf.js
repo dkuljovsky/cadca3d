@@ -5,8 +5,9 @@
 export function createStatsOverlay(renderer, extraText = null) {
   const box = document.createElement("div");
   box.style.cssText =
-    "position:fixed;top:8px;left:8px;z-index:60;padding:6px 8px;border-radius:6px;" +
-    "background:rgba(10,14,12,.72);color:#cfe3d0;" +
+    "position:fixed;top:8px;left:8px;z-index:60;padding:6px 8px;border-radius:0;" +
+    "border:1px solid rgba(255,255,255,0.2);box-shadow:5px 5px 0 rgba(0,0,0,0.35);" +
+    "background:rgba(10,10,10,.82);color:#f2f2f2;" +
     "font:11px/1.45 ui-monospace,Consolas,monospace;white-space:pre;pointer-events:none";
   const text = document.createElement("div");
   const graph = document.createElement("canvas");
@@ -51,8 +52,8 @@ export function createStatsOverlay(renderer, extraText = null) {
     ctx.fillStyle = "rgba(255,255,255,0.05)";
     ctx.fillRect(0, 0, W, H);
     for (const [ms, col] of [
-      [16.7, "rgba(120,200,120,0.35)"],
-      [33.3, "rgba(220,180,90,0.35)"],
+      [16.7, "rgba(255,255,255,0.35)"],
+      [33.3, "rgba(255,255,255,0.16)"],
     ]) {
       ctx.fillStyle = col;
       ctx.fillRect(0, H - (ms / 60) * H, W, 1);
@@ -60,7 +61,7 @@ export function createStatsOverlay(renderer, extraText = null) {
     for (let i = 0; i < samples.length; i++) {
       const v = samples[(at + i) % samples.length];
       const h = Math.min(1, v / 60) * H;
-      ctx.fillStyle = v > 33 ? "#e0704f" : v > 20 ? "#e0b454" : "#7fc47f";
+      ctx.fillStyle = v > 33 ? "#f2f2f2" : v > 20 ? "#b8b8b8" : "#6f6f6f";
       ctx.fillRect(i, H - h, 1, h);
     }
   }

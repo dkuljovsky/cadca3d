@@ -46,7 +46,7 @@ async function main() {
   const stepZ = (z1 - z0) / (NZ - 1);
 
   // ---- feature layers from the OSM extract
-  const { treePoints, fuelStations, trafficSignals, busStops, fountains: fountainNodes, crossings, shelters, memorials, powerPoles, chimneys: chimneyNodes, commTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits } =
+  const { treePoints, fuelStations, trafficSignals, busStops, fountains: fountainNodes, crossings, shelters, memorials, powerPoles, chimneys: chimneyNodes, commTowers, observationTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits } =
     buildNodeLayers(osm);
   const {
     buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban,
@@ -157,6 +157,7 @@ async function main() {
     powerLines,
     chimneys,
     commTowers,
+    observationTowers,
     huntingStands,
     waysideCrosses,
     waysideShrines: allShrines,

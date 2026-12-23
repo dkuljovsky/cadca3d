@@ -1,5 +1,5 @@
-﻿import * as THREE from "three";
-import { ringArea, hash01 } from "../geo.js";
+import * as THREE from "three";
+import { ringArea, hash01, towerClearings, inClearing } from "../geo.js";
 
 export async function buildForestCanopy(
   city,
@@ -7,6 +7,7 @@ export async function buildForestCanopy(
   { onProgress = null, maxDist = 2600, crown = null } = {},
 ) {
   const types = city.meta.greenTypes || [];
+  const clearings = towerClearings(city);
 
   // Cooperative building: the canopy covers every forest polygon on a 10 m
   // grid, which is seconds of work. Yield to the browser whenever a slice has
@@ -204,6 +205,7 @@ export async function buildForestCanopy(
 
         const cx = (ix + 0.5) * CELL;
         const cz = (iz + 0.5) * CELL;
+        if (inClearing(clearings, cx, cz)) continue;
 
         const c = getChunk(cx, cz);
 

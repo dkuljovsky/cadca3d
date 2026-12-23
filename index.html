@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Čadca 3D — walkable map</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23151b24'/%3E%3Cpath d='M6 24V14l6-3 5 2v3h4l5-3v11z' fill='%23ffb454'/%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230a0a0a'/%3E%3Cpath d='M6 24V14l6-3 5 2v3h4l5-3v11z' fill='%23f2f2f2'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -12,23 +12,6 @@
     <div id="crosshair"></div>
 
     <div id="hud" class="hidden">
-      <div class="card" id="help">
-        <div class="title">Čadca <span class="dim">3D map</span></div>
-        <div class="keys">
-          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>walk</span></div>
-          <div><kbd id="kbd-look">Mouse</kbd><span>look around</span></div>
-          <div><kbd>Shift</kbd><span>sprint</span></div>
-          <div><kbd>Space</kbd><span>jump</span></div>
-          <div><kbd>F</kbd><span>fly mode</span></div>
-          <div><kbd>V</kbd><span>drive mode</span></div>
-          <div><kbd>N</kbd><span>time of day</span></div>
-          <div><kbd>L</kbd><span>low performance mode</span></div>
-          <div><kbd>P</kbd><span>copy position link</span></div>
-          <div><kbd>H</kbd><span>hide this panel</span></div>
-          <div><kbd>Esc</kbd><span>release mouse</span></div>
-        </div>
-      </div>
-
       <div class="card" id="status">
         <span id="mode-badge">WALKING</span>
         <span id="status-speed">0.0 m/s</span>
@@ -40,16 +23,23 @@
     <div id="minimap-wrap" class="hidden">
       <canvas id="minimap" width="220" height="220"></canvas>
       <div class="north">N</div>
-      <div class="mm-label">Čadca · Slovakia</div>
+    </div>
+
+    <div id="fullmap" class="hidden">
+      <canvas id="fullmap-canvas" width="880" height="880"></canvas>
+      <div class="north">N</div>
+      <div class="fullmap-hint">M — close map</div>
     </div>
 
     <div id="touch-controls">
       <div id="touch-stick" aria-label="Move"><div id="touch-knob"></div></div>
       <div id="touch-actions">
-        <button class="tbtn" data-action="jump" aria-label="Jump / ascend">⤒</button>
+        <button class="tbtn" data-action="menu" aria-label="Menu">MENU</button>
+        <button class="tbtn" data-action="jump" aria-label="Jump / ascend">JUMP</button>
         <button class="tbtn" data-action="car" aria-label="Car">CAR</button>
         <button class="tbtn" data-action="fly" aria-label="Fly">FLY</button>
         <button class="tbtn" data-action="sky" aria-label="Time of day">SKY</button>
+        <button class="tbtn" data-action="down" aria-label="Descend / crouch">DOWN</button>
       </div>
     </div>
 
@@ -57,31 +47,82 @@
 
     <div id="overlay">
       <div class="panel">
-        <div class="eyebrow">Walkable 3D map · OpenStreetMap</div>
+        <div class="eyebrow" id="menu-eyebrow">Walkable 3D map · OpenStreetMap</div>
         <h1>Čadca<span>3D</span></h1>
-        <p class="lede">
-          Explore the real town of Čadca in northern Slovakia on foot. Every building, street,
-          river and hill is generated from live OpenStreetMap data and real elevation.
+        <p class="lede" id="menu-lede">
+          Explore the real town of Čadca in northern Slovakia — every building, street,
+          river and hill generated from OpenStreetMap data and real elevation.
         </p>
-        <div class="controls-grid">
+
+        <div id="menu-progress" class="hidden">
+          <div class="progress-track"><div id="loading-fill"></div></div>
+          <div id="loading-detail">Building the town…</div>
+        </div>
+
+        <button id="start-btn">Start</button>
+        <button id="settings-btn" class="ghost" aria-expanded="false">Settings</button>
+
+        <div id="settings" class="hidden">
+          <div class="set-row">
+            <span>Quality</span>
+            <div class="segmented" id="set-quality">
+              <button data-quality="full">Full</button>
+              <button data-quality="low">Low</button>
+            </div>
+          </div>
+          <div class="set-row">
+            <span>Time of day</span>
+            <select id="set-time" aria-label="Time of day"></select>
+          </div>
+          <div class="set-row">
+            <span>Look sensitivity</span>
+            <input id="set-sens" type="range" min="50" max="200" step="5" aria-label="Look sensitivity" />
+          </div>
+          <div class="set-row">
+            <span>Field of view</span>
+            <input id="set-fov" type="range" min="60" max="90" step="1" aria-label="Field of view" />
+          </div>
+          <label class="set-row">
+            <span>Minimap</span>
+            <input id="set-minimap" type="checkbox" class="switch" />
+          </label>
+          <label class="set-row">
+            <span>Status bar</span>
+            <input id="set-status" type="checkbox" class="switch" />
+          </label>
+          <label class="set-row">
+            <span>Car sound</span>
+            <input id="set-sound" type="checkbox" class="switch" />
+          </label>
+        </div>
+
+        <div class="controls-grid controls-kb" id="menu-controls">
           <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Walk</span></div>
-          <div><kbd>Mouse</kbd><span>Look around</span></div>
+          <div><kbd>Mouse</kbd><span>Look</span></div>
           <div><kbd>Shift</kbd><span>Sprint</span></div>
           <div><kbd>Space</kbd><span>Jump</span></div>
-          <div><kbd>F</kbd><span>Fly mode</span></div>
-          <div><kbd>N</kbd><span>Day / sunset / night / sunrise</span></div>
+          <div><kbd>Ctrl</kbd><span>Crouch</span></div>
+          <div><kbd>F</kbd><span>Fly</span></div>
+          <div><kbd>V</kbd><span>Drive</span></div>
+          <div><kbd>N</kbd><span>Time of day</span></div>
+          <div><kbd>M</kbd><span>Full map</span></div>
+          <div><kbd>U</kbd><span>Hide UI</span></div>
+          <div><kbd>H</kbd><span>Status bar</span></div>
+          <div><kbd>P</kbd><span>Copy position link</span></div>
+          <div><kbd>Esc</kbd><span>Menu</span></div>
         </div>
-        <button id="enter-btn">Click to explore</button>
-        <div class="fine">Pointer lock will capture your mouse. Press <kbd>Esc</kbd> to pause.</div>
+        <div class="controls-grid controls-touch">
+          <div><kbd>Stick</kbd><span>Move · full push sprints</span></div>
+          <div><kbd>Drag</kbd><span>Look</span></div>
+          <div><kbd>JUMP</kbd><span>Jump / ascend</span></div>
+          <div><kbd>DOWN</kbd><span>Crouch / descend</span></div>
+          <div><kbd>CAR</kbd><span>Drive</span></div>
+          <div><kbd>FLY</kbd><span>Fly</span></div>
+          <div><kbd>SKY</kbd><span>Time of day</span></div>
+          <div><kbd>MENU</kbd><span>Menu</span></div>
+        </div>
+        <div class="fine" id="menu-fine">Nothing is built until you press Start.</div>
         <div class="credit">© OpenStreetMap contributors (ODbL) · Elevation: ÚGKK SR DMR 5.0 (CC BY 4.0) · Trees: deni_spa (CC BY 4.0)</div>
-      </div>
-    </div>
-
-    <div id="loading">
-      <div class="loader-box">
-        <div class="loader-title">Building Čadca…</div>
-        <div class="loader-sub" id="loading-detail">fetching map data</div>
-        <div class="loader-bar"><div id="loading-fill"></div></div>
       </div>
     </div>
 

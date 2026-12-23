@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { pointInPoly, ringArea, buildPolyIndex, hash01 } from "../geo.js";
+import { pointInPoly, ringArea, buildPolyIndex, hash01, towerClearings, inClearing } from "../geo.js";
 import { mulberry32, polyCentroid, insideBuildingFootprint } from "./util.js";
 
 // ------------------------------------------------------------------ trees
@@ -546,6 +546,7 @@ export function buildTrees(city, terrain, opts = {}) {
     return false;
   };
   const centre = city.meta.lookAt || [0, 0];
+  const clearings = towerClearings(city);
 
   // ---- Copernicus land-cover (lcm.bin, same grid as the terrain): 0 none / built-up,
   // 1 tree cover, 2 grass, 3 scrub, 4 cropland. It fills in what OSM misses (parks, gardens,
@@ -834,6 +835,8 @@ export function buildTrees(city, terrain, opts = {}) {
         continue;
       // Football/sports pitches must stay clear.
       if (inPitch(x, z)) continue;
+      // Towers (observation + communication) keep a clearing.
+      if (inClearing(clearings, x, z)) continue;
       if (rng() * TREE_MAX_DENSITY >= densityFor(ki)) continue;
       if (blockedByLine(x, z) || blockedByPoly(x, z) || blockedByBuilding(x, z))
         continue;
@@ -1219,6 +1222,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
     return false;
   };
 
+  const clearings = towerClearings(city);
   const NON_FOREST_POINT_TREE_KEEP = 0.1;
   const rng = mulberry32(20260519);
   const lists = { spruce: [], pine: [], deciduous: [] };
@@ -1226,6 +1230,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
     const x = p[0],
       z = p[1];
     if (inPitch(x, z)) continue;
+    if (inClearing(clearings, x, z)) continue;
     if (blockedByBuilding(x, z)) continue;
     // OSM point/row trees outside forest polygons render less frequently.
     if (!inForest(x, z) && rng() >= NON_FOREST_POINT_TREE_KEEP) continue;

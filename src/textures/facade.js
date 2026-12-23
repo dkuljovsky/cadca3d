@@ -603,6 +603,7 @@ function makeFacadeTextures(styleOrAnisotropy = 8, maybeAnisotropy = 8) {
     commercial: "#edece7",
     industrial: "#dedcd7",
     historic: "#f1e8d8",
+    church: "#ece2cc",
     retail: "#f3f3f0",
     garage: "#e4e2de",
     mall: "#e9edf0",
@@ -1194,6 +1195,161 @@ function makeFacadeTextures(styleOrAnisotropy = 8, maybeAnisotropy = 8) {
     return pack();
   }
 
+  // ---------------------------------------------------------------- church
+  if (style === "church") {
+    // Ashlar stone courses over the whole wall.
+    for (let y = 0; y < S; y += 32) {
+      ctx.fillStyle = "rgba(84,74,60,0.20)";
+      ctx.fillRect(0, y, S, 1.6);
+      bctx.fillStyle = "#666";
+      bctx.fillRect(0, y, S, 1.6);
+      const off = (y / 32) % 2 ? 32 : 0;
+      for (let x = off; x < S; x += 64) {
+        ctx.fillStyle = "rgba(84,74,60,0.16)";
+        ctx.fillRect(x, y, 1.4, 32);
+        bctx.fillStyle = "#6e6e6e";
+        bctx.fillRect(x, y, 1.4, 32);
+      }
+    }
+    // Buttress strips between bays, with a setback ledge per floor.
+    for (let q = 0; q < N; q++) {
+      const x = q * CELL;
+      ctx.fillStyle = "rgba(255,255,255,0.16)";
+      ctx.fillRect(x - 9, 0, 18, S);
+      ctx.fillStyle = "rgba(70,60,46,0.22)";
+      ctx.fillRect(x + 9, 0, 4, S);
+      ctx.fillRect(x - 13, 0, 4, S);
+      bctx.fillStyle = "#c8c8c8";
+      bctx.fillRect(x - 9, 0, 18, S);
+      bctx.fillStyle = "#585858";
+      bctx.fillRect(x + 9, 0, 4, S);
+      for (let r = 1; r < N; r++) {
+        const y = r * CELL;
+        ctx.fillStyle = "rgba(255,255,255,0.24)";
+        ctx.fillRect(x - 13, y - 4, 26, 4);
+        ctx.fillStyle = "rgba(60,50,38,0.26)";
+        ctx.fillRect(x - 13, y, 26, 3);
+        bctx.fillStyle = "#d4d4d4";
+        bctx.fillRect(x - 13, y - 4, 26, 4);
+      }
+    }
+    // Tall lancet windows with stained glass; arched door on the ground floor.
+    const stained = ["#2c4a7c", "#7c2c34", "#c9973f", "#3a6b5c", "#5c3a7c", "#a85c2c"];
+    const lancet = (cx, top, w, h, seedI) => {
+      const x = cx - w / 2;
+      const archH = w * 0.9;
+      const path = (c2, inset) => {
+        const xx = x + inset, ww = w - inset * 2;
+        c2.beginPath();
+        c2.moveTo(xx, top + h);
+        c2.lineTo(xx, top + archH);
+        c2.quadraticCurveTo(xx, top + archH * 0.25, cx, top + inset);
+        c2.quadraticCurveTo(xx + ww, top + archH * 0.25, xx + ww, top + archH);
+        c2.lineTo(xx + ww, top + h);
+        c2.closePath();
+      };
+      // stone surround + reveal shadow
+      path(ctx, -7);
+      ctx.fillStyle = "#ddd2bc";
+      ctx.fill();
+      path(bctx, -7);
+      bctx.fillStyle = "#c2c2c2";
+      bctx.fill();
+      path(ctx, -2);
+      ctx.fillStyle = "rgba(38,32,24,0.55)";
+      ctx.fill();
+      // stained panes: grid of coloured quarrels clipped to the lancet
+      ctx.save();
+      path(ctx, 0);
+      ctx.clip();
+      const cols = 3, rows = 6;
+      for (let i = 0; i < cols; i++)
+        for (let j = 0; j < rows; j++) {
+          ctx.fillStyle = stained[(seedI + i * 2 + j * 3) % stained.length];
+          ctx.fillRect(x + (w / cols) * i, top + (h / rows) * j, w / cols, h / rows);
+        }
+      // lead cames
+      ctx.fillStyle = "rgba(18,18,20,0.75)";
+      for (let i = 1; i < cols; i++) ctx.fillRect(x + (w / cols) * i - 1, top, 2, h);
+      for (let j = 1; j < rows; j++) ctx.fillRect(x, top + (h / rows) * j - 1, w, 2);
+      // centre mullion + tracery circle near the point
+      ctx.fillRect(cx - 2.5, top + archH * 0.4, 5, h - archH * 0.4);
+      ctx.beginPath();
+      ctx.arc(cx, top + archH * 0.55, w * 0.17, 0, Math.PI * 2);
+      ctx.fillStyle = stained[(seedI + 2) % stained.length];
+      ctx.fill();
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = "rgba(18,18,20,0.8)";
+      ctx.stroke();
+      // glass sheen
+      const sheen = ctx.createLinearGradient(x, top, x + w, top + h);
+      sheen.addColorStop(0, "rgba(255,255,255,0.20)");
+      sheen.addColorStop(0.45, "rgba(255,255,255,0)");
+      ctx.fillStyle = sheen;
+      ctx.fillRect(x, top, w, h);
+      ctx.restore();
+      // emissive: stained glass glows warm at night; glass mask for gloss
+      path(ectx, 0);
+      ectx.fillStyle = "rgba(255,176,92,0.85)";
+      ectx.fill();
+      path(gctx, 0);
+      gctx.fillStyle = "#fff";
+      gctx.fill();
+      path(bctx, 0);
+      bctx.fillStyle = "#4c4c4c";
+      bctx.fill();
+      // sill
+      ctx.fillStyle = "#d8cdb6";
+      ctx.fillRect(x - 9, top + h, w + 18, 6);
+      ctx.fillStyle = "rgba(60,50,38,0.30)";
+      ctx.fillRect(x - 9, top + h + 6, w + 18, 3);
+      bctx.fillStyle = "#cecece";
+      bctx.fillRect(x - 9, top + h, w + 18, 6);
+    };
+    for (let r = 0; r < N; r++) {
+      for (let q = 0; q < N; q++) {
+        const x = q * CELL, y = r * CELL;
+        const ground = r === N - 1;
+        if (ground && q === 1) {
+          // pointed-arch wooden door with iron straps + stone steps
+          const dw = 56, dh = 96, dx = x + (CELL - dw) / 2, dy = y + CELL - dh - 14;
+          lancet(x + CELL / 2, dy - 34, 40, 30, q + r); // small window above door
+          ctx.fillStyle = "#ddd2bc";
+          ctx.beginPath();
+          ctx.moveTo(dx - 8, dy + dh);
+          ctx.lineTo(dx - 8, dy + 30);
+          ctx.quadraticCurveTo(dx - 8, dy + 6, x + CELL / 2, dy - 4);
+          ctx.quadraticCurveTo(dx + dw + 8, dy + 6, dx + dw + 8, dy + 30);
+          ctx.lineTo(dx + dw + 8, dy + dh);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = "#4c3826";
+          ctx.beginPath();
+          ctx.moveTo(dx, dy + dh);
+          ctx.lineTo(dx, dy + 30);
+          ctx.quadraticCurveTo(dx, dy + 10, x + CELL / 2, dy + 2);
+          ctx.quadraticCurveTo(dx + dw, dy + 10, dx + dw, dy + 30);
+          ctx.lineTo(dx + dw, dy + dh);
+          ctx.closePath();
+          ctx.fill();
+          ctx.fillStyle = "rgba(20,16,12,0.65)";
+          ctx.fillRect(x + CELL / 2 - 1.5, dy + 8, 3, dh - 8);
+          for (const sy of [0.3, 0.55, 0.8]) ctx.fillRect(dx + 3, dy + dh * sy, dw - 6, 4);
+          ctx.fillStyle = "#c9bfa9";
+          ctx.fillRect(dx - 12, dy + dh, dw + 24, 6);
+          ctx.fillRect(dx - 18, dy + dh + 6, dw + 36, 6);
+          bctx.fillStyle = "#8a8a8a";
+          bctx.fillRect(dx, dy, dw, dh);
+        } else {
+          lancet(x + CELL / 2, y + 14, ground ? 46 : 42, CELL - 34, q * 3 + r * 5);
+        }
+      }
+    }
+    drawCornice(ctx, bctx, S, 0, 16);
+    drawPlinth(ctx, bctx, S, { h: 30, color: "#bfb49e", joints: 64 });
+    return pack();
+  }
+
   // --------------------------------------------------------------- historic
   if (style === "historic") {
     // pilaster strips at bay edges
@@ -1666,7 +1822,7 @@ function makeFacadeTextures(styleOrAnisotropy = 8, maybeAnisotropy = 8) {
 
 /** Prebuild the small set of facade styles used by buildings. */
 export function makeFacadeSet(anisotropy = 8) {
-  const styles = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government", "office"];
+  const styles = ["default", "residential", "apartment", "commercial", "industrial", "historic", "church", "retail", "garage", "mall", "government", "office"];
   const out = {};
   for (const s of styles) out[s] = makeFacadeTextures(s, anisotropy);
   return out;
@@ -1674,7 +1830,8 @@ export function makeFacadeSet(anisotropy = 8) {
 export function facadeStyleForBuilding(b) {
   const kind = b.k || "default";
   const lm = b.lm;
-  if (lm && (lm.t === "church" || lm.t === "chapel" || lm.t === "historic")) return "historic";
+  if (lm && (lm.t === "church" || lm.t === "chapel")) return "church";
+  if (lm && lm.t === "historic") return "historic";
   if (lm && lm.t === "townhall") return "government";
   if (lm && (lm.t === "cultural" || lm.t === "station")) return "commercial";
   switch (kind) {
@@ -1686,7 +1843,8 @@ export function facadeStyleForBuilding(b) {
     case "commercial": case "civic": case "hospital": case "school": case "university": case "hotel": case "transportation": case "public": return "commercial";
     case "industrial": case "warehouse": case "manufacture": case "farm": case "barn": return "industrial";
     case "garage": case "garages": return "garage";
-    case "church": case "historic": return "historic";
+    case "church": case "chapel": case "cathedral": return "church";
+    case "historic": return "historic";
     default: {
       // Generic OSM buildings: mix styles so rows of houses don't look identical.
       const h = b.h || 0;

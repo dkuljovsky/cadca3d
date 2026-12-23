@@ -66,3 +66,30 @@ export function hash01(n) {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return s - Math.floor(s);
 }
+
+/**
+ * Tree-clearing discs around towers: observation towers (building
+ * footprints + nodes) and communication towers keep a radius free of
+ * generated trees and far canopy, so hilltop towers stay visible.
+ */
+export function towerClearings(city) {
+  const out = [];
+  for (const t of city.commTowers || []) out.push({ x: t.x, z: t.z, r: 18 });
+  for (const t of city.observationTowers || []) out.push({ x: t.x, z: t.z, r: 22 });
+  for (const b of city.buildings || []) {
+    if (b.lm?.t !== "observation") continue;
+    const n = b.p.length / 2 - 1;
+    let x = 0, z = 0;
+    for (let i = 0; i < n; i++) { x += b.p[i * 2]; z += b.p[i * 2 + 1]; }
+    out.push({ x: x / n, z: z / n, r: 22 });
+  }
+  return out;
+}
+
+export function inClearing(clearings, x, z) {
+  for (const c of clearings) {
+    const dx = x - c.x, dz = z - c.z;
+    if (dx * dx + dz * dz < c.r * c.r) return true;
+  }
+  return false;
+}

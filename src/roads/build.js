@@ -206,6 +206,31 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     return false;
   };
 
+  // Nearest bridge deck edge to (x,z): signed distance from the deck
+  // edge (negative = over the roadway) + deck height there. Lets fence
+  // placement tell a wall ON the deck edge from one on the ground
+  // beside/under the bridge, which proximity alone cannot.
+  const deckEdgeAt = (x, z) => {
+    const arr = deckGrid.get(
+      Math.floor(x / DECK_CELL) + "," + Math.floor(z / DECK_CELL),
+    );
+    if (!arr) return null;
+    let best = null;
+    for (const s of arr) {
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz || 1e-9;
+      let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t);
+      const dist = Math.hypot(ex, ez);
+      const edge = dist - s.hw;
+      if (edge > 6) continue;
+      if (!best || Math.abs(edge) < Math.abs(best.edge))
+        best = { edge, y: s.ya + (s.yb - s.ya) * t };
+    }
+    return best;
+  };
+
   // ---- corridor levels for elevated roads (see corridor.js)
   const elevatedLevel = computeElevatedLevels(
     roadWays,
@@ -846,6 +871,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     deckSurfaceAt: makeRoadSurfaceAt(deckSegs, []),
     groundSurfaceAt: makeRoadSurfaceAt([], groundSegs),
     bridgeInterior,
+    deckEdgeAt,
     offCarriageway,
     tunnelAt: tunnels.queryTunnelAt,
     tunnelExclusion: tunnels.isNearTunnel,

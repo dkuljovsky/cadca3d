@@ -2,7 +2,7 @@
 // from the city data (crisp at any zoom). Uses spatial indexes so only features
 // near the player are touched.
 
-import { buildPolyIndex } from "./geo.js";
+import { buildPolyIndex, pointInPoly, ringArea } from "./geo.js";
 
 const ROAD_STYLE = {
   motorway: "#ffd28c",
@@ -38,10 +38,44 @@ const GREEN_FILL = {
   cemetery: "#3e5a41",
   orchard: "#3d5c37",
   garden: "#3f6339",
+  stadium: "#46684a",
+  allotments: "#4a6b3c",
+  quarry: "#6e6a60",
+  landfill: "#5d584c",
 };
 
+// Pitch fill by sport/surface, matching the 3D surface colours in
+// nature/pitches.js classifyPitch (kept local so the map stays free of
+// the Three.js import chain). Untagged large pitches read as soccer.
+function pitchFill(g) {
+  const sport = String(g.s || "").toLowerCase();
+  const surface = String(g.surface || "").toLowerCase();
+  if (/tennis/.test(sport) && !/table_tennis/.test(sport))
+    return surface.includes("clay") ? "#b06a44"
+      : surface.includes("grass") ? "#5d9a52"
+      : surface.includes("asphalt") ? "#5a6068"
+      : "#38639e"; // hardcourt blue
+  if (/basketball|netball/.test(sport))
+    return surface.includes("asphalt") ? "#565c63" : "#7a6a58";
+  if (/volleyball|beachvolleyball/.test(sport))
+    return surface.includes("sand") || /beach/.test(sport) ? "#d9c391" : "#4f8a72";
+  if (/soccer|football|futsal/.test(sport))
+    return surface.includes("artificial") ? "#41854a" : "#4c9455";
+  if (!sport) {
+    // untagged: large reads as soccer, small as a generic court (as in 3D)
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < g.p.length; i += 2) {
+      minX = Math.min(minX, g.p[i]); maxX = Math.max(maxX, g.p[i]);
+      minZ = Math.min(minZ, g.p[i + 1]); maxZ = Math.max(maxZ, g.p[i + 1]);
+    }
+    if (Math.max(maxX - minX, maxZ - minZ) >= 60)
+      return surface.includes("artificial") ? "#41854a" : "#4c9455";
+  }
+  return surface.includes("asphalt") ? "#5c625f" : "#5f9a72";
+}
+
 const CELL = 140; // spatial index cell size (m)
-const VIEW_RADIUS = 135; // metres from centre to edge of the minimap
+const VIEW_RADIUS = 190; // metres from centre to edge of the minimap
 
 function makeLayer(polys) {
   return {
@@ -50,11 +84,11 @@ function makeLayer(polys) {
   };
 }
 
-export function createMinimap(city, terrain, canvas) {
+export function createMinimap(city, terrain, canvas, viewRadius = VIEW_RADIUS) {
   canvas = canvas || document.getElementById("minimap");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const SIZE = canvas.width;
-  const scale = SIZE / (2 * VIEW_RADIUS);
+  const scale = SIZE / (2 * viewRadius);
   const types = city.meta.greenTypes;
   const classes = city.meta.roadClasses;
 
@@ -67,6 +101,8 @@ export function createMinimap(city, terrain, canvas) {
     roads: makeLayer(city.roads.map((r) => r.p)),
     parkings: makeLayer((city.parkings || []).map((p) => p.p)),
     paved: makeLayer(city.paved || []),
+    runningTracks: makeLayer((city.runningTracks || []).map((t) => t.p)),
+    swimmingPools: makeLayer((city.swimmingPools || []).map((p) => p.p || p)),
   };
 
   let stamp = 0;
@@ -74,7 +110,7 @@ export function createMinimap(city, terrain, canvas) {
     stamp++;
     out.length = 0;
     const { grid } = layer.idx;
-    const lim = VIEW_RADIUS + 30;
+    const lim = viewRadius + 30;
     const cx0 = Math.floor((px - lim) / CELL),
       cx1 = Math.floor((px + lim) / CELL);
     const cz0 = Math.floor((pz - lim) / CELL),
@@ -114,6 +150,42 @@ export function createMinimap(city, terrain, canvas) {
   // small nearby set instead of scanning every road.
   const roadRank = Uint8Array.from(city.roads, (r) => r.k);
   const scratch = [];
+
+  // Grandstands, mirroring nature/stadiums.js isGrandstand: explicit
+  // building=grandstand tagging, or a large building inside a stadium /
+  // sports-centre polygon (works on data from before the explicit tag).
+  const grandstandIdx = new Set();
+  {
+    const areas = city.stadiumAreas || [];
+    city.buildings.forEach((b, i) => {
+      if (b.lm && b.lm.t === "grandstand") { grandstandIdx.add(i); return; }
+      if (!areas.length || Math.abs(ringArea(b.p)) < 250) return;
+      const n = b.p.length / 2 - 1;
+      let cx = 0, cz = 0;
+      for (let j = 0; j < n; j++) { cx += b.p[j * 2]; cz += b.p[j * 2 + 1]; }
+      if (areas.some((a) => pointInPoly(cx / n, cz / n, a.p)))
+        grandstandIdx.add(i);
+    });
+  }
+
+  // Tower markers: hilltop landmarks worth finding on the map.
+  // Observation towers (footprints + nodes, deduped like the 3D builder)
+  // get a warm diamond; communication towers a small pale dot.
+  const towerMarkers = [];
+  for (const b of city.buildings) {
+    if (!b.lm || b.lm.t !== "observation") continue;
+    const n = b.p.length / 2 - 1;
+    let cx = 0, cz = 0;
+    for (let j = 0; j < n; j++) { cx += b.p[j * 2]; cz += b.p[j * 2 + 1]; }
+    towerMarkers.push({ x: cx / n, z: cz / n, obs: true });
+  }
+  for (const t of city.observationTowers || []) {
+    if (towerMarkers.some((m) => Math.hypot(m.x - t.x, m.z - t.z) < 12))
+      continue;
+    towerMarkers.push({ x: t.x, z: t.z, obs: true });
+  }
+  for (const t of city.commTowers || [])
+    towerMarkers.push({ x: t.x, z: t.z, obs: false });
 
   // Screen-space overlay gradients are independent of the player: build them
   // once instead of allocating two gradient objects every frame.
@@ -165,12 +237,47 @@ export function createMinimap(city, terrain, canvas) {
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
 
-    // parks & fields
+    // parks & fields (pitches drawn after running tracks, below, so a
+    // track oval mapped as one polygon doesn't paint over its infield)
     gather(layers.greens, px, pz, scratch);
-    for (const i of scratch) {
-      ctx.fillStyle = GREEN_FILL[types[city.greens[i].k]] || "#33502f";
+    const greenIdx = scratch.slice();
+    for (const i of greenIdx) {
+      const type = types[city.greens[i].k];
+      if (type === "pitch") continue;
+      ctx.fillStyle = GREEN_FILL[type] || "#33502f";
       tracePoly(city.greens[i].p);
       ctx.fill();
+    }
+
+    // clay tracks (tartan, as in 3D) under the pitches they surround;
+    // other tracks are not filled (racetrack grounds stay green)
+    if (city.runningTracks && city.runningTracks.length) {
+      gather(layers.runningTracks, px, pz, scratch);
+      ctx.fillStyle = "#9e4d3d";
+      for (const i of scratch) {
+        if (!String(city.runningTracks[i].surface || "").includes("clay")) continue;
+        tracePoly(city.runningTracks[i].p);
+        ctx.fill();
+      }
+    }
+
+    // pitches, coloured by sport/surface like their 3D surfaces
+    for (const i of greenIdx) {
+      if (types[city.greens[i].k] !== "pitch") continue;
+      ctx.fillStyle = pitchFill(city.greens[i]);
+      tracePoly(city.greens[i].p);
+      ctx.fill();
+    }
+
+    // swimming pools (bright pool blue, distinct from river water)
+    if (city.swimmingPools && city.swimmingPools.length) {
+      gather(layers.swimmingPools, px, pz, scratch);
+      ctx.fillStyle = "#4db8db";
+      for (const i of scratch) {
+        const item = city.swimmingPools[i];
+        tracePoly(item.p || item);
+        ctx.fill();
+      }
     }
 
     // water polygons + streams
@@ -210,11 +317,18 @@ export function createMinimap(city, terrain, canvas) {
       }
     }
 
-    // buildings
+    // buildings (churches warm stone, grandstands seat-red,
+    // observation towers warm timber, rest neutral)
     gather(layers.buildings, px, pz, scratch);
-    ctx.fillStyle = "#aeb9c4";
     for (const i of scratch) {
-      tracePoly(city.buildings[i].p);
+      const b = city.buildings[i];
+      const lm = b.lm && b.lm.t;
+      ctx.fillStyle =
+        lm === "church" || lm === "chapel" || b.k === "church" ? "#c9b8a3"
+        : grandstandIdx.has(i) ? "#a85a4e"
+        : lm === "observation" ? "#b08968"
+        : "#aeb9c4";
+      tracePoly(b.p);
       ctx.fill();
     }
 
@@ -250,8 +364,31 @@ export function createMinimap(city, terrain, canvas) {
       if (!col) continue;
       const w = r.w || cls.width;
       ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1.6, w);
+      ctx.lineWidth = Math.max(1.5 / scale, w);
       traceLine(r.p);
+      ctx.stroke();
+    }
+
+    // tower markers, screen-constant size at either zoom
+    for (const m of towerMarkers) {
+      if (Math.abs(m.x - px) > viewRadius + 20 ||
+          Math.abs(m.z - pz) > viewRadius + 20) continue;
+      const r = (m.obs ? 4.2 : 2.6) / scale;
+      ctx.beginPath();
+      if (m.obs) {
+        ctx.moveTo(m.x, m.z - r);
+        ctx.lineTo(m.x + r, m.z);
+        ctx.lineTo(m.x, m.z + r);
+        ctx.lineTo(m.x - r, m.z);
+        ctx.closePath();
+        ctx.fillStyle = "#d9a05b";
+      } else {
+        ctx.arc(m.x, m.z, r, 0, Math.PI * 2);
+        ctx.fillStyle = "#9fb4c4";
+      }
+      ctx.fill();
+      ctx.strokeStyle = "rgba(20,16,10,0.75)";
+      ctx.lineWidth = 1.1 / scale;
       ctx.stroke();
     }
 
@@ -287,5 +424,8 @@ export function createMinimap(city, terrain, canvas) {
     ctx.restore();
   }
 
-  return { update };
+  return {
+    update,
+    invalidate: () => { lastX = Infinity; },
+  };
 }

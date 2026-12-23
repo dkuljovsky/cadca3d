@@ -13,6 +13,8 @@ import {
 import { addBalconies, addAwnings } from "./details.js";
 import { addLandmarkDeco } from "./landmarks.js";
 import { createTimeSlicer } from "../coop.js";
+import { isGrandstand } from "../nature/stadiums.js";
+import { isObservationTower } from "../nature/observationTowers.js";
 
 const COLLISION_CELL = 32;
 const DETAIL_CHUNK = 192;   // metres per spatial bucket of roof/facade detail
@@ -20,7 +22,7 @@ const METAL_ROOF_MATS = new Set(["metal", "metal_sheet", "sheet_metal", "tin", "
 
 export async function buildBuildings(city, terrain, anisotropy = 8) {
   const slice = createTimeSlicer();
-  const WALL_STYLES = ["default", "residential", "apartment", "commercial", "industrial", "historic", "retail", "garage", "mall", "government", "office"];
+  const WALL_STYLES = ["default", "residential", "apartment", "commercial", "industrial", "historic", "church", "retail", "garage", "mall", "government", "office"];
   // Walls and roofs are bucketed into spatial chunks instead of a few
   // city-wide meshes: merged geometry can never be culled, so the whole town
   // used to be vertex-processed (and re-drawn into the shadow map) every
@@ -56,6 +58,31 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
     const p = b.p;
     const n = p.length / 2 - 1; // last point repeats the first
     if (n < 3) continue;
+
+    if (isGrandstand(b, city) || isObservationTower(b)) {
+      // Grandstand tiers / observation tower built separately; keep only collision.
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      let maxH = -Infinity;
+      const fp = new Float32Array(n * 2);
+      for (let i = 0; i < n; i++) {
+        fp[i * 2] = p[i * 2]; fp[i * 2 + 1] = p[i * 2 + 1];
+        minX = Math.min(minX, p[i * 2]); maxX = Math.max(maxX, p[i * 2]);
+        minZ = Math.min(minZ, p[i * 2 + 1]); maxZ = Math.max(maxZ, p[i * 2 + 1]);
+        maxH = Math.max(maxH, terrain.heightAt(p[i * 2], p[i * 2 + 1]));
+      }
+      const si = shapes.length;
+      shapes.push({ p: fp, minX, maxX, minZ, maxZ, topY: maxH + b.h, baseY: maxH });
+      const cx0 = Math.floor(minX / COLLISION_CELL), cx1 = Math.floor(maxX / COLLISION_CELL);
+      const cz0 = Math.floor(minZ / COLLISION_CELL), cz1 = Math.floor(maxZ / COLLISION_CELL);
+      for (let cz = cz0; cz <= cz1; cz++)
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const key = cx + "," + cz;
+          let arr = grid.get(key);
+          if (!arr) grid.set(key, (arr = []));
+          arr.push(si);
+        }
+      continue;
+    }
 
     // signed area: > 0 means counter-clockwise in (x, z)
     let area2 = 0;
@@ -463,12 +490,12 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
     const wallMat = new THREE.MeshStandardMaterial({
       map: tex.map,
       bumpMap: tex.bumpMap,
-      bumpScale: st === "historic" ? 1.05 : st === "garage" ? 0.9 : 0.8,
+      bumpScale: st === "historic" || st === "church" ? 1.05 : st === "garage" ? 0.9 : 0.8,
       emissiveMap: tex.emissiveMap,
       emissive: new THREE.Color(0xffffff),
       emissiveIntensity: 0,
       vertexColors: true,
-      roughness: st === "mall" ? 0.18 : st === "industrial" ? 0.96 : st === "historic" ? 0.94 : 0.9,
+      roughness: st === "mall" ? 0.18 : st === "industrial" ? 0.96 : st === "historic" || st === "church" ? 0.94 : 0.9,
       metalness: st === "mall" ? 0.28 : st === "commercial" ? 0.04 : 0.0,
       side: THREE.DoubleSide,
     });

@@ -84,6 +84,13 @@ export function buildNodeLayers(osm) {
       return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 35, c: n.construction || "" };
     })
     .filter(inBounds);
+  const observationTowers = (osm.observationTowerNodes || [])
+    .map((n) => {
+      const p = nodeAt(n);
+      const h = parseLen(n.height);
+      return { ...p, h: h > 0 ? Math.round(h * 10) / 10 : 18 };
+    })
+    .filter(inBounds);
   const huntingStands = (osm.huntingStandNodes || [])
     .map((n) => {
       const p = nodeAt(n);
@@ -137,7 +144,7 @@ export function buildNodeLayers(osm) {
     JSON.stringify(memorials),
   );
   log(`memorials: ${memorials.length} exported -> memorials.json`);
-  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits };
+  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, observationTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits };
 }
 
 export function buildOsmLayers(elements) {
@@ -399,12 +406,23 @@ export function buildOsmLayers(elements) {
       // distinctive silhouette (spire, tower, cupola) instead of a plain box.
       let lm = null;
       const name = t.name || t["name:sk"] || null;
-      if (t.building === "church") {
+      if (
+        t.building === "church" ||
+        t.building === "cathedral" ||
+        t.amenity === "place_of_worship"
+      ) {
         lm = { t: "church", n: name };
       } else if (t.building === "chapel") {
         lm = { t: "chapel", n: name };
+      } else if (t.building === "grandstand") {
+        lm = { t: "grandstand", n: name };
       } else if (t.amenity === "townhall") {
         lm = { t: "townhall", n: name };
+      } else if (
+        (t.building === "tower" || t.man_made === "tower") &&
+        t["tower:type"] === "observation"
+      ) {
+        lm = { t: "observation", n: name };
       } else if (t.man_made === "tower" || t.building === "tower") {
         lm = { t: "tower", n: name };
       } else if (
@@ -505,8 +523,10 @@ export function buildOsmLayers(elements) {
         t.barrier,
       )
     ) {
-      const defH =
-        t.barrier === "hedge"
+      const isNoise = t.barrier === "wall" && t.wall === "noise_barrier";
+      const defH = isNoise
+        ? 5.4 // ~3x a garden wall; motorway noise barriers are 4-6 m
+        : t.barrier === "hedge"
           ? 1.4
           : t.barrier === "retaining_wall"
             ? 1.2
@@ -517,8 +537,16 @@ export function buildOsmLayers(elements) {
                 : t.barrier === "ditch"
                   ? 0.4
                   : 1.5;
-      const h = Math.max(0.4, Math.min(4, parseLen(t.height) || defH));
-      addLines(el, fences, { h: Math.round(h * 10) / 10, t: t.barrier });
+      const h = Math.max(0.4, Math.min(isNoise ? 8 : 4, parseLen(t.height) || defH));
+      const layer = parseInt(t.layer, 10) || 0;
+      addLines(el, fences, {
+        h: Math.round(h * 10) / 10,
+        t: isNoise ? "noise_barrier" : t.barrier,
+        // a noise wall on the bridge deck carries layer>=1 (or bridge=yes);
+        // one on the ground beside/under it does not. This is what tells
+        // the runtime which level to build it at.
+        ...(layer !== 0 || t.bridge === "yes" ? { l: Math.max(1, layer) } : {}),
+      });
       continue;
     }
 
@@ -704,6 +732,7 @@ export function buildOsmLayers(elements) {
           runningTracks.push({
             p: simp.map((v) => Math.round(v * 10) / 10),
             sport: t.sport || null,
+            surface: t.surface || null,
           });
         }
       }
@@ -761,13 +790,15 @@ export function buildOsmLayers(elements) {
     if (green) {
       const ring = ringFromWay(el);
       if (ring) {
-        const simp = simplifyFlat(ring, 1.2);
-        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 120) {
+        const isPitch = green === "pitch";
+        const simp = simplifyFlat(ring, isPitch ? 0.6 : 1.2);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > (isPitch ? 60 : 120)) {
           const item = {
             k: GREEN_INDEX.get(green),
             p: simp.map((v) => Math.round(v * 10) / 10),
           };
-          if (green === "pitch" && t.sport) item.s = t.sport;
+          if (isPitch && t.sport) item.s = t.sport;
+          if (isPitch && t.surface) item.surface = t.surface;
           greens.push(item);
         }
       }

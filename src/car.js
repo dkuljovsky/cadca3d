@@ -217,11 +217,17 @@ export class Car {
     glass.castShadow = true;
     this.body.add(glass);
 
-    // tail lights glow when braking
+    // tail lights glow when braking; the inner lamp of each dual pair is
+    // the reversing light, lit white while reverse is engaged / rolling back
     this.tailLightMat = new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.15 });
-    for (const sx of [-0.85, 0.85]) {
-      const t = new THREE.Mesh(carTailGeo, this.tailLightMat);
-      t.position.set(sx, 0.98, -2.52);
+    this.reverseLightMat = new THREE.MeshStandardMaterial({ color: 0xf2f4ee, emissive: 0xffffff, emissiveIntensity: 0.05 });
+    // dual lamps each side, pushed out flush with the tail surface
+    // (they sat sunk into the bodywork at z=-2.52)
+    for (const sx of [-1.04, -0.74, 0.74, 1.04]) {
+      const inner = Math.abs(sx) < 0.9;
+      const t = new THREE.Mesh(carTailGeo, inner ? this.reverseLightMat : this.tailLightMat);
+      t.scale.setScalar(inner ? 0.72 : 0.85);
+      t.position.set(sx, 0.98, -2.62);
       this.body.add(t);
     }
 
@@ -255,6 +261,7 @@ export class Car {
     addBox(chromeMat, 0.34, 0.05, 0.05, 0, 0.64, 2.52);
     addBox(plateMat, 0.52, 0.13, 0.04, 0, 0.4, 2.54);
     addBox(plateMat, 0.52, 0.13, 0.04, 0, 0.62, -2.54);
+    for (const sx of [-0.89, 0.89]) addBox(trimMat, 0.62, 0.3, 0.06, sx, 0.98, -2.58);
     for (const sx of [-1.08, 1.08]) addBox(amberMat, 0.3, 0.09, 0.06, sx, 0.58, 2.48);
     // mirrors, door handles, B-pillars
     for (const side of [-1, 1]) {
@@ -275,10 +282,17 @@ export class Car {
     // roof spoiler lip, antenna fin, exhaust
     addBox(bodyMat, 2.0, 0.06, 0.38, 0, 1.19, -2.05, 0.12);
     addBox(bodyMat, 0.05, 0.14, 0.3, 0, 1.36, -1.15, -0.25);
-    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.22, 10), chromeMat);
-    exhaust.rotation.x = Math.PI / 2;
-    exhaust.position.set(0.78, 0.27, -2.56);
-    this.body.add(exhaust);
+    // dual exhausts, one each side, chrome tip + dark bore
+    for (const sx of [-0.82, 0.82]) {
+      const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.3, 12), chromeMat);
+      exhaust.rotation.x = Math.PI / 2;
+      exhaust.position.set(sx, 0.27, -2.58);
+      this.body.add(exhaust);
+      const bore = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.02, 12), trimMat);
+      bore.rotation.x = Math.PI / 2;
+      bore.position.set(sx, 0.27, -2.73);
+      this.body.add(bore);
+    }
     // simple interior visible through the glass
     const cabinMat = new THREE.MeshStandardMaterial({ color: 0x2b2e33, roughness: 0.95 });
     addBox(cabinMat, 1.7, 0.24, 0.42, 0, 0.88, 0.72);
@@ -718,7 +732,10 @@ export class Car {
     for (const g of this.frontWheelGroups) g.rotation.y = wheelTurn;
     if (dt > 0) for (const wsp of this.wheelSpins) wsp.g.rotation.x += (this.u / wsp.radius) * dt;
     const braking = this.brakeLevel > 0.1 || (this.u > 1 && this.throttle === 0 && false);
-    this.tailLightMat.emissiveIntensity = THREE.MathUtils.lerp(this.tailLightMat.emissiveIntensity, braking ? 1.6 : this.headlight.intensity > 0 ? 0.5 : 0.1, dt ? 1 - Math.pow(0.8, dt * 120) : 1);
+    const lightK = dt ? 1 - Math.pow(0.8, dt * 120) : 1;
+    this.tailLightMat.emissiveIntensity = THREE.MathUtils.lerp(this.tailLightMat.emissiveIntensity, braking ? 1.6 : this.headlight.intensity > 0 ? 0.5 : 0.1, lightK);
+    const reversing = this.gear < 0 || this.u < -0.5;
+    this.reverseLightMat.emissiveIntensity = THREE.MathUtils.lerp(this.reverseLightMat.emissiveIntensity, reversing ? 1.8 : 0.05, lightK);
   }
 }
 

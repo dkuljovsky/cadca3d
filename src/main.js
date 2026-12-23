@@ -44,6 +44,8 @@ import {
   buildFirepits,
 } from "./nature/index.js";
 import { buildForestCanopy } from "./nature/canopy.js";
+import { buildGrandstands, buildRunningTracks } from "./nature/stadiums.js";
+import { buildObservationTowers } from "./nature/observationTowers.js";
 import { Player } from "./player.js";
 import { Car, ChaseCamera, CarAudio } from "./car.js";
 import { createMinimap } from "./minimap.js";
@@ -85,6 +87,172 @@ const nextFrame = () =>
     requestAnimationFrame(() => setTimeout(finish, 0));
     setTimeout(finish, 100);
   });
+
+// ---------------------------------------------------------- menu & settings
+// The town is not built until the user presses Start. States:
+// menu -> building -> ready -> playing <-> paused (Esc). Settings persist
+// in localStorage and apply live once the game exists.
+const SETTINGS_KEY = "cadca3d-settings";
+const settings = {
+  quality: LOW ? "low" : "full",
+  time: 0,
+  sens: 100, // percent
+  fov: 70,
+  minimap: !params.has("nomap"),
+  status: true,
+  sound: true,
+};
+try {
+  Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
+} catch {
+  /* private mode etc: defaults are fine */
+}
+if (LOW) settings.quality = "low";
+if (params.has("nomap")) settings.minimap = false;
+const saveSettings = () => {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    /* ignore */
+  }
+};
+
+let uiState = SHOT ? "playing" : "menu";
+const TOUCH_UI = window.matchMedia("(hover: none)").matches;
+let paused = false;
+let game = null; // filled in by boot() once player/car/UI hooks exist
+
+const overlayEl = $("#overlay");
+const startBtn = $("#start-btn");
+const settingsBtn = $("#settings-btn");
+const settingsEl = $("#settings");
+const progressEl = $("#menu-progress");
+const eyebrowEl = $("#menu-eyebrow");
+const fineEl = $("#menu-fine");
+
+function setUiState(state) {
+  uiState = state;
+  paused = state === "paused";
+  if (state === "menu") {
+    startBtn.textContent = "Start";
+    startBtn.disabled = false;
+    fineEl.textContent = "Nothing is built until you press Start.";
+  } else if (state === "building") {
+    startBtn.textContent = "Building…";
+    startBtn.disabled = true;
+    progressEl.classList.remove("hidden");
+    fineEl.textContent = "Generating buildings, streets, forests and terrain.";
+  } else if (state === "ready") {
+    startBtn.textContent = "Enter Čadca";
+    startBtn.disabled = false;
+    progressEl.classList.add("hidden");
+    fineEl.textContent = TOUCH_UI
+      ? "Tap Enter to explore. MENU opens the settings."
+      : "Pointer lock will capture your mouse. Press Esc for the menu.";
+    if (TOUCH_UI)
+      setTimeout(() => game?.resume(), 60);
+  } else if (state === "paused") {
+    eyebrowEl.textContent = "Paused";
+    startBtn.textContent = "Resume";
+    startBtn.disabled = false;
+    settingsEl.classList.remove("hidden");
+    settingsBtn.setAttribute("aria-expanded", "true");
+    fineEl.textContent = TOUCH_UI
+      ? "Tap MENU in game to come back here."
+      : "Press Esc in game to come back here.";
+  } else if (state === "playing") {
+    eyebrowEl.textContent = "Walkable 3D map · OpenStreetMap";
+  }
+}
+
+settingsBtn.addEventListener("click", () => {
+  const open = settingsEl.classList.toggle("hidden") === false;
+  settingsBtn.setAttribute("aria-expanded", String(open));
+});
+
+// --- settings controls
+const timeSelect = $("#set-time");
+TIMES.forEach((t, i) => {
+  const opt = document.createElement("option");
+  opt.value = String(i);
+  opt.textContent = t.name;
+  timeSelect.appendChild(opt);
+});
+function syncSettingsUi() {
+  document.querySelectorAll("#set-quality button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.quality === settings.quality),
+  );
+  timeSelect.value = String(settings.time);
+  $("#set-sens").value = String(settings.sens);
+  $("#set-fov").value = String(settings.fov);
+  $("#set-minimap").checked = settings.minimap;
+  $("#set-status").checked = settings.status;
+  $("#set-sound").checked = settings.sound;
+}
+function applySettings() {
+  saveSettings();
+  syncSettingsUi();
+  if (!game) return;
+  game.player.lookSens = 0.0022 * (settings.sens / 100);
+  game.camera.fov = settings.fov;
+  game.camera.updateProjectionMatrix();
+  game.player._baseFov = settings.fov;
+  game.chaseCam.baseFov = settings.fov;
+  game.carAudio.muted = !settings.sound;
+  game.hud.classList.toggle("hidden", !settings.status || uiState !== "playing");
+  if (uiState === "playing")
+    game.mmWrap.classList.toggle("hidden", !settings.minimap);
+  if (game.qualityReady && (settings.quality === "low") !== game.isLowQuality())
+    game.applyQuality(settings.quality === "low");
+  if (game.timeIndex() !== settings.time) game.applyTime(settings.time);
+}
+document.querySelectorAll("#set-quality button").forEach((b) =>
+  b.addEventListener("click", () => {
+    settings.quality = b.dataset.quality;
+    applySettings();
+  }),
+);
+timeSelect.addEventListener("change", () => {
+  settings.time = parseInt(timeSelect.value, 10) || 0;
+  applySettings();
+});
+$("#set-sens").addEventListener("input", (e) => {
+  settings.sens = parseInt(e.target.value, 10) || 100;
+  applySettings();
+});
+$("#set-fov").addEventListener("input", (e) => {
+  settings.fov = parseInt(e.target.value, 10) || 70;
+  applySettings();
+});
+for (const [id, key] of [
+  ["#set-minimap", "minimap"],
+  ["#set-status", "status"],
+  ["#set-sound", "sound"],
+])
+  $(id).addEventListener("change", (e) => {
+    settings[key] = e.target.checked;
+    applySettings();
+  });
+syncSettingsUi();
+
+// Esc toggles: it pauses via pointer-lock exit, and pressing it again
+// in the pause menu resumes.
+window.addEventListener("keydown", (e) => {
+  if (e.code === "Escape" && !e.repeat && uiState === "paused" && game)
+    game.resume();
+});
+
+startBtn.addEventListener("click", () => {
+  if (uiState === "menu") {
+    setUiState("building");
+    startBoot();
+  } else if ((uiState === "ready" || uiState === "paused") && game) {
+    game.resume();
+  }
+});
+if (SHOT) overlayEl.classList.add("hidden");
+
+
 const BOOT_LOG = params.get("bootlog") === "1";
 const __bootStart = performance.now();
 if (BOOT_LOG && typeof PerformanceObserver !== "undefined") {
@@ -477,6 +645,21 @@ async function boot() {
     lodUpdaters.push(greens);
   }
   __mark("greens");
+  const grandstands = buildGrandstands(city, terrain);
+  if (grandstands) {
+    scene.add(grandstands);
+    lodUpdaters.push(grandstands);
+  }
+  const observationTowers = buildObservationTowers(city, terrain, bld.collision);
+  if (observationTowers) {
+    scene.add(observationTowers);
+    lodUpdaters.push(observationTowers);
+  }
+  const runningTracks = buildRunningTracks(city, terrain);
+  if (runningTracks) {
+    scene.add(runningTracks);
+    lodUpdaters.push(runningTracks);
+  }
   const water = await buildWater(city, terrain);
   if (water) {
     scene.add(water);
@@ -645,6 +828,7 @@ async function boot() {
       groundYAt: roads.groundSurfaceAt,
       tunnelExclusion: roads.tunnelExclusion,
       deckAt: roads.bridgeInterior,
+      deckEdgeAt: roads.deckEdgeAt,
     }),
   );
   await addBuilt("shelters", () => buildShelters(city, terrain));
@@ -665,6 +849,8 @@ async function boot() {
   setLoading(93, "drawing the minimap");
   await pauseFrame();
   const minimap = createMinimap(city, terrain);
+  const fullmap = createMinimap(city, terrain, $("#fullmap-canvas"), 1050);
+  let fullmapOpen = false;
   __mark("minimap");
 
   // ---------------------------------------------------------- sky & lights
@@ -770,7 +956,7 @@ async function boot() {
     tunnelAt: roads.tunnelAt,
   });
   // touch joystick / buttons / drag-look (visible only on hover-less devices)
-  setupTouch({ player, canvas });
+  setupTouch({ player, canvas, onMenu: () => { document.exitPointerLock?.(); player._setFallback(false); } });
 
   // ---------------------------------------------------------- car
   // Simcade driving mode (V): the car is a real object in the scene, the
@@ -818,7 +1004,7 @@ async function boot() {
   if (params.has("pitch")) player.pitch = parseFloat(params.get("pitch"));
   if (params.get("fly") === "1") player.fly = true;
   if (params.has("t")) applyTime(parseInt(params.get("t"), 10) || 0);
-  else applyTime(0);
+  else applyTime(settings.time);
   if (player.fly && !params.has("h")) player.pos.y += 40;
 
   // ---------------------------------------------------------- shareable view links
@@ -890,42 +1076,76 @@ async function boot() {
   const overlay = $("#overlay");
   const hud = $("#hud");
   const mmWrap = $("#minimap-wrap");
-  const btn = $("#enter-btn");
-  const help = $("#help");
 
-  const kbdLook = $("#kbd-look");
   function showPlaying() {
+    setUiState("playing");
     overlay.classList.add("hidden");
-    hud.classList.remove("hidden");
+    hud.classList.toggle("hidden", !settings.status);
     document.body.classList.add("playing");
-    if (kbdLook) kbdLook.textContent = player.fallbackActive ? "Drag" : "Mouse";
-    if (!params.has("nomap")) mmWrap.classList.remove("hidden");
+    mmWrap.classList.toggle("hidden", !settings.minimap);
   }
   function showPaused() {
+    // Esc (pointer-lock exit) lands here: simulation pauses, menu shows
+    setUiState("paused");
     overlay.classList.remove("hidden");
     hud.classList.add("hidden");
     document.body.classList.remove("playing");
     mmWrap.classList.add("hidden");
-    btn.textContent = "Click to resume";
+    fullmapOpen = false;
+    $("#fullmap").classList.add("hidden");
+    carAudio.update(car, false);
   }
 
   player.onLockChange = (locked) => (locked ? showPlaying() : showPaused());
-  btn.addEventListener("click", () => player.requestLock());
   canvas.addEventListener("click", () => {
-    if (SHOT || player.fallbackActive) return;
+    if (SHOT || player.fallbackActive || uiState !== "playing") return;
     if (document.pointerLockElement !== canvas) player.requestLock();
   });
 
   player.onAction = (code) => {
-    if (code === "KeyN") applyTime(timeIndex + 1);
-    else if (code === "KeyH") help.classList.toggle("hidden");
-    else if (code === "KeyM") mmWrap.classList.toggle("hidden");
-    else if (code === "KeyL") applyQuality(!lowQuality);
-    else if (code === "KeyV") toggleDrive();
+    if (paused) return;
+    if (code === "KeyN") {
+      applyTime(timeIndex + 1);
+      settings.time = timeIndex;
+      applySettings();
+    } else if (code === "KeyH") {
+      settings.status = !settings.status;
+      applySettings();
+    } else if (code === "KeyM") {
+      fullmapOpen = !fullmapOpen;
+      $("#fullmap").classList.toggle("hidden", !fullmapOpen);
+      if (fullmapOpen) fullmap.invalidate();
+    } else if (code === "KeyU") {
+      document.body.classList.toggle("ui-hidden");
+    } else if (code === "KeyL") {
+      settings.quality = lowQuality ? "full" : "low";
+      applySettings();
+    } else if (code === "KeyV") toggleDrive();
     else if (code === "KeyC" && driveMode)
       chaseCam.toggle(); // chase <-> hood view
-    else if (code === "KeyB" && driveMode) carAudio.toggleMute();
+    else if (code === "KeyB" && driveMode) {
+      settings.sound = !carAudio.toggleMute();
+      applySettings();
+    }
   };
+
+  // hand the menu/settings layer its hooks into the running game
+  game = {
+    player,
+    car,
+    carAudio,
+    chaseCam,
+    camera,
+    hud,
+    mmWrap,
+    applyTime,
+    applyQuality,
+    isLowQuality: () => lowQuality,
+    timeIndex: () => timeIndex,
+    resume: () => player.requestLock(),
+    qualityReady: false, // applyQuality needs the DPR controller (below)
+  };
+  applySettings();
 
   function updateHud() {
     badge.textContent = driveMode
@@ -967,6 +1187,9 @@ async function boot() {
   // smaller streamed forest ring and rarer shadow refreshes. (?low=1 at boot
   // additionally disables shadows entirely.)
   let shadowStep = qualityPreset(LOW, MAX_DPR).shadowStep;
+  let DETAIL_DISTANCE = qualityPreset(LOW, MAX_DPR).detail;
+  let BUILDING_NEAR_DISTANCE = qualityPreset(LOW, MAX_DPR).buildingNear;
+  let BUILDING_DISTANCE = qualityPreset(LOW, MAX_DPR).buildings;
   function applyQuality(low) {
     lowQuality = low;
     const q = qualityPreset(low, MAX_DPR);
@@ -990,6 +1213,10 @@ async function boot() {
     dpr.reset();
     toast(low ? "Low performance mode" : "Full quality");
   }
+  if (game) {
+    game.qualityReady = true;
+    applySettings();
+  }
 
   // ---------------------------------------------------------- loop
   let lastTime = performance.now();
@@ -1007,9 +1234,6 @@ async function boot() {
   // building walls/roofs are merged into spatial buckets; only buckets near
   // the camera are drawn. This keeps the nearby streets rich while the distant
   // town stays cheap - and makes frustum culling effective.
-  let DETAIL_DISTANCE = qualityPreset(LOW, MAX_DPR).detail;
-  let BUILDING_NEAR_DISTANCE = qualityPreset(LOW, MAX_DPR).buildingNear;
-  let BUILDING_DISTANCE = qualityPreset(LOW, MAX_DPR).buildings;
   let buildingNearCount = 0;
   let buildingFarCount = 0;
   let buildingHiddenCount = 0;
@@ -1082,7 +1306,9 @@ async function boot() {
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
 
-    if (driveMode) {
+    if (paused) {
+      // menu open: keep rendering the scene behind it, freeze gameplay
+    } else if (driveMode) {
       const k = player.keys;
       car.update(dt, {
         throttle:
@@ -1170,6 +1396,12 @@ async function boot() {
       shadowDirty = false;
     }
 
+    if (fullmapOpen)
+      fullmap.update(
+        focus.x,
+        focus.z,
+        driveMode ? car.rotation + Math.PI : player.yaw,
+      );
     if (!mmWrap.classList.contains("hidden"))
       minimap.update(
         focus.x,
@@ -1200,10 +1432,10 @@ async function boot() {
     overlay.classList.add("hidden");
     hud.classList.add("hidden");
     mmWrap.classList.add("hidden");
+  } else {
+    setUiState("ready");
   }
   await pauseFrame();
-  $("#loading").classList.add("done");
-  setTimeout(() => $("#loading").remove(), 700);
 
   // expose for debugging / console tinkering
   window.__city = {
@@ -1232,11 +1464,26 @@ async function boot() {
   );
 }
 
-boot().catch((err) => {
-  console.error(err);
-  const detail = $("#loading-detail");
-  if (detail) {
-    detail.textContent = "Failed to load: " + err.message;
-    detail.style.color = "#ff8a7a";
-  }
-});
+let bootStarted = false;
+function startBoot() {
+  if (bootStarted) return;
+  bootStarted = true;
+  boot().catch((err) => {
+    console.error(err);
+    progressEl.classList.remove("hidden");
+    const detail = $("#loading-detail");
+    if (detail) {
+      detail.textContent = "Failed to load: " + err.message;
+      detail.style.color = "#f2f2f2";
+      detail.style.fontWeight = "700";
+    }
+    startBtn.textContent = "Failed — reload to retry";
+    startBtn.disabled = true;
+  });
+}
+// Screenshot/debug and explicit autostart skip the menu; otherwise the
+// town is only built after the user presses Start.
+if (SHOT || params.has("autostart")) {
+  if (!SHOT) setUiState("building");
+  startBoot();
+}

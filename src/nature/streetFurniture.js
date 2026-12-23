@@ -318,6 +318,7 @@ export async function buildFences(city, terrain, opts = {}) {
   const groundYAt = opts.groundYAt || null;
   const tunnelExclusion = opts.tunnelExclusion || null;
   const deckAt = opts.deckAt || null;
+  const deckEdgeAt = opts.deckEdgeAt || null;
   // Sample a surface query at the point, then in rings around it:
   // barriers along a bridge/road are often just outside its width.
   const sampleRing = (fn, x, z) => {
@@ -354,7 +355,7 @@ export async function buildFences(city, terrain, opts = {}) {
   // runs along the edge). Short candidate runs are the edge band of a
   // bridge crossing over a ground fence, not a parapet, so they are
   // dropped unless they cover most of the fence.
-  const fenceLevels = (pts) => {
+  const fenceLevels = (pts, allowDeck = true) => {
     const n = pts.length;
     const gy = pts.map(([x, z]) => terrain.heightAt(x, z));
     if (!deckYAt) {
@@ -365,10 +366,17 @@ export async function buildFences(city, terrain, opts = {}) {
     }
     const deckY = pts.map(([x, z]) => sampleRing(deckYAt, x, z));
     const groundY = pts.map(([x, z]) => sampleRing(groundYAt, x, z));
-    const cand = pts.map(([x, z], i) =>
-      deckY[i] > -Infinity &&
-      deckY[i] - gy[i] > 0.8 &&
-      !(deckAt && deckAt(x, z, deckY[i])));
+    const cand = pts.map(([x, z], i) => {
+      if (!allowDeck || deckY[i] === -Infinity || deckY[i] - gy[i] <= 0.8)
+        return false;
+      if (allowDeck === 'edge') {
+        // untagged noise wall: on the deck only if it runs along the
+        // deck edge itself, not merely near/under the bridge
+        const e = deckEdgeAt && deckEdgeAt(x, z);
+        return !!e && e.edge > -2.0 && e.edge < 2.5 && e.y - gy[i] > 0.8;
+      }
+      return !(deckAt && deckAt(x, z, deckY[i]));
+    });
     // Drop short candidate runs; fill short gaps between candidates.
     for (let i = 0; i < n;) {
       if (!cand[i]) { i++; continue; }
@@ -514,8 +522,8 @@ export async function buildFences(city, terrain, opts = {}) {
     const f = items[fi];
     const p = f.p; if (!p || p.length < 4) continue;
     const type = f.t || 'fence';
-    const h = Math.max(0.4, Math.min(4, Number(f.h)||1.5));
-    const isWall = (type === 'wall' || type === 'retaining_wall' || type === 'city_wall');
+    const h = Math.max(0.4, Math.min(type === 'noise_barrier' ? 8 : 4, Number(f.h)||1.5));
+    const isWall = (type === 'wall' || type === 'retaining_wall' || type === 'city_wall' || type === 'noise_barrier');
     const isHedge = type === 'hedge';
     const isRail = (type === 'handrail' || type === 'guard_rail' || type === 'cable_barrier' || type === 'chain');
     const isDitch = type === 'ditch';
@@ -538,7 +546,13 @@ export async function buildFences(city, terrain, opts = {}) {
     // a small median + low-pass to remove the saw tooth from following
     // every terrain facet. The window stays small so a fence climbing
     // onto a deck at the abutment is not delayed by tens of metres.
-    const { hs, onDeck } = fenceLevels(pts);
+    // Noise barriers exist at both levels: on the bridge deck following
+    // the motorway (layer>=1 in OSM) and on the ground beside/under it.
+    // The layer tag decides; without it a noise wall stays on the ground
+    // rather than climbing onto a deck it merely runs alongside.
+    const allowDeck = type !== 'noise_barrier' ? true
+      : (f.l || 0) >= 1 ? true : 'edge';
+    const { hs, onDeck } = fenceLevels(pts, allowDeck);
     const MW = 2; // median window, points
     const med = hs.map((_, i) => {
       const a = hs
@@ -582,14 +596,30 @@ export async function buildFences(city, terrain, opts = {}) {
 
       // don't draw a parapet across another bridge's roadway at deck level
       if (deckAt && deckAt((ax + bx) / 2, (az + bz) / 2, (y0 + y1) / 2)) continue;
+      // a bridge crossing over a noise barrier interrupts it: skip the
+      // stretch where the deck underside is below the wall top
+      if (type === 'noise_barrier' && !onDeck[i] && deckYAt) {
+        const dy = deckYAt((ax + bx) / 2, (az + bz) / 2, 9999);
+        const base = (y0 + y1) / 2;
+        if (dy > base + 0.8 && dy < base + h + 0.5) continue;
+      }
 
       if (isWall) {
-        const c = type === 'retaining_wall' ? [0.62,0.60,0.56] : [0.74,0.72,0.68];
-        const capC = type === 'retaining_wall' ? [0.58,0.56,0.52] : [0.70,0.68,0.64];
-        const thickness = type === 'retaining_wall' ? 0.18 : 0.22;
-        addSegBox(gMid, ax,y0+h/2,az, bx,y1+h/2,bz, thickness, h/2, c);
-        // coping / cap on top
-        addSegBox(gMid, ax,y0+h+0.04,az, bx,y1+h+0.04,bz, thickness + 0.05, 0.04, capC);
+        if (type === 'noise_barrier') {
+          // panelled acoustic wall: alternating muted panels + steel posts
+          const segIdx = Math.floor((ax + az) / 4);
+          const c = segIdx % 2 ? [0.52,0.58,0.54] : [0.58,0.60,0.58];
+          addSegBox(gMid, ax,y0+h/2,az, bx,y1+h/2,bz, 0.14, h/2, c);
+          addSegBox(gMid, ax,y0+h+0.05,az, bx,y1+h+0.05,bz, 0.2, 0.05, [0.42,0.44,0.44]);
+          addBox(gMid, ax, y0+h/2, az, 0.09, h/2, 0.09, [0.40,0.42,0.43]);
+        } else {
+          const c = type === 'retaining_wall' ? [0.62,0.60,0.56] : [0.74,0.72,0.68];
+          const capC = type === 'retaining_wall' ? [0.58,0.56,0.52] : [0.70,0.68,0.64];
+          const thickness = type === 'retaining_wall' ? 0.18 : 0.22;
+          addSegBox(gMid, ax,y0+h/2,az, bx,y1+h/2,bz, thickness, h/2, c);
+          // coping / cap on top
+          addSegBox(gMid, ax,y0+h+0.04,az, bx,y1+h+0.04,bz, thickness + 0.05, 0.04, capC);
+        }
       } else if (isHedge) {
         const v = 0.9 + hash01(Math.round(ax * 3) + Math.round(az * 7)) * 0.25;
         const c = [0.30 * v, 0.45 * v, 0.24 * v];

@@ -64,6 +64,7 @@ export class Player {
     this._landDipV = 0;
     this._baseFov = camera.fov;
     this.camY = this.pos.y + EYE; // smoothed eye height, see update()
+    this.lookSens = LOOK_SENS;
     this.onAction = null;
     this.onLockChange = null;
 
@@ -134,8 +135,8 @@ export class Player {
   }
 
   look(dx, dy) {
-    this.yaw -= dx * LOOK_SENS;
-    this.pitch -= dy * LOOK_SENS;
+    this.yaw -= dx * this.lookSens;
+    this.pitch -= dy * this.lookSens;
     if (this.pitch > PITCH_LIMIT) this.pitch = PITCH_LIMIT;
     else if (this.pitch < -PITCH_LIMIT) this.pitch = -PITCH_LIMIT;
   }
@@ -159,7 +160,14 @@ export class Player {
   requestLock() {
     try {
       const p = this.dom.requestPointerLock();
-      if (p && typeof p.catch === "function") p.catch(() => this._enableFallback());
+      if (p && typeof p.catch === "function")
+        p.catch(() => {
+          // Chrome enforces a short cooldown after Esc exits pointer
+          // lock; retry once before giving up to drag-look fallback.
+          if (this._lockRetried) return this._enableFallback();
+          this._lockRetried = true;
+          setTimeout(() => { this._lockRetried = false; this.requestLock(); }, 1300);
+        });
     } catch {
       this._enableFallback();
     }

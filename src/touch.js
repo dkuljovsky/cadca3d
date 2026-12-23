@@ -10,7 +10,7 @@
 // The controls are only visible on `@media (hover: none)` devices (see
 // style.css); wiring them up on desktop is harmless.
 
-export function setupTouch({ player, canvas }) {
+export function setupTouch({ player, canvas, onMenu = null }) {
   const root = document.getElementById("touch-controls");
   if (!root) return null;
 
@@ -31,6 +31,8 @@ export function setupTouch({ player, canvas }) {
     set("KeyS", y > DEAD);
     set("KeyA", x < -DEAD);
     set("KeyD", x > DEAD);
+    // full deflection = sprint (and fly boost)
+    set("ShiftLeft", Math.hypot(x, y) > 0.92);
   };
   const moveStick = (t) => {
     let dx = t.clientX - cx,
@@ -88,6 +90,8 @@ export function setupTouch({ player, canvas }) {
     const down = () => {
       btn.classList.add("active");
       if (action === "jump") keys.add("Space");
+      else if (action === "down") keys.add("KeyC");
+      else if (action === "menu") onMenu?.();
       else if (action === "car") player.onAction?.("KeyV");
       else if (action === "fly") player.toggleFly();
       else if (action === "sky") player.onAction?.("KeyN");
@@ -95,6 +99,7 @@ export function setupTouch({ player, canvas }) {
     const up = () => {
       btn.classList.remove("active");
       if (action === "jump") keys.delete("Space");
+      if (action === "down") keys.delete("KeyC");
     };
     btn.addEventListener("touchstart", (e) => { e.preventDefault(); down(); }, { passive: false });
     btn.addEventListener("touchend", up);

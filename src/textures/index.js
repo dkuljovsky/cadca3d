@@ -11,4 +11,5 @@ export {
 export {
   makeGrassTexture, makePavementTexture, makePavingTexture, makePavingBump,
   makeFarmlandTexture, makeForestFloorTexture, makeRubbleTexture, makePitchLinesTexture, makeCourtTexture,
+  makeTennisLinesTexture, makeBasketballLinesTexture, makeVolleyballLinesTexture, makeMultiCourtLinesTexture,
 } from "./ground.js";
