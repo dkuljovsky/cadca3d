@@ -5,6 +5,26 @@
   --panel-line: rgba(255, 255, 255, 0.2);
   --accent: #f2f2f2;
   --accent-2: #b8b8b8;
+  /* keep touch controls out of Android's system edge-gesture zones;
+     horizontal clearance is 2x the vertical clearance */
+  --touch-gutter: 36px;
+  --touch-gutter-x: 92px;
+  --touch-edge-top: max(
+    var(--touch-gutter),
+    calc(16px + env(safe-area-inset-top))
+  );
+  --touch-edge-right: max(
+    var(--touch-gutter-x),
+    calc(16px + env(safe-area-inset-right))
+  );
+  --touch-edge-bottom: max(
+    var(--touch-gutter),
+    calc(16px + env(safe-area-inset-bottom))
+  );
+  --touch-edge-left: max(
+    var(--touch-gutter-x),
+    calc(16px + env(safe-area-inset-left))
+  );
 }
 
 * {
@@ -26,6 +46,16 @@ body {
   font-family:
     ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+html,
+body,
+#scene {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  overscroll-behavior: none;
 }
 
 #scene {
@@ -55,9 +85,10 @@ body {
   pointer-events: none;
   opacity: 0.75;
   display: none;
-}
-body.playing #crosshair {
-  display: block;
+
+  body.playing & {
+    display: block;
+  }
 }
 
 /* ---------- HUD: status pill only ---------- */
@@ -105,23 +136,24 @@ kbd {
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-dim);
-}
-#status #mode-badge {
-  color: #0a0a0a;
-  background: var(--accent);
-  font-weight: 700;
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  padding: 3px 7px;
-  border-radius: 0;
-}
-#status.flying #mode-badge {
-  background: var(--accent-2);
-}
-#status span + span::before {
-  content: "·";
-  margin-right: 10px;
-  color: rgba(255, 255, 255, 0.28);
+
+  #mode-badge {
+    color: #0a0a0a;
+    background: var(--accent);
+    font-weight: 700;
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    padding: 3px 7px;
+    border-radius: 0;
+  }
+  &.flying #mode-badge {
+    background: var(--accent-2);
+  }
+  span + span::before {
+    content: "·";
+    margin-right: 10px;
+    color: rgba(255, 255, 255, 0.28);
+  }
 }
 
 /* ---------- toast ---------- */
@@ -151,10 +183,11 @@ kbd {
     opacity 0.18s ease,
     transform 0.18s ease;
   z-index: 20;
-}
-#toast.show {
-  opacity: 1;
-  transform: translate(-50%, 0);
+
+  &.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 footer.author {
@@ -234,6 +267,28 @@ footer.author {
   border-radius: 0;
   padding: 30px 32px 22px;
   box-shadow: 10px 10px 0 rgba(0, 0, 0, 0.45);
+
+  h1 {
+    margin: 0 0 16px;
+    font-size: 44px;
+    line-height: 0.95;
+    letter-spacing: -0.03em;
+    font-weight: 800;
+
+    span {
+      display: inline-block;
+      margin-left: 10px;
+      font-size: 16px;
+      font-weight: 800;
+      vertical-align: super;
+      letter-spacing: 0.04em;
+      color: #0a0a0a;
+      background: var(--accent);
+      padding: 3px 8px;
+      border-radius: 0;
+      transform: translateY(-2px);
+    }
+  }
 }
 
 .eyebrow {
@@ -243,27 +298,6 @@ footer.author {
   text-transform: uppercase;
   color: var(--ink-dim);
   margin-bottom: 8px;
-}
-
-.panel h1 {
-  margin: 0 0 16px;
-  font-size: 44px;
-  line-height: 0.95;
-  letter-spacing: -0.03em;
-  font-weight: 800;
-}
-.panel h1 span {
-  display: inline-block;
-  margin-left: 10px;
-  font-size: 16px;
-  font-weight: 800;
-  vertical-align: super;
-  letter-spacing: 0.04em;
-  color: #0a0a0a;
-  background: var(--accent);
-  padding: 3px 8px;
-  border-radius: 0;
-  transform: translateY(-2px);
 }
 
 .lede {
@@ -318,13 +352,14 @@ footer.author {
   transition:
     filter 0.12s ease,
     opacity 0.12s ease;
-}
-#start-btn:hover:not(:disabled) {
-  filter: brightness(1.07);
-}
-#start-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
+
+  &:hover:not(:disabled) {
+    filter: brightness(1.07);
+  }
+  &:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
 }
 
 #settings-btn {
@@ -348,10 +383,11 @@ footer.author {
   transition:
     color 0.12s ease,
     border-color 0.12s ease;
-}
-#settings-btn:hover {
-  color: var(--ink);
-  border-color: rgba(255, 255, 255, 0.3);
+
+  &:hover {
+    color: var(--ink);
+    border-color: rgba(255, 255, 255, 0.3);
+  }
 }
 
 #start-btn:focus-visible,
@@ -388,23 +424,25 @@ label.set-row {
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 0;
   padding: 2px;
-}
-.segmented button {
-  appearance: none;
-  border: 0;
-  cursor: pointer;
-  padding: 5px 14px;
-  border-radius: 0;
-  background: transparent;
-  color: var(--ink-dim);
-  font:
-    600 12px/1.2 ui-sans-serif,
-    system-ui,
-    sans-serif;
-}
-.segmented button.active {
-  background: var(--ink);
-  color: #0a0a0a;
+
+  button {
+    appearance: none;
+    border: 0;
+    cursor: pointer;
+    padding: 5px 14px;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink-dim);
+    font:
+      600 12px/1.2 ui-sans-serif,
+      system-ui,
+      sans-serif;
+
+    &.active {
+      background: var(--ink);
+      color: #0a0a0a;
+    }
+  }
 }
 
 #set-time {
@@ -419,9 +457,10 @@ label.set-row {
     sans-serif;
   padding: 6px 10px;
   cursor: pointer;
-}
-#set-time option {
-  color: #111;
+
+  option {
+    color: #111;
+  }
 }
 
 input[type="range"] {
@@ -441,26 +480,26 @@ input[type="range"] {
   transition: background 0.15s ease;
   flex: none;
   margin: 0;
-}
-.switch::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 16px;
-  height: 16px;
-  border-radius: 0;
-  background: #fff;
-  transition: transform 0.15s ease;
-}
-.switch:checked {
-  background: var(--ink);
-}
-.switch:checked::after {
-  background: #0a0a0a;
-}
-.switch:checked::after {
-  transform: translateX(16px);
+
+  &::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 0;
+    background: #fff;
+    transition: transform 0.15s ease;
+  }
+  &:checked {
+    background: var(--ink);
+
+    &::after {
+      background: #0a0a0a;
+      transform: translateX(16px);
+    }
+  }
 }
 
 .controls-grid {
@@ -470,14 +509,15 @@ input[type="range"] {
   margin: 22px 0 0;
   font-size: 12.5px;
   color: var(--ink-dim);
-}
-.controls-grid > div {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.controls-grid span {
-  margin-left: 8px;
+
+  > div {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  span {
+    margin-left: 8px;
+  }
 }
 /* the menu lists the controls the device actually has */
 .controls-touch {
@@ -491,7 +531,6 @@ input[type="range"] {
     display: grid;
   }
 }
-
 .fine {
   margin-top: 14px;
   font-size: 11.5px;
@@ -518,23 +557,27 @@ input[type="range"] {
     display: flex;
     position: fixed;
     inset: auto 0 0 0;
-    padding: 16px max(16px, env(safe-area-inset-right))
-      max(16px, env(safe-area-inset-bottom))
-      max(16px, env(safe-area-inset-left));
+    padding: 16px var(--touch-edge-right) var(--touch-edge-bottom)
+      var(--touch-edge-left);
     justify-content: space-between;
     align-items: flex-end;
     z-index: 15;
     pointer-events: none;
-  }
-  body.playing #touch-controls * {
-    pointer-events: auto;
+
+    * {
+      pointer-events: auto;
+    }
   }
   #scene {
     touch-action: none;
   }
-  /* keep the status bar clear of the stick */
+  /* keep the status bar clear of the stick / gas pedal */
   #hud {
-    bottom: 152px;
+    bottom: calc(var(--touch-edge-bottom) + 132px);
+  }
+
+  #touch-controls button {
+    touch-action: none;
   }
 }
 
@@ -554,6 +597,10 @@ input[type="range"] {
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   touch-action: none;
+
+  body.driving & {
+    display: none;
+  }
 }
 #touch-knob {
   position: absolute;
@@ -569,44 +616,66 @@ input[type="range"] {
 }
 #touch-drive {
   display: contents;
-}
-#touch-drive.hidden .drive-steer,
-#touch-drive.hidden .drive-pedals {
-  display: none;
-}
-body.driving #touch-stick {
-  display: none;
+
+  &.hidden {
+    .drive-steer,
+    .drive-pedals {
+      display: none;
+    }
+  }
 }
 .drive-steer {
   display: flex;
-  gap: 10px;
+  gap: clamp(6px, 1.5vw, 10px);
   order: 2;
+
+  body.driving & {
+    margin-left: auto;
+  }
 }
 .drive-btn {
-  width: 76px;
+  width: clamp(44px, 14vw, 76px);
   height: 76px;
   font-size: 20px;
 }
 .drive-pedals {
   display: flex;
-  gap: 10px;
+  gap: clamp(6px, 1.5vw, 10px);
   align-items: flex-end;
   order: 1;
+
+  body.driving & {
+    margin-right: auto;
+  }
 }
 .pedal {
-  width: 68px;
+  width: clamp(44px, 13vw, 68px);
   font-size: 12px;
-}
-.pedal.gas {
-  height: 118px;
-}
-.pedal.brake {
-  height: 84px;
+
+  &.gas {
+    height: 118px;
+  }
+  &.brake {
+    height: 84px;
+  }
 }
 #touch-actions {
   display: grid;
-  grid-template-columns: repeat(2, 64px);
+  grid-template-columns: repeat(2, clamp(36px, 11.5vw, 64px));
   gap: 8px;
+
+  body.driving & {
+    position: fixed;
+    top: var(--touch-edge-top);
+    right: var(--touch-edge-right);
+
+    .tbtn[data-action="jump"],
+    .tbtn[data-action="fly"],
+    .tbtn[data-action="down"],
+    .tbtn[data-action="sky"] {
+      display: none;
+    }
+  }
 }
 .tbtn {
   appearance: none;
@@ -627,19 +696,34 @@ body.driving #touch-stick {
   -webkit-user-select: none;
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+
+  &:active,
+  &.active {
+    background: var(--ink);
+    color: #0a0a0a;
+  }
 }
-.tbtn:active,
-.tbtn.active {
-  background: var(--ink);
-  color: #0a0a0a;
+
+@media (max-width: 350px) {
+  :root {
+    --touch-gutter-x: 48px;
+  }
+  #touch-actions {
+    grid-template-columns: repeat(2, clamp(36px, 12vw, 44px));
+  }
+  .drive-btn,
+  .pedal {
+    width: clamp(38px, 12vw, 44px);
+  }
 }
 
 @media (max-width: 640px) {
   .panel {
     padding: 24px 22px 18px;
-  }
-  .panel h1 {
-    font-size: 40px;
+
+    h1 {
+      font-size: 40px;
+    }
   }
   .controls-grid {
     grid-template-columns: 1fr;
@@ -704,15 +788,11 @@ body.driving #touch-stick {
 }
 
 /* ---------- hide UI (U) ---------- */
-body.ui-hidden #hud,
-body.ui-hidden #minimap-wrap,
-body.ui-hidden #crosshair,
-body.ui-hidden #toast {
-  display: none !important;
-}
-body.driving #touch-actions .tbtn[data-action="jump"],
-body.driving #touch-actions .tbtn[data-action="fly"],
-body.driving #touch-actions .tbtn[data-action="down"],
-body.driving #touch-actions .tbtn[data-action="sky"] {
-  display: none;
+body.ui-hidden {
+  #hud,
+  #minimap-wrap,
+  #crosshair,
+  #toast {
+    display: none !important;
+  }
 }
