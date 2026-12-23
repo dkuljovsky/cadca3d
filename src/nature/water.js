@@ -6,18 +6,19 @@ import { pointInPoly, hash01 } from "../geo.js";
 import { addRibbon, subdivideFlat } from "../roads/index.js";
 import { triangulateRing } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
-import { makeLodGroup, addChunkedGeometry, LOD } from "./lod.js";
 
 export async function buildWater(city, terrain) {
   const slice = createTimeSlicer();
-  const group = makeLodGroup("water", 512);
+  const group = new THREE.Group();
+  group.name = "water";
 
   // Water surfaces follow the carved channels, so the big triangles from
   // triangulating a river outline would bridge across the banks and get pierced
   // by terrain. Bisect long triangles until every edge is short, sampling the
   // exact terrain surface at each vertex (midpoints are cached per edge so the
   // mesh stays indexed and its normals stay smooth).
-  const MAX_EDGE = 10;
+  const wm = terrain.waterModel || null; // carved channels (nature/riverbed.js): water sits at exactly these levels
+  const MAX_EDGE = wm ? 14 : 10;
   const Y_OFF = 0.38;
   const pos = [], col = [], idx = [];
   const c = new THREE.Color();
@@ -38,6 +39,7 @@ export async function buildWater(city, terrain) {
     const tri = triangulateRing(poly);
     if (!tri) continue;
     const shadeBase = 0.9 + hash01(wi * 3.3) * 0.2;
+    const polyLevel = wm?.polys?.[wi]?.levelAt || null;
     const verts = []; // [x, z] in push order
     const vmap = new Map();
     const midCache = new Map();
@@ -48,7 +50,7 @@ export async function buildWater(city, terrain) {
       vi = verts.length / 2;
       verts.push(x, z);
       vmap.set(key, vi);
-      pos.push(x, smoothWaterH(x, z) + Y_OFF, z);
+      pos.push(x, polyLevel ? polyLevel(x, z) : smoothWaterH(x, z) + Y_OFF, z);
       c.setHex(0x4f86a3).multiplyScalar(shadeBase * (0.94 + hash01(x * 0.021 + z * 0.017) * 0.10));
       col.push(c.r, c.g, c.b);
       return vi;
@@ -112,9 +114,15 @@ export async function buildWater(city, terrain) {
 
   if (idx.length) {
     await slice();
-    addChunkedGeometry(group, { pos, col, idx }, waterMat, {
-      cell: 512, dist: LOD.ground, name: "water-polygons",
-    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    const m = new THREE.Mesh(geo, waterMat);
+    m.name = "water-polygons";
+    group.add(m);
   }
 
   // streams / rivers drawn as centre-line ribbons
@@ -164,7 +172,25 @@ export async function buildWater(city, terrain) {
     };
 
     const out = { pos: [], uv: [], idx: [] };
-    const waterLines = city.waterLines;
+    if (wm) {
+      // channel-following ribbons: flat across, level taken from the carve pass, edges tucked under the banks
+      for (const ln of wm.lines) {
+        await slice();
+        const n = ln.pts.length / 3, hw = ln.hw + 0.2;
+        const base = out.pos.length / 3; let acc = 0;
+        for (let i = 0; i < n; i++) {
+          const a = Math.max(0, i - 1), b = Math.min(n - 1, i + 1);
+          let tx = ln.pts[b * 3] - ln.pts[a * 3], tz = ln.pts[b * 3 + 1] - ln.pts[a * 3 + 1];
+          const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+          const x = ln.pts[i * 3], z = ln.pts[i * 3 + 1], y = ln.pts[i * 3 + 2];
+          if (i) acc += Math.hypot(x - ln.pts[(i - 1) * 3], z - ln.pts[(i - 1) * 3 + 1]);
+          out.pos.push(x - tz * hw, y, z + tx * hw, x + tz * hw, y, z - tx * hw);
+          out.uv.push(0, acc / 8, 1, acc / 8);
+          if (i) { const q = base + (i - 1) * 2; out.idx.push(q, q + 2, q + 1, q + 1, q + 2, q + 3); }
+        }
+      }
+    }
+    const waterLines = wm ? [] : city.waterLines;
     for (let li = 0; li < waterLines.length; li++) {
       await slice();
       const wl = waterLines[li];
@@ -187,17 +213,23 @@ export async function buildWater(city, terrain) {
     }
     if (out.idx.length) {
       await slice();
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(out.pos, 3));
+      geo.setAttribute("uv", new THREE.Float32BufferAttribute(out.uv, 2));
+      geo.setIndex(out.idx);
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
       const lineMat = new THREE.MeshStandardMaterial({
         color: 0x5e97b2, roughness: 0.16, metalness: 0.05,
         transparent: true, opacity: 0.78,
         side: THREE.DoubleSide,
         polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8,
       });
-      addChunkedGeometry(group, out, lineMat, {
-        cell: 512, dist: 3200, name: "water-streams",
-      });
+      const m = new THREE.Mesh(geo, lineMat);
+      m.name = "water-streams";
+      group.add(m);
     }
   }
 
-  return group.userData.chunkCount() ? group : null;
+  return group.children.length ? group : null;
 }

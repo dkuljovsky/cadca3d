@@ -11,6 +11,7 @@ import { qualityPreset } from "./quality.js";
 import { createTerrain, paintTerrain, buildTerrainMesh } from "./terrain.js";
 import { buildBuildings } from "./buildings/index.js";
 import { buildRoads, prepareBridgeDecks, designRoads } from "./roads/index.js";
+import { carveWater } from "./nature/riverbed.js";
 import {
   buildGreens,
   buildWater,
@@ -46,7 +47,12 @@ import { buildForestCanopy } from "./nature/canopy.js";
 import { Player } from "./player.js";
 import { Car, ChaseCamera, CarAudio } from "./car.js";
 import { createMinimap } from "./minimap.js";
-import { makePavementTexture, makeFarmlandTexture, makeForestFloorTexture, makeRubbleTexture } from "./textures/index.js";
+import {
+  makePavementTexture,
+  makeFarmlandTexture,
+  makeForestFloorTexture,
+  makeRubbleTexture,
+} from "./textures/index.js";
 import { smoothRoadBeds } from "./roads/roadbeds.js";
 import { createPostFX } from "./postfx.js";
 import { solarPosition, sunVector, CADCA } from "./sun.js";
@@ -187,7 +193,17 @@ async function boot() {
   });
   __mark("designRoads");
   roadPre.design = roadDesign;
-  if (roadDesign) console.info("road design", { ways: roadDesign.ways, nodes: roadDesign.nodes, rounds: roadDesign.rounds, maxGrade: +roadDesign.worst.toFixed(3), overLimit: +(roadDesign.overFrac * 100).toFixed(2) + "%" });
+  // rivers/streams/ponds: dig real channels (after the road design; road corridors stay untouched)
+  terrain.waterModel = await carveWater(terrain, city);
+  __mark("carveWater");
+  if (roadDesign)
+    console.info("road design", {
+      ways: roadDesign.ways,
+      nodes: roadDesign.nodes,
+      rounds: roadDesign.rounds,
+      maxGrade: +roadDesign.worst.toFixed(3),
+      overLimit: +(roadDesign.overFrac * 100).toFixed(2) + "%",
+    });
   let chm = null;
   try {
     const r = await fetch("data/chm.bin", { cache: "no-store" });
@@ -456,13 +472,22 @@ async function boot() {
   setLoading(70, "planting parks, rivers & forests");
   await pauseFrame();
   const greens = await buildGreens(city, terrain, maxAniso);
-  if (greens) { scene.add(greens); lodUpdaters.push(greens); }
+  if (greens) {
+    scene.add(greens);
+    lodUpdaters.push(greens);
+  }
   __mark("greens");
   const water = await buildWater(city, terrain);
-  if (water) { scene.add(water); lodUpdaters.push(water); }
+  if (water) {
+    scene.add(water);
+    lodUpdaters.push(water);
+  }
   __mark("water");
   const surfaces = await buildSurfaces(city, terrain, maxAniso);
-  if (surfaces) { scene.add(surfaces); lodUpdaters.push(surfaces); }
+  if (surfaces) {
+    scene.add(surfaces);
+    lodUpdaters.push(surfaces);
+  }
   __mark("surfaces");
   const streetLights = buildStreetLights(city, terrain, {
     roadAt: roads.roadAt,
@@ -484,17 +509,31 @@ async function boot() {
   if (huntingStands) scene.add(huntingStands);
   __mark("huntingStands");
   const waysideCrosses = await buildWaysideCrosses(city, terrain);
-  if (waysideCrosses) { scene.add(waysideCrosses); lodUpdaters.push(waysideCrosses); }
+  if (waysideCrosses) {
+    scene.add(waysideCrosses);
+    lodUpdaters.push(waysideCrosses);
+  }
   __mark("waysideCrosses");
   const waysideShrines = await buildWaysideShrines(city, terrain);
-  if (waysideShrines) { scene.add(waysideShrines); lodUpdaters.push(waysideShrines); }
+  if (waysideShrines) {
+    scene.add(waysideShrines);
+    lodUpdaters.push(waysideShrines);
+  }
   __mark("waysideShrines");
-  console.info(`wayside crosses ${city.waysideCrosses?.length ?? 0}, shrines ${city.waysideShrines?.length ?? 0}, street furniture ${city.furniture?.length ?? 0} (rerun fetch-city.mjs if 0)`);
+  console.info(
+    `wayside crosses ${city.waysideCrosses?.length ?? 0}, shrines ${city.waysideShrines?.length ?? 0}, street furniture ${city.furniture?.length ?? 0} (rerun fetch-city.mjs if 0)`,
+  );
   const smallFurniture = await buildSmallFurniture(city, terrain);
-  if (smallFurniture) { scene.add(smallFurniture); lodUpdaters.push(smallFurniture); }
+  if (smallFurniture) {
+    scene.add(smallFurniture);
+    lodUpdaters.push(smallFurniture);
+  }
   __mark("smallFurniture");
   const firepits = buildFirepits(city, terrain);
-  if (firepits) { scene.add(firepits); lodUpdaters.push(firepits); }
+  if (firepits) {
+    scene.add(firepits);
+    lodUpdaters.push(firepits);
+  }
   __mark("firepits");
   setLoading(78, "baking tree impostors");
   await pauseFrame();
@@ -578,19 +617,25 @@ async function boot() {
     const t0 = BOOT_LOG ? performance.now() : 0;
     const obj = await make();
     if (BOOT_LOG)
-      console.info(`[boot]   ${label}: ${(performance.now() - t0).toFixed(0)} ms`);
+      console.info(
+        `[boot]   ${label}: ${(performance.now() - t0).toFixed(0)} ms`,
+      );
     if (obj) {
       scene.add(obj);
       if (obj.userData?.update) lodUpdaters.push(obj);
     }
   };
   await addBuilt("cemeteries", () => buildCemeteries(city, terrain));
-  await addBuilt("gas stations", () => buildGasStations(city, terrain, { collision: bld.collision }));
+  await addBuilt("gas stations", () =>
+    buildGasStations(city, terrain, { collision: bld.collision }),
+  );
   await addBuilt("signals", () => buildTrafficSignals(city, terrain));
   await addBuilt("bus stops", () => buildBusStops(city, terrain));
   await addBuilt("fountains", () => buildFountains(city, terrain));
   await addBuilt("memorials", () => buildMemorials(city, terrain));
-  await addBuilt("crossings", () => buildCrossings(city, terrain, roads.roadAt));
+  await addBuilt("crossings", () =>
+    buildCrossings(city, terrain, roads.roadAt),
+  );
   __mark("misc A");
   await pauseFrame();
   await addBuilt("fences", () =>
@@ -604,7 +649,9 @@ async function boot() {
   );
   await addBuilt("shelters", () => buildShelters(city, terrain));
   await addBuilt("platforms", () => buildPlatforms(city, terrain));
-  await addBuilt("bus station areas", () => buildBusStationAreas(city, terrain));
+  await addBuilt("bus station areas", () =>
+    buildBusStationAreas(city, terrain),
+  );
   await addBuilt("roof only", () => buildRoofOnly(city, terrain));
   await addBuilt("swimming pools", () => buildSwimmingPools(city, terrain));
   __mark("misc B");
@@ -736,7 +783,9 @@ async function boot() {
     tunnelAt: roads.tunnelAt,
   });
   // chase / hood camera, engine + tyre sound (B mutes), headlights at night
-  const chaseCam = new ChaseCamera(camera, (x, z, yRef) => player.surfaceAt(x, z, yRef));
+  const chaseCam = new ChaseCamera(camera, (x, z, yRef) =>
+    player.surfaceAt(x, z, yRef),
+  );
   const carAudio = new CarAudio();
   let driveMode = false;
   function toggleDrive() {
@@ -873,7 +922,8 @@ async function boot() {
     else if (code === "KeyM") mmWrap.classList.toggle("hidden");
     else if (code === "KeyL") applyQuality(!lowQuality);
     else if (code === "KeyV") toggleDrive();
-    else if (code === "KeyC" && driveMode) chaseCam.toggle(); // chase <-> hood view
+    else if (code === "KeyC" && driveMode)
+      chaseCam.toggle(); // chase <-> hood view
     else if (code === "KeyB" && driveMode) carAudio.toggleMute();
   };
 
@@ -885,7 +935,9 @@ async function boot() {
         : "WALKING";
     statusEl.classList.toggle("flying", player.fly && !driveMode);
     speedEl.textContent = driveMode
-      ? Math.round(car.speedMs * 3.6) + " km/h · " + (car.gear < 0 ? "R" : car.gear + 1)
+      ? Math.round(car.speedMs * 3.6) +
+        " km/h · " +
+        (car.gear < 0 ? "R" : car.gear + 1)
       : player.speed.toFixed(1) + " m/s";
     elevEl.textContent =
       Math.round(driveMode ? car.position.y : player.pos.y) + " m";
@@ -966,11 +1018,16 @@ async function boot() {
     buildingNearCount = 0;
     buildingFarCount = 0;
     buildingHiddenCount = 0;
-    const px = cam.position.x, py = cam.position.y, pz = cam.position.z;
+    const px = cam.position.x,
+      py = cam.position.y,
+      pz = cam.position.z;
     for (const chunk of buildingLodChunks) {
       const c = chunk.center;
-      const dx = c.x - px, dy = c.y - py, dz = c.z - pz;
-      const edgeDistance = Math.sqrt(dx * dx + dy * dy + dz * dz) - chunk.radius;
+      const dx = c.x - px,
+        dy = c.y - py,
+        dz = c.z - pz;
+      const edgeDistance =
+        Math.sqrt(dx * dx + dy * dy + dz * dz) - chunk.radius;
       // Small hysteresis prevents chunks flickering at the LOD boundary.
       const wasNear = chunk.mode === "near";
       const nearLimit = BUILDING_NEAR_DISTANCE + (wasNear ? 90 : -90);
@@ -1078,9 +1135,10 @@ async function boot() {
       tz = focus.z + fz * 70;
     const sdx = tx - shadowX,
       sdz = tz - shadowZ;
-    const focusSpeed = dt > 0 && Number.isFinite(prevFocusX)
-      ? Math.hypot(focus.x - prevFocusX, focus.z - prevFocusZ) / dt
-      : 0;
+    const focusSpeed =
+      dt > 0 && Number.isFinite(prevFocusX)
+        ? Math.hypot(focus.x - prevFocusX, focus.z - prevFocusZ) / dt
+        : 0;
     prevFocusX = focus.x;
     prevFocusZ = focus.z;
     const movingFast = driveMode || focusSpeed > 8;
@@ -1092,11 +1150,15 @@ async function boot() {
     ) {
       // snap the target to the texel grid (300 m box / 1024 texels)
       const texel = 300 / 1024;
-      const up = Math.abs(lightDir.y) > 0.95 ? _shadowUp.set(1, 0, 0) : _shadowUp.set(0, 1, 0);
+      const up =
+        Math.abs(lightDir.y) > 0.95
+          ? _shadowUp.set(1, 0, 0)
+          : _shadowUp.set(0, 1, 0);
       const right = _shadowRight.crossVectors(up, lightDir).normalize();
       const fwd = _shadowFwd.crossVectors(lightDir, right).normalize();
       const centre = _shadowCentre.set(tx, focus.y, tz);
-      const ru = Math.round(centre.dot(right) / texel) * texel - centre.dot(right);
+      const ru =
+        Math.round(centre.dot(right) / texel) * texel - centre.dot(right);
       const fv = Math.round(centre.dot(fwd) / texel) * texel - centre.dot(fwd);
       centre.addScaledVector(right, ru).addScaledVector(fwd, fv);
       sunLight.target.position.copy(centre);
