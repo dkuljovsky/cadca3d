@@ -17,15 +17,44 @@ export function addLandmarkDeco(out, lm, p, n, baseY, topY, minX, maxX, minZ, ma
     const towerH = Math.max(10, (topY - baseY) * 0.75);
     const towerBase = topY - 0.2;
     const towerTop = towerBase + towerH;
-    // tower body
+    // tower body with stone banding (quoins / string courses)
     pushBox(out, cx, towerBase + towerH / 2, cz, hw, towerH / 2, hw, stone);
-    // belfry band
-    pushBox(out, cx, towerTop - hw * 0.35, cz, hw * 1.05, hw * 0.35, hw * 1.05, dark);
-    // pyramidal spire
+    for (let i = 1; i <= 3; i++) {
+      const y = towerBase + (towerH * i) / 4;
+      pushBox(out, cx, y, cz, hw * 1.04, 0.14, hw * 1.04, [0.68, 0.63, 0.57]);
+    }
+    // slit windows up the tower, clock face, arched belfry openings
+    for (let i = 0; i < 3; i++) {
+      const y = towerBase + towerH * (0.25 + i * 0.22);
+      pushBox(out, cx, y, cz + hw + 0.03, hw * 0.16, hw * 0.3, 0.04, [0.16, 0.18, 0.22]);
+      pushBox(out, cx, y, cz - hw - 0.03, hw * 0.16, hw * 0.3, 0.04, [0.16, 0.18, 0.22]);
+      pushBox(out, cx + hw + 0.03, y, cz, 0.04, hw * 0.3, hw * 0.16, [0.16, 0.18, 0.22]);
+      pushBox(out, cx - hw - 0.03, y, cz, 0.04, hw * 0.3, hw * 0.16, [0.16, 0.18, 0.22]);
+    }
+    const clockY = towerTop - hw * 1.15;
+    for (const [ox, oz, sx, sz] of [[0, hw + 0.04, hw * 0.42, 0.04], [0, -hw - 0.04, hw * 0.42, 0.04],
+                                    [hw + 0.04, 0, 0.04, hw * 0.42], [-hw - 0.04, 0, 0.04, hw * 0.42]]) {
+      pushBox(out, cx + ox, clockY, cz + oz, sx, hw * 0.42, sz, [0.93, 0.91, 0.85]);
+    }
+    // belfry band with dark arched openings on each face
+    pushBox(out, cx, towerTop - hw * 0.35, cz, hw * 1.05, hw * 0.35, hw * 1.05, stone);
+    for (const [ox, oz, sx, sz] of [[0, hw * 1.06, hw * 0.34, 0.04], [0, -hw * 1.06, hw * 0.34, 0.04],
+                                    [hw * 1.06, 0, 0.04, hw * 0.34], [-hw * 1.06, 0, 0.04, hw * 0.34]]) {
+      pushBox(out, cx + ox, towerTop - hw * 0.35, cz + oz, sx, hw * 0.28, sz, [0.13, 0.13, 0.15]);
+    }
+    // cornice + shingled pyramidal spire (banded tiers)
+    pushBox(out, cx, towerTop + 0.12, cz, hw * 1.18, 0.12, hw * 1.18, [0.62, 0.57, 0.51]);
     const spireH = hw * 2.4;
-    pushPyramid(out, cx, towerTop, cz, hw * 1.05, spireH, hw * 1.05, roofRed);
+    const tiers = 5;
+    for (let i = 0; i < tiers; i++) {
+      const t0 = i / tiers, t1 = (i + 1) / tiers;
+      const w0 = hw * 1.08 * (1 - t0 * 0.92);
+      const shade = 0.9 + (i % 2) * 0.18;
+      pushPyramid(out, cx, towerTop + 0.2 + spireH * t0, cz, w0, spireH / tiers + 0.06, w0,
+        [roofRed[0] * shade, roofRed[1] * shade, roofRed[2] * shade]);
+    }
     // cross
-    const crossBase = towerTop + spireH;
+    const crossBase = towerTop + 0.2 + spireH;
     const crossH = 2.0;
     const crossW = crossH * 0.45;
     pushBox(out, cx, crossBase + crossH * 0.5, cz, 0.12, crossH * 0.5, 0.12, gold);
@@ -37,9 +66,17 @@ export function addLandmarkDeco(out, lm, p, n, baseY, topY, minX, maxX, minZ, ma
     const base = topY - 0.1;
     const turretH = Math.max(1.8, hw * 1.6);
     pushBox(out, cx, base + turretH / 2, cz, hw, turretH / 2, hw, [0.86, 0.83, 0.78]);
+    pushBox(out, cx, base + turretH * 0.72, cz, hw * 0.3, hw * 0.34, hw + 0.04, [0.16, 0.18, 0.22]);
+    pushBox(out, cx, base + turretH + 0.08, cz, hw * 1.12, 0.08, hw * 1.12, [0.66, 0.61, 0.55]);
     const spireH = hw * 2.1;
-    pushCone(out, cx, base + turretH, cz, hw * 0.95, spireH, 8, [0.45, 0.52, 0.58]);
-    const crossBase = base + turretH + spireH;
+    for (let i = 0; i < 4; i++) {
+      const t0 = i / 4;
+      const shade = 0.88 + (i % 2) * 0.2;
+      pushCone(out, cx, base + turretH + 0.14 + spireH * t0, cz,
+        hw * 0.98 * (1 - t0 * 0.9), spireH / 4 + 0.05, 8,
+        [0.42 * shade, 0.5 * shade, 0.57 * shade]);
+    }
+    const crossBase = base + turretH + 0.14 + spireH;
     const crossH = 0.9;
     pushBox(out, cx, crossBase + crossH * 0.5, cz, 0.08, crossH * 0.5, 0.08, gold);
     pushBox(out, cx, crossBase + crossH * 0.68, cz, crossH * 0.22, 0.07, 0.08, gold);

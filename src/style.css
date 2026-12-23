@@ -567,6 +567,40 @@ input[type="range"] {
   border: 1px solid rgba(255, 255, 255, 0.55);
   will-change: transform;
 }
+#touch-drive {
+  display: contents;
+}
+#touch-drive.hidden .drive-steer,
+#touch-drive.hidden .drive-pedals {
+  display: none;
+}
+body.driving #touch-stick {
+  display: none;
+}
+.drive-steer {
+  display: flex;
+  gap: 10px;
+}
+.drive-btn {
+  width: 76px;
+  height: 76px;
+  font-size: 20px;
+}
+.drive-pedals {
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+}
+.pedal {
+  width: 68px;
+  font-size: 12px;
+}
+.pedal.gas {
+  height: 118px;
+}
+.pedal.brake {
+  height: 84px;
+}
 #touch-actions {
   display: grid;
   grid-template-columns: repeat(2, 64px);
@@ -673,4 +707,10 @@ body.ui-hidden #minimap-wrap,
 body.ui-hidden #crosshair,
 body.ui-hidden #toast {
   display: none !important;
+}
+body.driving #touch-actions .tbtn[data-action="jump"],
+body.driving #touch-actions .tbtn[data-action="fly"],
+body.driving #touch-actions .tbtn[data-action="down"],
+body.driving #touch-actions .tbtn[data-action="sky"] {
+  display: none;
 }

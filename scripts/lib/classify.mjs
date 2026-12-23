@@ -88,6 +88,7 @@ const BUILDING_COLORS = {
 export function buildingKind(tags) {
   const b = (tags.building || "").toLowerCase();
   if (b === "church" || b === "cathedral") return "church";
+  if (b === "chapel") return "chapel";
   if (tags.shop === "mall" || b === "mall") return "mall";
   if (
     /hospital/.test(b) ||
@@ -137,6 +138,8 @@ export function buildingHeight(tags, kind) {
   switch (kind) {
     case "church":
       return 16;
+    case "chapel":
+      return 9;
     case "hospital":
       return 14;
     case "school":

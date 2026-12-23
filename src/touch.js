@@ -146,5 +146,24 @@ export function setupTouch({ player, canvas, onMenu = null }) {
   canvas.addEventListener("touchend", endLook);
   canvas.addEventListener("touchcancel", endLook);
 
-  return { root };
+  // ---- driving controls: steer buttons left, pedals right
+  const driveEl = root.querySelector("#touch-drive");
+  const driveKeys = { left: "KeyA", right: "KeyD", gas: "KeyW", brake: "KeyS" };
+  for (const btn of root.querySelectorAll("[data-drive]")) {
+    const code = driveKeys[btn.dataset.drive];
+    const down = () => { btn.classList.add("active"); keys.add(code); };
+    const up = () => { btn.classList.remove("active"); keys.delete(code); };
+    btn.addEventListener("touchstart", (e) => { e.preventDefault(); down(); }, { passive: false });
+    btn.addEventListener("touchend", up);
+    btn.addEventListener("touchcancel", up);
+    btn.addEventListener("pointerdown", (e) => { if (e.pointerType !== "touch") down(); });
+    btn.addEventListener("pointerup", up);
+  }
+  const setDriveMode = (on) => {
+    document.body.classList.toggle("driving", on);
+    driveEl?.classList.toggle("hidden", !on);
+    if (!on) for (const c of Object.values(driveKeys)) keys.delete(c);
+  };
+
+  return { root, setDriveMode };
 }

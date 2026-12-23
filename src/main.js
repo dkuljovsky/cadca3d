@@ -1005,7 +1005,7 @@ async function boot() {
     tunnelAt: roads.tunnelAt,
   });
   // touch joystick / buttons / drag-look (visible only on hover-less devices)
-  setupTouch({ player, canvas, onMenu: () => { document.exitPointerLock?.(); player._setFallback(false); } });
+  const touchCtl = setupTouch({ player, canvas, onMenu: () => { document.exitPointerLock?.(); player._setFallback(false); } });
 
   // ---------------------------------------------------------- car
   // Simcade driving mode (V): the car is a real object in the scene, the
@@ -1026,6 +1026,7 @@ async function boot() {
   let driveMode = false;
   function toggleDrive() {
     driveMode = !driveMode;
+    touchCtl?.setDriveMode(driveMode);
     if (driveMode) {
       // car forward is +z at rotation 0; the player's is -z, hence the PI
       car.reset(player.pos.x, player.pos.y, player.pos.z, player.yaw + Math.PI);
