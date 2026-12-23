@@ -407,11 +407,18 @@ export function buildOsmLayers(elements) {
       // distinctive silhouette (spire, tower, cupola) instead of a plain box.
       let lm = null;
       const name = t.name || t["name:sk"] || null;
-      if (
+      const denom = (t.denomination || "").toLowerCase();
+      const isChurchBuilding =
         t.building === "church" ||
         t.building === "cathedral" ||
-        t.amenity === "place_of_worship"
-      ) {
+        // place_of_worship alone is not a church: Kingdom Halls, mosques
+        // etc. are plain halls. Only treat as church when it looks like
+        // a traditional church building.
+        (t.amenity === "place_of_worship" &&
+          (t.religion || "christian") === "christian" &&
+          !/jehovah|mormon|latter|adventist|baptist|pentecostal/.test(denom) &&
+          /church|cathedral|chapel|kostol|chrám/.test((t.building || "") + " " + (name || "").toLowerCase()));
+      if (isChurchBuilding) {
         lm = { t: "church", n: name };
       } else if (t.building === "chapel") {
         lm = { t: "chapel", n: name };

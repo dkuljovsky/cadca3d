@@ -580,6 +580,7 @@ body.driving #touch-stick {
 .drive-steer {
   display: flex;
   gap: 10px;
+  order: 2;
 }
 .drive-btn {
   width: 76px;
@@ -590,6 +591,7 @@ body.driving #touch-stick {
   display: flex;
   gap: 10px;
   align-items: flex-end;
+  order: 1;
 }
 .pedal {
   width: 68px;

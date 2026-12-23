@@ -151,13 +151,33 @@ export function setupTouch({ player, canvas, onMenu = null }) {
   const driveKeys = { left: "KeyA", right: "KeyD", gas: "KeyW", brake: "KeyS" };
   for (const btn of root.querySelectorAll("[data-drive]")) {
     const code = driveKeys[btn.dataset.drive];
-    const down = () => { btn.classList.add("active"); keys.add(code); };
-    const up = () => { btn.classList.remove("active"); keys.delete(code); };
-    btn.addEventListener("touchstart", (e) => { e.preventDefault(); down(); }, { passive: false });
-    btn.addEventListener("touchend", up);
-    btn.addEventListener("touchcancel", up);
-    btn.addEventListener("pointerdown", (e) => { if (e.pointerType !== "touch") down(); });
-    btn.addEventListener("pointerup", up);
+    // Track this button's own touches by identifier: a plain touchend
+    // handler fires for ANY finger lifting over the element, so holding
+    // GAS while tapping steer (or vice versa) cancelled the pedal and
+    // touches seemed to not register.
+    const active = new Set();
+    const sync = () => {
+      btn.classList.toggle("active", active.size > 0);
+      if (active.size) keys.add(code); else keys.delete(code);
+    };
+    btn.addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      for (const t of e.changedTouches) active.add(t.identifier);
+      sync();
+    }, { passive: false });
+    const end = (e) => {
+      for (const t of e.changedTouches) active.delete(t.identifier);
+      sync();
+    };
+    btn.addEventListener("touchend", end);
+    btn.addEventListener("touchcancel", end);
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") return;
+      active.add("pointer");
+      sync();
+    });
+    btn.addEventListener("pointerup", () => { active.delete("pointer"); sync(); });
+    btn.addEventListener("pointercancel", () => { active.delete("pointer"); sync(); });
   }
   const setDriveMode = (on) => {
     document.body.classList.toggle("driving", on);

@@ -9,7 +9,6 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Čadca 3D" />
-    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Čadca 3D" />
@@ -187,16 +186,11 @@
 
         <footer class="author">
           Autor: Dávid Kuljovský
-          <a href="https://kuljovsky.dev">&lt;kuljovsky.dev&gt;</a>
+          <a href="https://kuljovsky.dev" target="_blank">&lt;kuljovsky.dev&gt;</a>
         </footer>
       </div>
     </div>
 
     <script type="module" src="/src/main.js"></script>
-  <script>
-      if ("serviceWorker" in navigator) {
-        window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
-      }
-    </script>
   </body>
 </html>
