@@ -585,7 +585,7 @@ input[type="range"] {
 #touch-stick {
   position: relative;
   width: 118px;
-  height: 118px;
+  height: 170px;
   border-radius: 0;
   background:
     linear-gradient(rgba(255, 255, 255, 0.14) 1px, transparent 1px) center /
@@ -634,9 +634,9 @@ input[type="range"] {
   }
 }
 .drive-btn {
-  width: clamp(44px, 14vw, 76px);
-  height: 76px;
-  font-size: 20px;
+  width: clamp(84px, 22vw, 120px);
+  height: 110px;
+  font-size: 30px;
 }
 .drive-pedals {
   display: flex;
@@ -649,14 +649,14 @@ input[type="range"] {
   }
 }
 .pedal {
-  width: clamp(44px, 13vw, 68px);
-  font-size: 12px;
+  width: clamp(80px, 20vw, 108px);
+  font-size: 15px;
 
   &.gas {
-    height: 118px;
+    height: 170px;
   }
   &.brake {
-    height: 84px;
+    height: 124px;
   }
 }
 #touch-actions {
