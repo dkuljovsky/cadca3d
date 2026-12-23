@@ -5,7 +5,7 @@
 const RAD = Math.PI / 180;
 
 /** Observer for the town centre of Čadca (matches SPAWN_HINT in the data build). */
-export const CADCA = { lat: 49.4373, lon: 18.7888 };
+export const CADCA = { lat: 49.4383, lon: 18.7895 };
 
 /**
  * Solar position at a UTC instant.
@@ -17,7 +17,8 @@ export function solarPosition(date, latDeg = CADCA.lat, lonDeg = CADCA.lon) {
   const meanLon = (280.46 + 0.9856474 * n) % 360;
   const meanAnom = ((357.528 + 0.9856003 * n) % 360) * RAD;
   const eclLon =
-    (meanLon + 1.915 * Math.sin(meanAnom) + 0.02 * Math.sin(2 * meanAnom)) * RAD;
+    (meanLon + 1.915 * Math.sin(meanAnom) + 0.02 * Math.sin(2 * meanAnom)) *
+    RAD;
   const obliquity = (23.439 - 0.0000004 * n) * RAD;
 
   const decl = Math.asin(Math.sin(obliquity) * Math.sin(eclLon));

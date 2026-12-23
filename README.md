@@ -20,22 +20,22 @@ Open the page, click **Click to explore**, and walk around. (If the browser bloc
 
 ## Controls
 
-| Key | Action |
-| --- | --- |
-| `W` `A` `S` `D` / arrows | Walk |
-| Mouse | Look around (drag when pointer lock is unavailable) |
-| `Shift` | Sprint |
-| `Space` | Jump (walk) / ascend (fly) |
-| `C` / `Ctrl` | Descend (fly) |
-| `F` | Toggle fly mode |
-| `V` | Toggle drive mode (arcade car: W/S throttle & brake, A/D steer, Space handbrake) |
-| Mouse wheel | Fly speed (in fly mode) |
-| `N` | Cycle time of day (Day → Sunset → Night → Sunrise) |
-| `L` | Toggle low performance mode |
-| `P` | Copy a shareable link to the current view (position, height, look direction, time of day) |
-| `H` | Hide / show the controls panel |
-| `M` | Hide / show the minimap |
-| `Esc` | Release the mouse |
+| Key                      | Action                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| `W` `A` `S` `D` / arrows | Walk                                                                                      |
+| Mouse                    | Look around (drag when pointer lock is unavailable)                                       |
+| `Shift`                  | Sprint                                                                                    |
+| `Space`                  | Jump (walk) / ascend (fly)                                                                |
+| `C` / `Ctrl`             | Descend (fly)                                                                             |
+| `F`                      | Toggle fly mode                                                                           |
+| `V`                      | Toggle drive mode (arcade car: W/S throttle & brake, A/D steer, Space handbrake)          |
+| Mouse wheel              | Fly speed (in fly mode)                                                                   |
+| `N`                      | Cycle time of day (Day → Sunset → Night → Sunrise)                                        |
+| `L`                      | Toggle low performance mode                                                               |
+| `P`                      | Copy a shareable link to the current view (position, height, look direction, time of day) |
+| `H`                      | Hide / show the controls panel                                                            |
+| `M`                      | Hide / show the minimap                                                                   |
+| `Esc`                    | Release the mouse                                                                         |
 
 ## How the map is made
 
@@ -65,9 +65,14 @@ A full run takes about a minute when the LiDAR mosaic has to be fetched (the dow
 Edit the constants at the top of `scripts/fetch-city.mjs`:
 
 ```js
-const BBOX = { minLat: 49.3807, maxLat: 49.5016, minLon: 18.7130, maxLon: 18.8833 };
+const BBOX = {
+  minLat: 49.3807,
+  maxLat: 49.5016,
+  minLon: 18.713,
+  maxLon: 18.8833,
+};
 const CITY_NAME = "Čadca";
-const SPAWN_HINT = { lat: 49.4373, lon: 18.7888 }; // set to null for auto (densest cluster)
+const SPAWN_HINT = { lat: 49.4383, lon: 18.7895 }; // set to null for auto (densest cluster)
 ```
 
 The PBF source (Žilina region) is `PBF_URL` in the same file. For a city in a different region, point it at the matching extract. Update the title / labels in `index.html` if you change the city.
@@ -134,19 +139,19 @@ npm run preview
 
 Useful for screenshots and jumping around:
 
-| Param | Meaning |
-| --- | --- |
-| `?shot=1` | Hide overlay/HUD/minimap, skip pointer lock |
-| `?x=<m>&z=<m>` | Start at local map coordinates |
-| `?h=<m>` | Start at this height above ground (aerial view) |
-| `?yaw=<rad>&pitch=<rad>` | Set initial look direction |
-| `?fly=1` | Start in fly mode |
-| `?t=0\|1\|2\|3` | Time of day: Day, Sunset, Night, Sunrise |
-| `?nomap` | Hide the minimap |
-| `?post=0` | Disable the post-processing chain (bloom, FXAA, grade) |
-| `?low=1` | Low-performance mode: no post-fx, 1× pixel ratio, no shadows, fewer trees, shorter draw distances |
-| `?adaptive=0` | Disable adaptive resolution scaling |
-| `?stats=1` | Performance overlay: frame-time graph, draw calls, triangles, streamed tree counts |
+| Param                    | Meaning                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `?shot=1`                | Hide overlay/HUD/minimap, skip pointer lock                                                       |
+| `?x=<m>&z=<m>`           | Start at local map coordinates                                                                    |
+| `?h=<m>`                 | Start at this height above ground (aerial view)                                                   |
+| `?yaw=<rad>&pitch=<rad>` | Set initial look direction                                                                        |
+| `?fly=1`                 | Start in fly mode                                                                                 |
+| `?t=0\|1\|2\|3`          | Time of day: Day, Sunset, Night, Sunrise                                                          |
+| `?nomap`                 | Hide the minimap                                                                                  |
+| `?post=0`                | Disable the post-processing chain (bloom, FXAA, grade)                                            |
+| `?low=1`                 | Low-performance mode: no post-fx, 1× pixel ratio, no shadows, fewer trees, shorter draw distances |
+| `?adaptive=0`            | Disable adaptive resolution scaling                                                               |
+| `?stats=1`               | Performance overlay: frame-time graph, draw calls, triangles, streamed tree counts                |
 
 `window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces, viewUrl }` for console tinkering. `viewUrl()` returns the same link that pressing `P` copies to the clipboard.
 

@@ -5,7 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 // scripts/ directory (this file lives in scripts/lib/).
-export const SCRIPTS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+export const SCRIPTS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 // CITY_OUT_DIR lets a bake write somewhere other than public/data (e.g. a test run).
 export const OUT_DIR = process.env.CITY_OUT_DIR
   ? path.resolve(process.env.CITY_OUT_DIR)
@@ -26,7 +29,7 @@ export const BBOX = {
 export const CITY_NAME = "Čadca";
 // Where the player starts (Námestie slobody, the main square). If null, the
 // densest cluster of buildings is used instead.
-export const SPAWN_HINT = { lat: 49.4373, lon: 18.7888 };
+export const SPAWN_HINT = { lat: 49.4383, lon: 18.7895 };
 
 const R_EARTH = 6378137;
 export const lat0 = (BBOX.minLat + BBOX.maxLat) / 2;
