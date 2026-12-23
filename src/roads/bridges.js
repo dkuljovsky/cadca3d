@@ -494,7 +494,11 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
         terrain.heightAt(f.x + f.nx * hw, f.z + f.nz * hw),
         terrain.heightAt(f.x - f.nx * hw, f.z - f.nz * hw),
       );
-      const need = gmax + 0.12;
+      // A deck spans between its abutments: it must not sag into a
+      // riverbed/valley the terrain dips into mid-span (water crossings
+      // have no crossing way below to enforce clearance).
+      const chord = yArr[ids[0]] + (yArr[ids[m - 1]] - yArr[ids[0]]) * (L > 0 ? s[k] / L : 0);
+      const need = Math.max(gmax + 0.12, chord - 0.2);
       if (need > lbArr[v]) lbArr[v] = need;
       if (yArr[v] < need) yArr[v] = need;
     }
@@ -616,6 +620,50 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
       }
     }
     yLow = Float64Array.from(y);
+  }
+
+  // Parallel bridges (road + pedestrian side by side) are one structure
+  // in reality and share a deck level; solved independently the path
+  // deck settles lower. Raise path deck vertices to the neighbouring
+  // road/rail deck height, then smooth along the way.
+  {
+    const pts = [];
+    for (let i = 0; i < nItems; i++) {
+      const ids = varOf[i];
+      if (!ids) continue;
+      const p = items[i].p;
+      for (let k = 0; k < ids.length; k++)
+        pts.push({ w: i, v: ids[k], x: p[k * 2], z: p[k * 2 + 1], kind: kindOf(i) });
+    }
+    const PC = 16, pGrid = new Map();
+    for (const q of pts) {
+      const key = Math.floor(q.x / PC) + "," + Math.floor(q.z / PC);
+      let a = pGrid.get(key);
+      if (!a) pGrid.set(key, (a = []));
+      a.push(q);
+    }
+    for (const q of pts) {
+      if (q.kind !== "path" || anchored[q.v]) continue;
+      let best = y[q.v];
+      const cx = Math.floor(q.x / PC), cz = Math.floor(q.z / PC);
+      for (let dz = -1; dz <= 1; dz++)
+        for (let dx = -1; dx <= 1; dx++)
+          for (const o of pGrid.get(cx + dx + "," + (cz + dz)) || []) {
+            if (o.w === q.w || o.kind === "path") continue;
+            if (Math.hypot(o.x - q.x, o.z - q.z) > 14) continue;
+            if (y[o.v] > best) best = y[o.v];
+          }
+      y[q.v] = best;
+    }
+    // smooth path decks along their way so the raise has no steps
+    for (let i = 0; i < nItems; i++) {
+      const ids = varOf[i];
+      if (!ids || kindOf(i) !== "path") continue;
+      const orig = ids.map((v) => y[v]);
+      for (let k = 1; k < ids.length - 1; k++)
+        if (!anchored[ids[k]])
+          y[ids[k]] = (orig[k - 1] + orig[k] * 2 + orig[k + 1]) / 4;
+    }
   }
 
   // ---- result per way

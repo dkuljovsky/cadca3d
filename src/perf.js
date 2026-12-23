@@ -42,9 +42,11 @@ export function createStatsOverlay(renderer, extraText = null) {
       if (v > max) max = v;
     }
     const avg = sum / samples.length;
+    const sorted = [...samples].sort((a, b) => a - b);
+    const p95 = sorted[Math.floor(sorted.length * 0.95)];
     const info = renderer.info.render;
     text.textContent =
-      `fps ${Math.round(1000 / Math.max(avg, 0.1))}  frame ${avg.toFixed(1)} ms  worst ${max.toFixed(1)} ms\n` +
+      `fps ${Math.round(1000 / Math.max(avg, 0.1))}  frame ${avg.toFixed(1)} ms  p95 ${p95.toFixed(1)} ms  worst ${max.toFixed(1)} ms\n` +
       `draws ${info.calls}  tris ${(info.triangles / 1e6).toFixed(2)}M  dpr ${renderer.getPixelRatio().toFixed(2)}` +
       (extraText ? "\n" + extraText() : "");
     const W = 180,
@@ -61,7 +63,7 @@ export function createStatsOverlay(renderer, extraText = null) {
     for (let i = 0; i < samples.length; i++) {
       const v = samples[(at + i) % samples.length];
       const h = Math.min(1, v / 60) * H;
-      ctx.fillStyle = v > 33 ? "#f2f2f2" : v > 20 ? "#b8b8b8" : "#6f6f6f";
+      ctx.fillStyle = v > 33 ? "#e5484d" : v > 20 ? "#f5a524" : "#46a758";
       ctx.fillRect(i, H - h, 1, h);
     }
   }
@@ -99,11 +101,11 @@ export function createDprController({
     cooldown -= dt;
     if (cooldown > 0) return;
     const cur = renderer.getPixelRatio();
-    if (ema > 24 && cur > 0.75) {
+    if (ema > 19 && cur > 0.75) {
       apply(Math.max(0.75, cur - 0.25));
       cooldown = 2.5;
       ema = 16.7;
-    } else if (ema < 11 && cur < maxDpr) {
+    } else if (ema < 12.5 && cur < maxDpr) {
       apply(Math.min(maxDpr, cur + 0.25));
       cooldown = 4;
       ema = 16.7;

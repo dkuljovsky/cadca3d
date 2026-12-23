@@ -389,8 +389,18 @@ export async function buildFences(city, terrain, opts = {}) {
       if (cand[i]) { i++; continue; }
       let j = i;
       while (j < n && !cand[j]) j++;
-      if (i > 0 && j < n && j - i <= 2) for (let q = i; q < j; q++) cand[q] = true;
+      if (i > 0 && j < n && j - i <= 6) for (let q = i; q < j; q++) cand[q] = true;
       i = j;
+    }
+    if (allowDeck === 'edge') {
+      // Whole-fence vote: a noise wall is either a deck wall or a ground
+      // wall, never both. Per-point classification flickered and broke
+      // the wall into floating/descended stretches.
+      const elevated = pts.filter((_, i) => deckY[i] > gy[i] + 0.8).length;
+      const votes = cand.filter(Boolean).length;
+      const deckWall = elevated > 0 && votes / elevated > 0.35;
+      for (let i = 0; i < n; i++)
+        cand[i] = deckWall && deckY[i] > gy[i] + 0.8;
     }
     const hs = pts.map((_, i) =>
       cand[i] && deckY[i] > -Infinity

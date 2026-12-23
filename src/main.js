@@ -1296,8 +1296,8 @@ async function boot() {
         renderer,
         () =>
           `trees ${(trees?.userData.count ?? 0).toLocaleString("en")} / ${trees?.userData.chunks ?? 0} chunks` +
-          `\\nbuildings near/far/hidden ${buildingNearCount}/${buildingFarCount}/${buildingHiddenCount}` +
-          `\\nterrain chunks ${terrainMesh.userData.chunkCount} · ${(terrainMesh.userData.triangleCount / 1e6).toFixed(2)}M tris`,
+          `\nbuildings near/far/hidden ${buildingNearCount}/${buildingFarCount}/${buildingHiddenCount}` +
+          `\nterrain chunks ${terrainMesh.userData.chunkCount} · ${(terrainMesh.userData.triangleCount / 1e6).toFixed(2)}M tris`,
       )
     : null;
 
