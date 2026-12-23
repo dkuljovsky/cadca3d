@@ -29,6 +29,7 @@ import {
   buildCrossings,
   buildShelters,
   buildPlatforms,
+  buildCatenary,
   buildRoofOnly,
   buildBusStationAreas,
   buildFences,
@@ -188,7 +189,7 @@ function syncSettingsUi() {
   $("#set-fov").value = String(settings.fov);
   $("#set-minimap").checked = settings.minimap;
   $("#set-status").checked = settings.status;
-  $("#set-sound").checked = settings.sound;
+  $("#set-mute").checked = !settings.sound;
 }
 function applySettings() {
   saveSettings();
@@ -229,12 +230,49 @@ $("#set-fov").addEventListener("input", (e) => {
 for (const [id, key] of [
   ["#set-minimap", "minimap"],
   ["#set-status", "status"],
-  ["#set-sound", "sound"],
 ])
   $(id).addEventListener("change", (e) => {
     settings[key] = e.target.checked;
     applySettings();
   });
+$("#set-mute").addEventListener("change", (e) => {
+  settings.sound = !e.target.checked;
+  applySettings();
+});
+const fullscreenEl = document.documentElement;
+const fullscreenCheck = $("#set-fullscreen");
+const fullscreenRow = $("#set-fullscreen-row");
+const canFullscreen =
+  !!(fullscreenEl.requestFullscreen || fullscreenEl.webkitRequestFullscreen) &&
+  document.fullscreenEnabled !== false;
+const isFullscreen = () =>
+  !!(document.fullscreenElement || document.webkitFullscreenElement);
+const syncFullscreenUi = () => {
+  fullscreenCheck.checked = isFullscreen();
+};
+if (!canFullscreen) {
+  fullscreenRow.classList.add("hidden");
+} else {
+  fullscreenCheck.addEventListener("change", async (e) => {
+    const want = e.target.checked;
+    try {
+      if (want) {
+        if (fullscreenEl.requestFullscreen)
+          await fullscreenEl.requestFullscreen();
+        else fullscreenEl.webkitRequestFullscreen();
+      } else if (isFullscreen()) {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else document.webkitExitFullscreen?.();
+      }
+    } catch {
+      /* browser refused full screen */
+    }
+    syncFullscreenUi();
+  });
+  document.addEventListener("fullscreenchange", syncFullscreenUi);
+  document.addEventListener("webkitfullscreenchange", syncFullscreenUi);
+  syncFullscreenUi();
+}
 syncSettingsUi();
 
 // Esc toggles: it pauses via pointer-lock exit, and pressing it again
@@ -530,7 +568,7 @@ async function boot() {
   setLoading(58, "laying streets & rails");
   await pauseFrame();
   // Groups with distance-LOD tiers register here; updated per frame.
-  const lodUpdaters = [];
+  const lodUpdaters = [terrainMesh];
   const roads = await buildRoads(city, terrain, maxAniso, roadPre);
   __mark("buildRoads");
   scene.add(roads.group);
@@ -840,7 +878,8 @@ async function boot() {
     }),
   );
   await addBuilt("shelters", () => buildShelters(city, terrain));
-  await addBuilt("platforms", () => buildPlatforms(city, terrain));
+  await addBuilt("platforms", () => buildPlatforms(city, terrain, bld.collision));
+  await addBuilt("catenary", () => buildCatenary(city, terrain, roads.deckEdgeAt));
   await addBuilt("bus station areas", () =>
     buildBusStationAreas(city, terrain),
   );

@@ -7,7 +7,7 @@ import { hash01 } from "../geo.js";
 import { createTimeSlicer } from "../coop.js";
 import { insideBuildingFootprint } from "./util.js";
 import { makeLodGroup, chunkItems, chunkKey, chunkCentre, LOD } from "./lod.js";
-import { getRoadOrienter } from "./transport.js";
+import { getRoadOrienter, roadsidePoint } from "./transport.js";
 
 const BRAND_COLORS = [
   [/slovnaft/i, 0x009444],
@@ -165,6 +165,7 @@ export async function buildMemorials(city, terrain) {
   if (!items.length) return null;
   const slice = createTimeSlicer();
   const orient = await getRoadOrienter(city, true, slice);
+  const roadOrient = await getRoadOrienter(city, false, slice);
   const group = makeLodGroup("memorials");
 
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9a9893, roughness: 0.96, metalness: 0.02 });
@@ -185,7 +186,6 @@ export async function buildMemorials(city, terrain) {
     for (const m of [base, plinth, stele, cap]) { m.castShadow = true; m.receiveShadow = true; }
 
     list.forEach((it, i) => {
-      const y = terrain.heightAt(it.x, it.z);
       // Monuments are taller/narrower, plaques lower than steles.
       const kind = String(it.m || it.k || "").toLowerCase();
       const isMonument = it.k === "monument" || kind === "obelisk" || kind === "statue";
@@ -195,8 +195,10 @@ export async function buildMemorials(city, terrain) {
       if (isPlaque) s *= 0.62;
       // Face the nearest road/path.
       const rot = orient(it.x, it.z, { maxDist: 45, seed: i }).rot;
+      const rp = roadsidePoint(roadOrient(it.x, it.z, { maxDist: 25, seed: i }), it.x, it.z, 0.65 * s);
+      const y = terrain.heightAt(rp.x, rp.z);
       const place = (mesh, py, sx = 1, sy = 1, sz = 1) => {
-        dummy.position.set(it.x, py, it.z);
+        dummy.position.set(rp.x, py, rp.z);
         dummy.rotation.set(0, rot, 0);
         dummy.scale.set(sx * s, sy * s, sz * s);
         dummy.updateMatrix();
@@ -532,7 +534,7 @@ export async function buildFences(city, terrain, opts = {}) {
     const f = items[fi];
     const p = f.p; if (!p || p.length < 4) continue;
     const type = f.t || 'fence';
-    const h = Math.max(0.4, Math.min(type === 'noise_barrier' ? 8 : 4, Number(f.h)||1.5));
+    const h = Math.max(0.4, Math.min(type === 'noise_barrier' ? 8 : type === 'retaining_wall' ? 6 : 4, Number(f.h)||1.5));
     const isWall = (type === 'wall' || type === 'retaining_wall' || type === 'city_wall' || type === 'noise_barrier');
     const isHedge = type === 'hedge';
     const isRail = (type === 'handrail' || type === 'guard_rail' || type === 'cable_barrier' || type === 'chain');
@@ -622,13 +624,38 @@ export async function buildFences(city, terrain, opts = {}) {
           addSegBox(gMid, ax,y0+h/2,az, bx,y1+h/2,bz, 0.14, h/2, c);
           addSegBox(gMid, ax,y0+h+0.05,az, bx,y1+h+0.05,bz, 0.2, 0.05, [0.42,0.44,0.44]);
           addBox(gMid, ax, y0+h/2, az, 0.09, h/2, 0.09, [0.40,0.42,0.43]);
+        } else if (type === 'retaining_wall') {
+          // Retaining wall holds back the higher side: top follows the
+          // higher ground (+0.25 parapet), not a fixed low height.
+          // material=concrete -> pale grey panels with vertical joints.
+          const concrete = (f.m || '').includes('concrete');
+          const c = concrete ? [0.72,0.72,0.70] : [0.62,0.60,0.56];
+          const nx2 = -uz, nz2 = ux;
+          const highAt = (x, z) => Math.max(
+            terrain.heightAt(x + nx2 * 2.5, z + nz2 * 2.5),
+            terrain.heightAt(x - nx2 * 2.5, z - nz2 * 2.5));
+          const bot0 = Math.min(y0, highAt(ax, az)) - 0.3;
+          const bot1 = Math.min(y1, highAt(bx, bz)) - 0.3;
+          const top0 = Math.min(bot0 + 6, Math.max(y0 + h, highAt(ax, az) + 0.25));
+          const top1 = Math.min(bot1 + 6, Math.max(y1 + h, highAt(bx, bz) + 0.25));
+          addSegBox(gMid, ax,(bot0+top0)/2,az, bx,(bot1+top1)/2,bz, 0.22, Math.max(0.2,(top0-bot0)/2), c);
+          addSegBox(gMid, ax,top0+0.04,az, bx,top1+0.04,bz, 0.27, 0.04,
+            concrete ? [0.66,0.66,0.64] : [0.58,0.56,0.52]);
+          if (concrete) {
+            // panel joints every ~4 m
+            const joints = Math.max(1, Math.round(len / 4));
+            for (let j = 0; j <= joints; j++) {
+              const t = j / joints;
+              const jx = ax + dx * t, jz = az + dz * t;
+              const jt = top0 + (top1 - top0) * t, jb = bot0 + (bot1 - bot0) * t;
+              addBox(gMid, jx, (jt+jb)/2, jz, 0.24, Math.max(0.2,(jt-jb)/2), 0.03, [0.55,0.55,0.53]);
+            }
+          }
         } else {
-          const c = type === 'retaining_wall' ? [0.62,0.60,0.56] : [0.74,0.72,0.68];
-          const capC = type === 'retaining_wall' ? [0.58,0.56,0.52] : [0.70,0.68,0.64];
-          const thickness = type === 'retaining_wall' ? 0.18 : 0.22;
+          const c = [0.74,0.72,0.68];
+          const thickness = 0.22;
           addSegBox(gMid, ax,y0+h/2,az, bx,y1+h/2,bz, thickness, h/2, c);
-          // coping / cap on top
-          addSegBox(gMid, ax,y0+h+0.04,az, bx,y1+h+0.04,bz, thickness + 0.05, 0.04, capC);
+          addSegBox(gMid, ax,y0+h+0.04,az, bx,y1+h+0.04,bz, thickness + 0.05, 0.04, [0.70,0.68,0.64]);
         }
       } else if (isHedge) {
         const v = 0.9 + hash01(Math.round(ax * 3) + Math.round(az * 7)) * 0.25;

@@ -232,12 +232,15 @@ function makeImpostorMat(v, detail) {
   const params = {
     map: v.texture,
     color: 0xffffff,
-    alphaTest: 0.38,
+    // Far crowns: higher alphaTest trims the semi-transparent fringe
+    // pixels that dominate overdraw; near crowns keep soft edges.
+    alphaTest: detail ? 0.38 : 0.52,
     side: THREE.DoubleSide,
     // Faint self-albedo fill so the shaded crossed plane doesn't go near-black;
-    // intensity is driven per time-of-day from main.js.
-    emissiveMap: v.texture,
-    emissive: new THREE.Color(0xd2d8cc),
+    // intensity is driven per time-of-day from main.js. Far LOD skips the
+    // emissive texture fetch (flat emissive is indistinguishable at range).
+    ...(detail ? { emissiveMap: v.texture } : {}),
+    emissive: new THREE.Color(detail ? 0xd2d8cc : 0x39402f),
     emissiveIntensity: 0.24,
   };
   if (detail) {
@@ -284,7 +287,7 @@ function makeImpostorMat(v, detail) {
        // Hide crossed planes seen almost edge-on: they would only draw a thin
        // vertical sliver across the crown. The other planes cover the tree.
        float treePlaneNdv = abs(dot(normalize(vTreePlaneN), normalize(vViewPosition)));
-       if (treePlaneNdv < 0.32) discard;
+       if (treePlaneNdv < ${detail ? "0.32" : "0.45"}) discard;
        normal = normalize(vTreeShadeN);
        ${detail ? "if (vTreeDist > 100.0) discard;" : ""}`,
     );
@@ -634,7 +637,7 @@ export function buildTrees(city, terrain, opts = {}) {
   const exclPolys = [];
   for (const w of city.waters) exclPolys.push(w);
   for (const p of city.parkings || []) exclPolys.push(p.p || p);
-  for (const p of city.paved || []) exclPolys.push(p);
+  for (const p of city.paved || []) exclPolys.push(p.p || p);
   const exclIndex = exclPolys.length ? buildPolyIndex(exclPolys, 200) : null;
   const blockedByPoly = (x, z) => {
     const cand = exclIndex && exclIndex.candidates(x, z);

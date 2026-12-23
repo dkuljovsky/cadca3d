@@ -19,6 +19,7 @@ export {
   buildShelters,
   buildBusStops,
   buildTrafficSignals,
+  buildCatenary,
 } from "./transport.js";
 export {
   buildGasStations,

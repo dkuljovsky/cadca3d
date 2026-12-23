@@ -32,12 +32,80 @@ export async function buildBusStationAreas(city, terrain, anisotropy = 8) {
   return group.children.length ? group : null;
 }
 
-export function buildPlatforms(city, terrain) {
+function platformTexture() {
+  if (typeof document === "undefined") return null;
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d");
+  g.fillStyle = "#b8b4ac"; g.fillRect(0, 0, 256, 256);
+  // paving slabs 2x2 per tile with joints and speckle
+  for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
+    const v = 178 + ((x * 7 + y * 13) % 14);
+    g.fillStyle = `rgb(${v},${v - 4},${v - 12})`;
+    g.fillRect(x * 128 + 2, y * 128 + 2, 124, 124);
+  }
+  g.strokeStyle = "#8d897f"; g.lineWidth = 3;
+  for (let i = 0; i <= 2; i++) {
+    g.beginPath(); g.moveTo(i * 128, 0); g.lineTo(i * 128, 256); g.stroke();
+    g.beginPath(); g.moveTo(0, i * 128); g.lineTo(256, i * 128); g.stroke();
+  }
+  for (let i = 0; i < 900; i++) {
+    const v = 150 + Math.random() * 70;
+    g.fillStyle = `rgba(${v},${v},${v},0.35)`;
+    g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+export function buildPlatforms(city, terrain, collision = null) {
   const items = city.platforms || [];
   if (!items.length) return null;
   const group = makeLodGroup("platforms");
   const c = new THREE.Color(0xc8c4bc);
-  const rc = new THREE.Color(0x9ea3a8);
+  // Rail segments, to keep line platforms clear of the track.
+  const railSegs = [];
+  for (const r of city.rails || []) {
+    const rp = r.p || [];
+    for (let i = 0; i + 3 < rp.length; i += 2)
+      railSegs.push([rp[i], rp[i + 1], rp[i + 2], rp[i + 3]]);
+  }
+  const clearOfRails = (x, z, clear) => {
+    let best = null;
+    for (const [ax, az, bx, bz] of railSegs) {
+      const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+      let t = ((x - ax) * dx + (z - az) * dz) / l2;
+      t = Math.max(0, Math.min(1, t));
+      const px = ax + dx * t, pz = az + dz * t;
+      const d = Math.hypot(x - px, z - pz);
+      if (!best || d < best.d) best = { d, px, pz };
+    }
+    if (!best || best.d >= clear || best.d < 0.01) return [x, z];
+    const s = clear / best.d;
+    return [best.px + (x - best.px) * s, best.pz + (z - best.pz) * s];
+  };
+  const addCollision = (ring, topY) => {
+    if (!collision) return;
+    let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    for (let i = 0; i < ring.length; i += 2) {
+      minX = Math.min(minX, ring[i]); maxX = Math.max(maxX, ring[i]);
+      minZ = Math.min(minZ, ring[i + 1]); maxZ = Math.max(maxZ, ring[i + 1]);
+    }
+    const si = collision.shapes.length;
+    collision.shapes.push({ p: Float32Array.from(ring), minX, maxX, minZ, maxZ, topY });
+    const cell = collision.cell || 32;
+    for (let cz = Math.floor(minZ / cell); cz <= Math.floor(maxZ / cell); cz++)
+      for (let cx = Math.floor(minX / cell); cx <= Math.floor(maxX / cell); cx++) {
+        const key = cx + "," + cz;
+        let arr = collision.grid.get(key);
+        if (!arr) collision.grid.set(key, (arr = []));
+        arr.push(si);
+      }
+  };
+  const rc = new THREE.Color(0xb9bec4);
   let count = 0;
 
   // Per-chunk collectors: merged surface/roof geometry plus instanced
@@ -139,8 +207,9 @@ export function buildPlatforms(city, terrain) {
         const px = cx + ax * t + nx * off;
         const pz = cz + az * t + nz * off;
         if (!pointInPoly(px, pz, ring)) continue;
-        const baseY = terrain.heightAt(px, pz) + platH;
-        ch.posts.push({ x: px, y: baseY, z: pz, h: Math.max(1.8, underY - baseY) });
+        const baseY = platH;
+        if (underY - baseY < 1.4) continue; // slope: roof would clip the post
+        ch.posts.push({ x: px, y: baseY, z: pz, h: underY - baseY });
         postTops[ri].push({ x: px, y: underY, z: pz, si });
       }
       // Cross beam at each station.
@@ -171,7 +240,7 @@ export function buildPlatforms(city, terrain) {
     for (let t = tMin + 6; t <= tMax - 4; t += 24) {
       const px = cx + ax * t, pz = cz + az * t;
       if (!pointInPoly(px, pz, ring)) continue;
-      ch.benches.push({ x: px, y: terrain.heightAt(px, pz) + platH, z: pz, rot });
+      ch.benches.push({ x: px, y: platH, z: pz, rot });
     }
     // Hanging station sign at the middle.
     ch.signs.push({ x: cx, y: underY - 0.55, z: cz, rot, hanging: true });
@@ -179,7 +248,10 @@ export function buildPlatforms(city, terrain) {
   };
 
   for (const p of items) {
-    const h = Number(p.h || 0.35);
+    // OSM platform height is above rail head; our terrain datum is
+    // below the ballast/rail profile, so train platforms need the
+    // rail-head offset on top or they sink below tracks and paths.
+    const h = Number(p.h || 0.35) + (p.train ? 0.55 : 0);
     const covered = !!p.cv;
 
     if (p.line && p.line.length >= 4) {
@@ -187,8 +259,22 @@ export function buildPlatforms(city, terrain) {
       const midZ = p.line[Math.floor(p.line.length / 4) * 2 + 1];
       const ch = chunkFor(midX, midZ);
       const w = Math.max(1.5, p.w || 3);
+      // keep the platform edge clear of the rails (centre >= w/2+1.7)
+      if (p.train) {
+        for (let i = 0; i + 1 < p.line.length; i += 2) {
+          const [nx2, nz2] = clearOfRails(p.line[i], p.line[i + 1], w / 2 + 1.7);
+          p.line[i] = nx2; p.line[i + 1] = nz2;
+        }
+      }
       const out = { pos: [], uv: [], idx: [] };
-      addRibbon(out, subdivideFlat(p.line, 4), w, h, 4, terrain, 0, null, 2);
+      // Platforms are level: one flat surface height for the whole
+      // platform (median terrain + height), not terrain-following.
+      const flatSamples = [];
+      for (let i = 0; i + 1 < p.line.length; i += 2)
+        flatSamples.push(terrain.heightAt(p.line[i], p.line[i + 1]));
+      flatSamples.sort((a, b) => a - b);
+      const flatY = flatSamples[Math.floor(flatSamples.length / 2)] + h;
+      addRibbon(out, subdivideFlat(p.line, 4), w, 0, 4, terrain, 0, () => flatY, 0);
       const base = ch.pos.length / 3;
       for (let i = 0; i < out.pos.length; i += 3) {
         ch.pos.push(out.pos[i], out.pos[i + 1], out.pos[i + 2]);
@@ -197,6 +283,41 @@ export function buildPlatforms(city, terrain) {
       for (let i = 0; i < out.uv.length; i++) ch.uv.push(out.uv[i]);
       for (let i = 0; i < out.idx.length; i++) ch.idx.push(base + out.idx[i]);
 
+      // Platform volume: side walls from surface down into the ground.
+      {
+        const sub = subdivideFlat(p.line, 4);
+        for (let i = 0; i + 3 < sub.length; i += 2) {
+          const ax = sub[i], az = sub[i + 1], bx = sub[i + 2], bz = sub[i + 3];
+          const segLen = Math.hypot(bx - ax, bz - az) || 1;
+          const nx = -(bz - az) / segLen, nz = (bx - ax) / segLen;
+          for (const side of [-1, 1]) {
+            const off = side * (w / 2);
+            const aTop = flatY, bTop = flatY;
+            const aBot = terrain.heightAt(ax + nx * off, az + nz * off) - 0.25;
+            const bBot = terrain.heightAt(bx + nx * off, bz + nz * off) - 0.25;
+            const o = ch.pos.length / 3;
+            ch.pos.push(
+              ax + nx * off, aTop, az + nz * off,
+              bx + nx * off, bTop, bz + nz * off,
+              bx + nx * off, bBot, bz + nz * off,
+              ax + nx * off, aBot, az + nz * off);
+            ch.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+            for (let k = 0; k < 4; k++) ch.col.push(c.r * 0.72, c.g * 0.72, c.b * 0.72);
+            ch.idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+          }
+        }
+      }
+      // Collision: buffered segment quads with standable top.
+      {
+        const sub = subdivideFlat(p.line, 8);
+        for (let i = 0; i + 3 < sub.length; i += 2) {
+          const ax = sub[i], az = sub[i + 1], bx = sub[i + 2], bz = sub[i + 3];
+          const segLen = Math.hypot(bx - ax, bz - az) || 1;
+          const nx = (-(bz - az) / segLen) * (w / 2), nz = ((bx - ax) / segLen) * (w / 2);
+          const topY = flatY;
+          addCollision([ax + nx, az + nz, bx + nx, bz + nz, bx - nx, bz - nz, ax - nx, az - nz], topY);
+        }
+      }
       // Walk the line placing posts/benches/signs.
       const pts = [];
       for (let i = 0; i + 1 < p.line.length; i += 2) pts.push([p.line[i], p.line[i + 1]]);
@@ -222,10 +343,10 @@ export function buildPlatforms(city, terrain) {
             for (const row of rows) {
               const off = row * (w / 2 - 0.6);
               const qx = px + nx * off, qz = pz + nz * off;
-              ch.posts.push({ x: qx, y: terrain.heightAt(qx, qz) + h, z: qz, h: 2.9 });
+              ch.posts.push({ x: qx, y: flatY, z: qz, h: 3.55 });
             }
             // Cross beam + light segment.
-            const beamY = terrain.heightAt(px, pz) + h + 2.88;
+            const beamY = flatY + 3.53;
             ch.beams.push({
               ax: px - nx * (w / 2 + 0.2), ay: beamY, az: pz - nz * (w / 2 + 0.2),
               bx: px + nx * (w / 2 + 0.2), by: beamY, bz: pz + nz * (w / 2 + 0.2), r: 0.07,
@@ -236,13 +357,13 @@ export function buildPlatforms(city, terrain) {
         while (nextBench <= distAcc + segLen) {
           const t = nextBench - distAcc;
           const px = ax + ux * t, pz = az + uz * t;
-          ch.benches.push({ x: px, y: terrain.heightAt(px, pz) + h, z: pz, rot });
+          ch.benches.push({ x: px, y: flatY, z: pz, rot });
           nextBench += 24;
         }
         if (!signPlaced && distAcc + segLen >= totalLen / 2) {
           const t = Math.max(0, totalLen / 2 - distAcc);
           const px = ax + ux * t, pz = az + uz * t;
-          const baseY = terrain.heightAt(px, pz) + h;
+          const baseY = flatY;
           ch.signs.push({
             x: px, y: covered ? baseY + 2.35 : baseY + 2.0, z: pz, rot,
             hanging: covered,
@@ -255,7 +376,7 @@ export function buildPlatforms(city, terrain) {
 
       if (covered) {
         const rout = { pos: [], uv: [], idx: [] };
-        addRibbon(rout, subdivideFlat(p.line, 4), w + 0.5, h + 3.05, 4, terrain, 0, null, 2);
+        addRibbon(rout, subdivideFlat(p.line, 4), w + 0.5, 0, 4, terrain, 0, () => flatY + 3.7, 0);
         const rb = ch.roofPos.length / 3;
         for (let i = 0; i < rout.pos.length; i += 3) {
           ch.roofPos.push(rout.pos[i], rout.pos[i + 1], rout.pos[i + 2]);
@@ -272,14 +393,14 @@ export function buildPlatforms(city, terrain) {
           for (const side of [-1, 1]) {
             const off = side * (w / 2 + 0.25);
             ch.beams.push({
-              ax: ax + nx * off, ay: terrain.heightAt(ax, az) + h + 2.95, az: az + nz * off,
-              bx: bx + nx * off, by: terrain.heightAt(bx, bz) + h + 2.95, bz: bz + nz * off,
+              ax: ax + nx * off, ay: flatY + 3.6, az: az + nz * off,
+              bx: bx + nx * off, by: flatY + 3.6, bz: bz + nz * off,
               r: 0.09,
             });
           }
           ch.lights.push({
-            ax, ay: terrain.heightAt(ax, az) + h + 2.86, az,
-            bx, by: terrain.heightAt(bx, bz) + h + 2.86, bz, r: 0.035,
+            ax, ay: flatY + 3.51, az,
+            bx, by: flatY + 3.51, bz, r: 0.035,
           });
         }
       }
@@ -297,10 +418,13 @@ export function buildPlatforms(city, terrain) {
     for (const pt of contour) { cx += pt.x; cz += pt.y; }
     cx /= contour.length; cz /= contour.length;
     const ch = chunkFor(cx, cz);
+    const hs2 = contour.map((pt) => terrain.heightAt(pt.x, pt.y)).sort((a, b) => a - b);
+    const flatY = hs2[Math.floor(hs2.length / 2)] + h;
+    addCollision(ring, flatY);
     const base = ch.pos.length / 3;
     const shade = 0.93 + hash01(count * 2.7) * 0.1;
     for (const pt of contour) {
-      const y = terrain.heightAt(pt.x, pt.y) + h;
+      const y = flatY;
       ch.pos.push(pt.x, y, pt.y);
       ch.uv.push(pt.x / 2, pt.y / 2);
       ch.col.push(c.r * shade, c.g * shade, c.b * shade);
@@ -309,7 +433,7 @@ export function buildPlatforms(city, terrain) {
     // Platform edge curb.
     for (let i = 0; i < contour.length; i++) {
       const a = contour[i], b = contour[(i + 1) % contour.length];
-      const ay = terrain.heightAt(a.x, a.y) + h, by = terrain.heightAt(b.x, b.y) + h;
+      const ay = flatY, by = flatY;
       const ay0 = terrain.heightAt(a.x, a.y) + 0.02, by0 = terrain.heightAt(b.x, b.y) + 0.02;
       const o = ch.pos.length / 3;
       ch.pos.push(a.x, ay, a.y, b.x, by, b.y, b.x, by0, b.y, a.x, ay0, a.y);
@@ -320,9 +444,7 @@ export function buildPlatforms(city, terrain) {
 
     if (covered) {
       // Flat canopy at median platform height (slope-proof).
-      const heights = contour.map((pt) => terrain.heightAt(pt.x, pt.y)).sort((a, b) => a - b);
-      const medY = heights[Math.floor(heights.length / 2)];
-      const roofY = medY + h + 3.05;
+      const roofY = flatY + 3.7;
       const expanded = addRoofSlab(ch, contour, roofY, 0.25);
       if (expanded) {
         // Fascia beam around the roof edge.
@@ -331,10 +453,10 @@ export function buildPlatforms(city, terrain) {
           ch.beams.push({ ax: a.x, ay: roofY - 0.08, az: a.y, bx: b.x, by: roofY - 0.08, bz: b.y, r: 0.09 });
         }
       }
-      addPolygonCanopy(ch, contour, ring, h, roofY);
+      addPolygonCanopy(ch, contour, ring, flatY, roofY);
     } else if (p.train) {
       // Uncovered train platform still gets benches + a sign post.
-      const baseY = terrain.heightAt(cx, cz) + h;
+      const baseY = flatY;
       ch.benches.push({ x: cx, y: baseY, z: cz, rot: hash01(count * 7.7) * Math.PI });
       ch.signs.push({ x: cx, y: baseY + 2.0, z: cz, rot: 0, hanging: false });
       ch.posts.push({ x: cx, y: baseY, z: cz, h: 2.3 });
@@ -343,8 +465,9 @@ export function buildPlatforms(city, terrain) {
   }
   if (!count) return null;
 
+  const platTex = platformTexture();
   const surfaceMat = new THREE.MeshStandardMaterial({
-    color: 0xd0ccc4, vertexColors: true, roughness: 0.95, metalness: 0.0,
+    map: platTex, color: 0xffffff, vertexColors: true, roughness: 0.95, metalness: 0.0,
     side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
   });
   const roofMat = new THREE.MeshStandardMaterial({
@@ -1353,5 +1476,83 @@ export async function buildTrafficSignals(city, terrain) {
   }
 
   group.userData.count = items.length;
+  return group;
+}
+
+
+// Railway catenary: masts with cantilever arms beside electrified
+// tracks, contact + messenger wires along the line. Masts alternate
+// sides per span like the real thing; portals would need track
+// grouping, cantilevers read just as well at this scale.
+export function buildCatenary(city, terrain, deckEdgeAt = null) {
+  const rails = (city.rails || []).filter((r) => r.el && !r.tu && r.p?.length >= 4);
+  if (!rails.length) return null;
+  const group = makeLodGroup("catenary");
+  const segs = [];
+  const wires = [];
+  for (const r of rails) {
+    const p = r.p;
+    let acc = 0, nextMast = 20, span = 0;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
+      const len = Math.hypot(bx - ax, bz - az);
+      if (len < 0.1) continue;
+      const ux = (bx - ax) / len, uz = (bz - az) / len;
+      const nx = -uz, nz = ux;
+      const yA = terrain.heightAt(ax, az), yB = terrain.heightAt(bx, bz);
+      // Wires must not pass through a bridge deck crossing overhead:
+      // subdivide and drop sub-segments under a deck (real catenary
+      // attaches to the bridge soffit there).
+      const underDeck = (x, z, railY) => {
+        if (!deckEdgeAt) return false;
+        const d = deckEdgeAt(x, z);
+        return d && d.edge < 0.5 && d.y > railY + 2.5 && d.y < railY + 10;
+      };
+      const sub = Math.max(1, Math.ceil(len / 4));
+      for (let q = 0; q < sub; q++) {
+        const t0 = q / sub, t1 = (q + 1) / sub;
+        const mx = ax + (bx - ax) * (t0 + t1) / 2, mz = az + (bz - az) * (t0 + t1) / 2;
+        if (underDeck(mx, mz, (yA + yB) / 2)) continue;
+        const sx = ax + (bx - ax) * t0, sz = az + (bz - az) * t0;
+        const ex = ax + (bx - ax) * t1, ez = az + (bz - az) * t1;
+        const sy = yA + (yB - yA) * t0, ey = yA + (yB - yA) * t1;
+        wires.push({ ax: sx, ay: sy + 6.2, az: sz, bx: ex, by: ey + 6.2, bz: ez, r: 0.02 });
+        wires.push({ ax: sx, ay: sy + 7.4, az: sz, bx: ex, by: ey + 7.4, bz: ez, r: 0.015 });
+      }
+      while (nextMast <= acc + len) {
+        const t = nextMast - acc;
+        const mx = ax + ux * t, mz = az + uz * t;
+        const side = span % 2 ? 1 : -1;
+        const px = mx + nx * side * 3.1, pz = mz + nz * side * 3.1;
+        const py = terrain.heightAt(px, pz);
+        if (deckEdgeAt) {
+          const d = deckEdgeAt(px, pz);
+          if (d && d.edge < 0.5 && d.y > py + 2.5 && d.y < py + 11) { nextMast += 52; span++; continue; }
+        }
+        const topY = py + 7.6;
+        segs.push({ ax: px, ay: py - 0.2, az: pz, bx: px, by: topY, bz: pz, r: 0.09 });
+        // cantilever: horizontal tube to over the track + diagonal brace + dropper
+        segs.push({ ax: px, ay: topY - 0.15, az: pz, bx: mx, by: topY - 0.15, bz: mz, r: 0.045 });
+        segs.push({ ax: px, ay: topY - 1.5, az: pz, bx: mx + nx * side * 0.7, by: topY - 0.15, bz: mz + nz * side * 0.7, r: 0.03 });
+        segs.push({ ax: mx, ay: topY - 0.15, az: mz, bx: mx, by: terrain.heightAt(mx, mz) + 6.2, bz: mz, r: 0.025 });
+        nextMast += 52;
+        span++;
+      }
+      acc += len;
+    }
+  }
+  if (!segs.length) return null;
+  const steel = new THREE.MeshStandardMaterial({ color: 0x7d8287, roughness: 0.5, metalness: 0.6 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x2c2e30, roughness: 0.6, metalness: 0.4 });
+  const mastMesh = makeSegmentMesh(segs, steel, 6, true);
+  const wireMesh = makeSegmentMesh(wires, dark, 4, false);
+  const far = new THREE.Group(); far.add(mastMesh);
+  const near = new THREE.Group(); near.add(wireMesh);
+  // single chunk at origin would cull wrong; use world-spanning chunk
+  group.userData.addChunk(0, 0, [
+    { dist: 100000, object: far },
+    { dist: LOD.structure, object: near },
+  ]);
+  group.userData.count = segs.length;
   return group;
 }

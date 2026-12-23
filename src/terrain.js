@@ -661,11 +661,47 @@ export async function buildTerrainMesh(terrain, colors, pave = null, farm = null
       mesh.receiveShadow = true;
       mesh.name = `terrain-${cx}-${cz}`;
       mesh.userData.terrainChunk = { x: cx, z: cz, indices: counts[ci] };
+      // Coarse LOD index: stride-4 grid over this chunk (~1/16 the
+      // triangles). Road-refined fine cells are dropped at range,
+      // where they are sub-pixel anyway.
+      {
+        const stride = 4;
+        const i0 = cx * CHUNK_CELLS, i1 = Math.min(nx - 1, (cx + 1) * CHUNK_CELLS);
+        const j0 = cz * CHUNK_CELLS, j1 = Math.min(nz - 1, (cz + 1) * CHUNK_CELLS);
+        const coarse = [];
+        for (let j = j0; j < j1; j += stride) {
+          const jj = Math.min(j + stride, j1);
+          for (let i = i0; i < i1; i += stride) {
+            const ii = Math.min(i + stride, i1);
+            const a = j * nx + i, b = j * nx + ii, c2 = jj * nx + i, d = jj * nx + ii;
+            coarse.push(a, c2, b, b, c2, d);
+          }
+        }
+        mesh.userData.fullIndex = chunkGeo.getIndex();
+        mesh.userData.coarseIndex = new THREE.BufferAttribute(new Uint32Array(coarse), 1);
+        mesh.userData.center = center;
+        mesh.userData.coarse = false;
+      }
       group.add(mesh);
       nonEmptyChunks++;
     }
   }
 
+  // Distance LOD: chunks whose centre is >1.8 km away swap to the
+  // coarse index (hysteresis 200 m). Most of the 3.9M terrain tris
+  // live in distant chunks; this cuts them by ~16x at range.
+  group.userData.update = (camPos) => {
+    for (const mesh of group.children) {
+      const c = mesh.userData.center;
+      if (!c) continue;
+      const d = Math.hypot(c.x - camPos.x, c.z - camPos.z);
+      const wantCoarse = mesh.userData.coarse ? d > 1600 : d > 1800;
+      if (wantCoarse !== mesh.userData.coarse) {
+        mesh.userData.coarse = wantCoarse;
+        mesh.geometry.setIndex(wantCoarse ? mesh.userData.coarseIndex : mesh.userData.fullIndex);
+      }
+    }
+  };
   group.userData.chunkCount = nonEmptyChunks;
   group.userData.chunkCells = CHUNK_CELLS;
   group.userData.vertexCount = posAttr.count;

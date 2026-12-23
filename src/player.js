@@ -65,6 +65,8 @@ export class Player {
     this._baseFov = camera.fov;
     this.camY = this.pos.y + EYE; // smoothed eye height, see update()
     this.lookSens = LOOK_SENS;
+    this.zoom = 0; // binocular zoom 0..1 (hold Z)
+    this._zoomEl = null;
     this.onAction = null;
     this.onLockChange = null;
 
@@ -135,8 +137,9 @@ export class Player {
   }
 
   look(dx, dy) {
-    this.yaw -= dx * this.lookSens;
-    this.pitch -= dy * this.lookSens;
+    const sens = this.lookSens / (1 + this.zoom * 3.2);
+    this.yaw -= dx * sens;
+    this.pitch -= dy * sens;
     if (this.pitch > PITCH_LIMIT) this.pitch = PITCH_LIMIT;
     else if (this.pitch < -PITCH_LIMIT) this.pitch = -PITCH_LIMIT;
   }
@@ -277,6 +280,25 @@ export class Player {
 
   update(dt) {
     if (dt <= 0) return;
+    // Binoculars: hold Z to zoom (circular vignette), release to return.
+    const zoomTarget = this.keys.has("KeyZ") ? 1 : 0;
+    this.zoom += (zoomTarget - this.zoom) * (1 - Math.exp(-dt * 7));
+    if (this.zoom < 0.001) this.zoom = 0;
+    if (typeof document !== "undefined") {
+      if (!this._zoomEl) {
+        const el = document.createElement("div");
+        el.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:40;opacity:0;" +
+          "background:radial-gradient(circle at 50% 50%, transparent 34vmin, rgba(0,0,0,0.92) 38vmin);";
+        document.body.appendChild(el);
+        this._zoomEl = el;
+      }
+      this._zoomEl.style.opacity = String(Math.min(1, this.zoom * 1.4));
+    }
+    if (this.fly && this.zoom > 0) {
+      const fovTarget = this._baseFov / (1 + this.zoom * 3.2);
+      this.camera.fov += (fovTarget - this.camera.fov) * (1 - Math.exp(-dt * 7));
+      this.camera.updateProjectionMatrix();
+    }
     const k = this.keys;
     const f = (k.has("KeyW") || k.has("ArrowUp") ? 1 : 0) - (k.has("KeyS") || k.has("ArrowDown") ? 1 : 0);
     const s = (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0) - (k.has("KeyA") || k.has("ArrowLeft") ? 1 : 0);
@@ -442,7 +464,7 @@ export class Player {
         (1 - Math.exp(-dt * 8));
       // crouch lowers the eye; sprint widens FOV a touch
       this._eyeH += ((crouch ? 1.18 : EYE) - this._eyeH) * (1 - Math.exp(-dt * 12));
-      const fovTarget = this._baseFov + (sprinting && this.speed > WALK_SPEED * 1.4 ? 6 : 0);
+      const fovTarget = (this._baseFov + (sprinting && this.speed > WALK_SPEED * 1.4 ? 6 : 0)) / (1 + this.zoom * 3.2);
       if (Math.abs(this.camera.fov - fovTarget) > 0.02) {
         this.camera.fov += (fovTarget - this.camera.fov) * (1 - Math.exp(-dt * 6));
         this.camera.updateProjectionMatrix();

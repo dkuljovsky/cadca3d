@@ -31,7 +31,7 @@ export const TRACK_GRADES = { grade1: 1, grade2: 2, grade3: 3, grade4: 4, grade5
 // OSM surface -> rendered road surface: 0 asphalt/paved, 1 cobblestone/setts,
 // 2 gravel/compacted, 3 dirt/earth/grass. Unknown or untagged roads are 0.
 export const SURFACE_CODES = {
-  asphalt: 0, paved: 0, chipseal: 0, concrete: 0, concrete_lanes: 0, wood: 0,
+  asphalt: 0, paved: 0, chipseal: 0, concrete: 4, concrete_lanes: 4, wood: 0,
   cobblestone: 1, unhewn_cobblestone: 1, sett: 1, paving_stones: 1, stone: 1, bricks: 1,
   gravel: 2, fine_gravel: 2, compacted: 2, pebblestone: 2,
   dirt: 3, earth: 3, ground: 3, mud: 3, grass: 3, unpaved: 3,
@@ -202,8 +202,11 @@ export function roofInfo(tags) {
 
 // Bridge layer (≥ 1) when the way is a bridge, 0 otherwise.
 export function bridgeLayer(t) {
-  if (!t.bridge || t.bridge === "no") return 0;
   const l = parseFloat(t.layer);
+  // layer>=2 without bridge=yes is still a bridge (footbridges over
+  // station tracks are often tagged layer=2 only); layer=1 alone can
+  // be an embankment, so it still needs the bridge tag.
+  if ((!t.bridge || t.bridge === "no") && !(Number.isFinite(l) && l >= 2)) return 0;
   return Number.isFinite(l) && l > 0 ? Math.min(3, l) : 1;
 }
 

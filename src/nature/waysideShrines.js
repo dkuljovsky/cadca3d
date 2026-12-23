@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { makeLodGroup, chunkItems } from "./lod.js";
-import { getRoadOrienter } from "./transport.js";
+import { getRoadOrienter, roadsidePoint } from "./transport.js";
 import { createTimeSlicer } from "../coop.js";
 import { hash01 } from "../geo.js";
 
@@ -72,6 +72,7 @@ export async function buildWaysideShrines(city, terrain) {
   if (!items.length) return null;
   const slice = createTimeSlicer();
   const orient = await getRoadOrienter(city, true, slice);
+  const roadOrient = await getRoadOrienter(city, false, slice);
   const group = makeLodGroup("wayside-shrines");
 
   const wallMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 });
@@ -121,7 +122,8 @@ export async function buildWaysideShrines(city, terrain) {
       const rot = Number.isFinite(dir) && it.dir != null
         ? Math.PI - (dir * Math.PI) / 180
         : orient(it.x, it.z, { maxDist: 50, seed }).rot;
-      const place = { x: it.x, y: terrain.heightAt(it.x, it.z) - 0.05, z: it.z, rot };
+      const rp = roadsidePoint(roadOrient(it.x, it.z, { maxDist: 25, seed }), it.x, it.z, 0.95);
+      const place = { x: rp.x, y: terrain.heightAt(rp.x, rp.z) - 0.05, z: rp.z, rot };
       const P = (name, ox, oy, oz, opts) => addPart(parts, name, place, ox, oy, oz, opts);
 
       // stepped base + front step

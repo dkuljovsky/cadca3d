@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { makeLodGroup, chunkItems } from "./lod.js";
-import { getRoadOrienter } from "./transport.js";
+import { getRoadOrienter, roadsidePoint } from "./transport.js";
 import { createTimeSlicer } from "../coop.js";
 import { hash01 } from "../geo.js";
 
@@ -82,11 +82,84 @@ function mapTexture() {
 
 const NEAR_PARTS = new Set(["label", "slot", "mapFace", "finger"]);
 
+function signTexture(kind) {
+  if (typeof document === "undefined") return null;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, 128, 128);
+  const tri = (flip) => {
+    g.beginPath();
+    if (flip) { g.moveTo(8, 22); g.lineTo(120, 22); g.lineTo(64, 116); }
+    else { g.moveTo(64, 10); g.lineTo(120, 112); g.lineTo(8, 112); }
+    g.closePath();
+  };
+  if (kind === "stop") {
+    g.fillStyle = "#c1272d";
+    g.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      const x = 64 + Math.cos(a) * 58, y = 64 + Math.sin(a) * 58;
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.closePath(); g.fill();
+    g.strokeStyle = "#fff"; g.lineWidth = 4; g.stroke();
+    g.fillStyle = "#fff"; g.font = "bold 30px sans-serif";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText("STOP", 64, 66);
+  } else if (kind === "giveway") {
+    tri(true); g.fillStyle = "#fff"; g.fill();
+    g.strokeStyle = "#c1272d"; g.lineWidth = 13; g.stroke();
+  } else if (kind === "warning") {
+    tri(false); g.fillStyle = "#fff"; g.fill();
+    g.strokeStyle = "#c1272d"; g.lineWidth = 12; g.stroke();
+    g.fillStyle = "#111"; g.font = "bold 52px sans-serif";
+    g.textAlign = "center"; g.fillText("!", 64, 100);
+  } else if (kind === "noentry") {
+    g.fillStyle = "#c1272d";
+    g.beginPath(); g.arc(64, 64, 58, 0, 7); g.fill();
+    g.fillStyle = "#fff"; g.fillRect(22, 54, 84, 20);
+  } else if (kind === "priority") {
+    g.save(); g.translate(64, 64); g.rotate(Math.PI / 4);
+    g.fillStyle = "#fff"; g.fillRect(-46, -46, 92, 92);
+    g.fillStyle = "#f2c618"; g.fillRect(-32, -32, 64, 64);
+    g.restore();
+  } else if (kind === "crossing") {
+    g.fillStyle = "#1c4e89"; g.fillRect(6, 6, 116, 116);
+    tri(false); g.fillStyle = "#fff"; g.fill();
+    g.fillStyle = "#111";
+    g.beginPath(); g.arc(64, 52, 7, 0, 7); g.fill();
+    g.fillRect(59, 58, 10, 26);
+    g.save(); g.translate(64, 84); g.rotate(0.5); g.fillRect(-3, 0, 6, 24); g.restore();
+    g.save(); g.translate(64, 84); g.rotate(-0.5); g.fillRect(-3, 0, 6, 24); g.restore();
+  } else { // generic prohibition/mandatory circle
+    g.fillStyle = "#fff";
+    g.beginPath(); g.arc(64, 64, 56, 0, 7); g.fill();
+    g.strokeStyle = "#c1272d"; g.lineWidth = 13; g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function signKind(code) {
+  const c = String(code || "").toLowerCase();
+  if (c.includes("stop") || c.endsWith(":302") || c === "302") return "stop";
+  if (c.includes("give_way") || c.includes("giveway") || c.endsWith(":301")) return "giveway";
+  if (c.includes("no_entry") || c.endsWith(":203")) return "noentry";
+  if (c.includes("priority") || c.endsWith(":303")) return "priority";
+  if (c.includes("crossing") || c.endsWith(":325") || c.endsWith(":326")) return "crossing";
+  if (/:(1\d\d)$/.test(c) || c.includes("warning")) return "warning";
+  return "generic";
+}
+
 export async function buildSmallFurniture(city, terrain) {
   const items = city.furniture || [];
   if (!items.length) return null;
   const slice = createTimeSlicer();
   const orient = await getRoadOrienter(city, true, slice);
+  const roadOrient = await getRoadOrienter(city, false, slice); // carriageways only, for push-out
   const group = makeLodGroup("street-furniture");
 
   const woodMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
@@ -128,6 +201,12 @@ export async function buildSmallFurniture(city, terrain) {
     atmBody: { geo: boxGeo, mat: metalMat },
     atmScreen: { geo: boxGeo, mat: screenMat, shadow: false },
     atmLight: { geo: boxGeo, mat: cardLightMat, shadow: false },
+    ...Object.fromEntries(["stop","giveway","warning","noentry","priority","crossing","generic"].map((k) => [
+      "sign_" + k,
+      { geo: new THREE.PlaneGeometry(0.72, 0.72),
+        mat: new THREE.MeshStandardMaterial({ map: signTexture(k), transparent: true,
+          alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.55 }), shadow: false },
+    ])),
   };
 
   for (const chunk of chunkItems(items, (it) => it).values()) {
@@ -141,7 +220,15 @@ export async function buildSmallFurniture(city, terrain) {
       const rot = Number.isFinite(dir) && it.dir != null
         ? Math.PI - (dir * Math.PI) / 180
         : orient(it.x, it.z, { maxDist: 40, seed }).rot;
-      const place = { x: it.x, y: terrain.heightAt(it.x, it.z), z: it.z, rot };
+      // Mapped in a carriageway? Push to the roadside, clearance by
+      // footprint depth (bike rows and benches are the deep ones).
+      const clearance = it.k === "bicycle_parking" ? 0.8
+        : it.k === "bench" || it.k === "atm" ? 0.6
+        : it.k === "sign" || (it.k === "info" && it.t === "guidepost") ? 0.75
+        : it.k === "info" ? 0.55
+        : 0.45;
+      const rp = roadsidePoint(roadOrient(it.x, it.z, { maxDist: 25, seed }), it.x, it.z, clearance);
+      const place = { x: rp.x, y: terrain.heightAt(rp.x, rp.z), z: rp.z, rot };
       const P = (name, ox, oy, oz, opts) => addPart(parts, name, place, ox, oy, oz, opts);
 
       if (it.k === "bench") {
@@ -213,14 +300,29 @@ export async function buildSmallFurniture(city, terrain) {
         P("slot", 0, 0.98, 0.285, { sx: 0.4, sy: 0.035, sz: 0.02 }); // cash slot
         P("frame", 0, 0.88, 0.3, { sx: 0.56, sy: 0.05, sz: 0.14, color: 0x8a8e94 }); // shelf
         P("frame", 0, 0.04, 0, { sx: 0.8, sy: 0.08, sz: 0.62, color: 0x55595e }); // plinth
+      } else if (it.k === "sign") {
+        // road sign: grey pole, face toward approaching traffic
+        P("binBody", 0, 0, 0, { sx: 0.09, sy: 2.5, sz: 0.09, color: 0x8a8d90 });
+        P("sign_" + signKind(it.t), 0, 2.25, 0.03, {});
       } else if (it.k === "info") {
         if (it.t === "guidepost") {
-          P("frame", 0, 0.95, 0, { sx: 0.09, sy: 1.9, sz: 0.09, color: wood });
-          const fingers = 2 + Math.floor(h1 * 3);
+          // Slovak KST guidepost: tall yellow round pole, white arrow
+          // boards at the top with trail-colour tips.
+          P("binBody", 0, 0, 0, { sx: 0.14, sy: 2.7, sz: 0.14, color: 0xf2c618 });
+          P("binDome", 0, 2.7, 0, { sx: 0.15, sy: 0.09, sz: 0.15, color: 0xf2c618 });
+          const tips = [0xd23b3b, 0x2b6cb0, 0x2e8b57, 0xf2c618];
+          const fingers = 3 + Math.floor(h1 * 3);
           for (let i = 0; i < fingers; i++) {
-            const yaw = (hash01(seed + i * 3) - 0.5) * 2.4;
-            P("finger", Math.sin(yaw) * 0.34, 1.78 - i * 0.22, Math.cos(yaw) * 0.34,
-              { sx: 0.72, sy: 0.13, sz: 0.035, yaw: yaw + Math.PI / 2, color: wood });
+            const yaw = (hash01(seed + i * 3) - 0.5) * 2.6;
+            const y = 2.52 - i * 0.24;
+            const dirx = Math.sin(yaw), dirz = Math.cos(yaw);
+            // white board
+            P("finger", dirx * 0.42, y, dirz * 0.42,
+              { sx: 0.84, sy: 0.19, sz: 0.03, yaw: yaw + Math.PI / 2, color: 0xf4f2ea });
+            // coloured arrow tip (rotated square)
+            P("finger", dirx * 0.88, y, dirz * 0.88,
+              { sx: 0.135, sy: 0.135, sz: 0.032, yaw: yaw + Math.PI / 2, roll: Math.PI / 4,
+                color: tips[Math.floor(hash01(seed + i * 7) * 4) % 4] });
           }
         } else {
           // board on two posts with a little gable roof, map on both faces

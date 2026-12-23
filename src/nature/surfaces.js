@@ -137,15 +137,24 @@ export async function buildSurfaces(city, terrain, anisotropy = 8) {
   }
 
   if (city.paved && city.paved.length) {
-    // pedestrian squares are highway=pedestrian area=yes: same sett paving
-    // as the pedestrian ribbons
-    await surfaceMesh(
-      city.paved, terrain, 0.2,
-      (x, z) => [x / 3, z / 3],
-      surfMat(makePathTexture(anisotropy, "cobble"), makePathBump(anisotropy, "cobble")),
-      "plazas",
-      { lodGroup: group, dist: LOD.paved }
-    );
+    // Plazas by surface tag: sett/cobble default, gravel, dirt, asphalt.
+    const bySf = new Map();
+    for (const item of city.paved) {
+      const sf = item.sf || 0;
+      if (!bySf.has(sf)) bySf.set(sf, []);
+      bySf.get(sf).push(item);
+    }
+    const variant = { 0: "cobble", 1: "cobble", 2: "gravel", 3: "dirt", 4: "default" };
+    for (const [sf, items] of bySf) {
+      const v = variant[sf] || "cobble";
+      await surfaceMesh(
+        items, terrain, 0.2,
+        (x, z) => [x / 3, z / 3],
+        surfMat(makePathTexture(anisotropy, v), makePathBump(anisotropy, v)),
+        "plazas",
+        { lodGroup: group, dist: LOD.paved }
+      );
+    }
   }
 
   return group.children.length ? group : null;

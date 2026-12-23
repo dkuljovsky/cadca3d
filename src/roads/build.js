@@ -520,9 +520,17 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
                 ? 0
                 : 1;
     const out = isPath
-      ? cls.name === "pedestrian"
-        ? pathCobble
-        : trackGrade === 2
+      ? surface === 4
+        ? paths
+        : surface === 1
+          ? pathCobble
+        : surface === 2
+          ? pathGravel
+          : surface === 3
+            ? pathDirt
+            : cls.name === "pedestrian"
+              ? pathCobble
+              : trackGrade === 2
           ? pathGravel
           : trackGrade === 5
             ? pathSoft
@@ -533,9 +541,15 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         ? serviceBucket(marking)
         : roadBucket(surface, marking);
     const skirtOut = isPath
-      ? cls.name === "pedestrian"
+      ? surface === 1
         ? skirtPathCobble
-        : trackGrade === 2
+        : surface === 2
+          ? skirtPathGravel
+          : surface === 3
+            ? skirtPathDirt
+            : cls.name === "pedestrian"
+              ? skirtPathCobble
+              : trackGrade === 2
           ? skirtPathGravel
           : trackGrade === 5
             ? skirtPathSoft
@@ -879,7 +893,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     let map, bumpMap;
     if (b.surface === 1) {
       ({ map, bumpMap } = makeCobbleMaps(anisotropy));
-    } else if (b.surface >= 2) {
+    } else if (b.surface === 2 || b.surface === 3) {
       ({ map, bumpMap } = makeUnpavedRoadMaps(anisotropy));
     } else {
       map = makeRoadTexture(anisotropy, {

@@ -708,7 +708,7 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
       continue;
     }
     const plateau = sorted[Math.floor(sorted.length * 0.9)];
-    const ramp = Math.min(18, L * 0.3);
+    const ramp = Math.min(9, L * 0.22);
     for (let k = 0; k < m; k++) {
       if (anchored[ids[k]]) continue;
       const dEnd = Math.min(sArr[k], L - sArr[k]);

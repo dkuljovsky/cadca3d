@@ -530,7 +530,7 @@ export function buildOsmLayers(elements) {
         : t.barrier === "hedge"
           ? 1.4
           : t.barrier === "retaining_wall"
-            ? 1.2
+            ? 2.2
             : t.barrier === "wall" || t.barrier === "city_wall"
               ? 1.8
               : t.barrier === "handrail" || t.barrier === "guard_rail"
@@ -538,7 +538,7 @@ export function buildOsmLayers(elements) {
                 : t.barrier === "ditch"
                   ? 0.4
                   : 1.5;
-      const h = Math.max(0.4, Math.min(isNoise ? 8 : 4, parseLen(t.height) || defH));
+      const h = Math.max(0.4, Math.min(isNoise ? 8 : t.barrier === "retaining_wall" ? 6 : 4, parseLen(t.height) || defH));
       const layer = parseInt(t.layer, 10) || 0;
       addLines(el, fences, {
         h: Math.round(h * 10) / 10,
@@ -547,6 +547,7 @@ export function buildOsmLayers(elements) {
         // one on the ground beside/under it does not. This is what tells
         // the runtime which level to build it at.
         ...(layer !== 0 || t.bridge === "yes" ? { l: Math.max(1, layer) } : {}),
+        ...(t.material ? { m: String(t.material).slice(0, 24) } : {}),
       });
       continue;
     }
@@ -570,7 +571,8 @@ export function buildOsmLayers(elements) {
         if (ring) {
           const simp = simplifyFlat(ring, 0.6);
           if (simp.length >= 8 && Math.abs(ringArea(simp)) > 25) {
-            paved.push(simp.map((v) => Math.round(v * 10) / 10));
+            paved.push({ p: simp.map((v) => Math.round(v * 10) / 10),
+              sf: SURFACE_CODES[(t.surface || "").toLowerCase()] || 0 });
           }
         }
         continue;
@@ -611,6 +613,7 @@ export function buildOsmLayers(elements) {
       const tu = t.tunnel && t.tunnel !== "no" ? 1 : 0;
       const extra = { b };
       if (tu) extra.tu = 1;
+      if (t.electrified && t.electrified !== "no") extra.el = 1;
       addLines(el, rails, extra);
       continue;
     }

@@ -242,13 +242,13 @@ function buildRoadLayers() {
       const oil = Math.exp(-Math.pow((u - 0.5) / 0.045, 2)) * 0.6;
       const edge = Math.max(0, Math.abs(u - 0.5) - 0.42) / 0.08;
       // soft warm mid-grey asphalt (the old value was near-black and harsh)
-      let v = 98 + (g - 0.5) * 42 + tr * 4 - oil * 6 + edge * 6;
+      let v = 112 + (g - 0.5) * 30 + tr * 4 - oil * 6 + edge * 6;
       const o = k * 4;
       cImg.data[o] = v * 1.025;
       cImg.data[o + 1] = v * 1.0;
       cImg.data[o + 2] = v * 0.975; // faint warm tint
       cImg.data[o + 3] = 255;
-      const vp = 98 + (g - 0.5) * 42;
+      const vp = 112 + (g - 0.5) * 30;
       pImg.data[o] = vp * 1.025;
       pImg.data[o + 1] = vp;
       pImg.data[o + 2] = vp * 0.975;
@@ -267,7 +267,7 @@ function buildRoadLayers() {
       }
     }
   };
-  for (let i = 0; i < 6; i++) patch(rnd() * W * 0.7, rnd() * H, 60 + rnd() * 200, 40 + rnd() * 160, 0.05 + rnd() * 0.05, rnd() < 0.7);
+  for (let i = 0; i < 4; i++) patch(rnd() * W * 0.7, rnd() * H, 60 + rnd() * 200, 40 + rnd() * 160, 0.03 + rnd() * 0.03, rnd() < 0.7);
 
   // --- cracks (drawn on both canvases)
   const [bc, bx] = makeCanvas(W, H);
@@ -296,8 +296,8 @@ function buildRoadLayers() {
         ctx.stroke();
       }
   };
-  strokeCracks(cx, "rgba(30,28,26,0.30)", 1.4);
-  strokeCracks(pcx, "rgba(30,28,26,0.30)", 1.4);
+  strokeCracks(cx, "rgba(30,28,26,0.18)", 1.2);
+  strokeCracks(pcx, "rgba(30,28,26,0.18)", 1.2);
 
   // --- bump canvas: grain + cracks cut in
   const bImg = bx.createImageData(W, H);
@@ -404,24 +404,24 @@ function buildCobbleMaps() {
   const rnd = mulberry(5501);
   const [c, ctx] = makeCanvas(W, H);
   const [bc, bctx] = makeCanvas(W, H);
-  ctx.fillStyle = "#55514a"; // mortar
+  ctx.fillStyle = "#3f4245"; // joints
   ctx.fillRect(0, 0, W, H);
   bctx.fillStyle = "#3a3a3a";
   bctx.fillRect(0, 0, W, H);
-  const SW = 16, SH = 16; // divides W and H exactly, so the pattern tiles
+  const SW = 32, SH = 16; // rectangular setts 2:1, divides W and H exactly
   const stone = (x, y, w, h) => {
-    const v = 0.72 + rnd() * 0.4;
-    const warm = (rnd() - 0.5) * 0.12;
-    ctx.fillStyle = `rgb(${Math.min(255, (126 * v * (1 + warm)) | 0)},${(120 * v) | 0},${Math.min(255, (108 * v * (1 - warm)) | 0)})`;
+    const v = 0.82 + rnd() * 0.3;
+    const grey = Math.min(255, 118 * v);
+    ctx.fillStyle = `rgb(${grey | 0},${(grey * 1.02) | 0},${(grey * 1.05) | 0})`;
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 3.5);
+    ctx.roundRect(x, y, w, h, 2);
     ctx.fill();
     ctx.fillStyle = "rgba(255,255,255,0.10)"; // worn top edge
     ctx.fillRect(x + 2, y + 1.5, Math.max(2, w - 4), 1.5);
     const bv = (170 + rnd() * 60) | 0;
     bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
     bctx.beginPath();
-    bctx.roundRect(x, y, w, h, 3.5);
+    bctx.roundRect(x, y, w, h, 2);
     bctx.fill();
   };
   for (let row = 0; row < H / SH; row++) {
@@ -541,41 +541,37 @@ const pathTexCache = new Map();
 function buildPathMaps(variant = "default") {
   const S = 192;
   if (variant === "cobble") {
-    // square sett paving for pedestrian ways: a 12 x 12 grid of stones with
-    // mortar joints, bevelled edges and a matching bump map (tiles exactly)
+    // Grey rectangular setts in running bond (like Slovak sett streets):
+    // 2:1 blocks, half-offset rows, thin dark joints, subtle tone spread.
     const rnd = mulberry(3377);
     const [c, ctx] = makeCanvas(S, S);
     const [bc, bctx] = makeCanvas(S, S);
-    ctx.fillStyle = "#6a655d"; // mortar
+    ctx.fillStyle = "#3f4245"; // joints
     ctx.fillRect(0, 0, S, S);
-    bctx.fillStyle = "#464646";
+    bctx.fillStyle = "#3a3a3a";
     bctx.fillRect(0, 0, S, S);
-    const N = 12;
-    const st = S / N;
-    for (let j = 0; j < N; j++) {
-      for (let i = 0; i < N; i++) {
-        const x = i * st + 0.8, y = j * st + 0.8;
-        const w = st - 1.8 - rnd() * 1.2, h = st - 1.8 - rnd() * 1.2;
-        const v = 0.78 + rnd() * 0.32;
-        const warm = (rnd() - 0.5) * 0.08;
-        ctx.fillStyle = `rgb(${Math.min(255, (156 * v * (1 + warm)) | 0)},${Math.min(255, (150 * v) | 0)},${Math.min(255, (138 * v * (1 - warm)) | 0)})`;
+    const rows = 12, cols = 6;
+    const bh = S / rows, bw = S / cols;
+    for (let j = 0; j < rows; j++) {
+      const off = (j % 2) * bw * 0.5;
+      for (let i = -1; i < cols + 1; i++) {
+        const x = i * bw + off + 1, y = j * bh + 1;
+        const w = bw - 2, h = bh - 2;
+        const v = 0.82 + rnd() * 0.3;
+        const grey = Math.min(255, 118 * v);
+        ctx.fillStyle = `rgb(${grey | 0},${(grey * 1.02) | 0},${(grey * 1.05) | 0})`;
         ctx.fillRect(x, y, w, h);
-        // bevel: lit top/left, shaded bottom/right
-        ctx.fillStyle = "rgba(255,255,255,0.14)";
-        ctx.fillRect(x, y, w, 1.2);
-        ctx.fillRect(x, y, 1.2, h);
-        ctx.fillStyle = "rgba(30,26,22,0.22)";
-        ctx.fillRect(x, y + h - 1.2, w, 1.2);
-        ctx.fillRect(x + w - 1.2, y, 1.2, h);
-        const bv = (150 + rnd() * 70) | 0;
+        ctx.fillStyle = "rgba(255,255,255,0.10)";
+        ctx.fillRect(x, y, w, 1.4);
+        ctx.fillStyle = "rgba(20,22,24,0.20)";
+        ctx.fillRect(x, y + h - 1.4, w, 1.4);
+        const bv = (140 + rnd() * 80) | 0;
         bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
         bctx.fillRect(x, y, w, h);
       }
     }
-    // moss and grime settling in the joints
-    wrapStain(ctx, S, S, rnd, 16, "rgba(84,92,64,A)", 6, 26, 0.1);
-    speckle(ctx, S, S, 8);
-    speckle(bctx, S, S, 10);
+    speckle(ctx, S, S, 7);
+    speckle(bctx, S, S, 9);
     return { map: c, bump: bc };
   }
   if (variant === "gravel" || variant === "dirt" || variant === "soft") {

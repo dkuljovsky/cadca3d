@@ -28,7 +28,7 @@ export async function buildForestCanopy(
   let polygonsDone = 0;
   let lastYield = performance.now();
 
-  const CELL = 10;
+  const CELL = 14; // 14 m cells: ~half the triangles of 10 m, invisible at 800 m+
   const CHUNK = 512;
 
   const chunks = new Map();
@@ -269,7 +269,9 @@ export async function buildForestCanopy(
   const mat = new THREE.MeshLambertMaterial({
     vertexColors: true,
     flatShading: true,
-    side: THREE.DoubleSide,
+    // Crown pyramids are only ever seen from above/outside at range;
+    // DoubleSide doubled fragment work for the underside.
+    side: THREE.FrontSide,
   });
 
   mat.onBeforeCompile = (shader) => {
