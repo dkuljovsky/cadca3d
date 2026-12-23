@@ -143,7 +143,7 @@ export class Car {
     this.wheelR = 0.32;
     this.gearRatios = [3.6, 2.2, 1.55, 1.15, 0.9];
     this.reverseRatio = 3.4;
-    this.maxBrake = 1.0; // x g at full pedal (limited by grip)
+    this.maxBrake = 1.35; // x g pedal demand (tyre grip limits the actual decel)
     this.vMax = 58; // m/s, electronic limiter (~210 km/h)
     this.tractionControl = 0.62; // share of rear grip the throttle may use
 
@@ -161,6 +161,8 @@ export class Car {
     this.shiftTimer = 0;
     this.throttle = 0;
     this.brakeLevel = 0;
+    this.brakeLatch = 0; // 1 = S braking from forward, -1 = W braking from reverse
+    this.stopHold = 0;
     this.vy = 0;
     this.airborne = false;
     this.slopePitch = 0; // plane through the wheels, nose-up positive
@@ -361,6 +363,9 @@ export class Car {
     this.gear = 0;
     this.rpm = this.idleRpm;
     this.shiftTimer = 0;
+    this.throttle = this.brakeLevel = 0;
+    this.brakeLatch = 0;
+    this.stopHold = 0;
     this.vy = 0;
     this.vyG = 0;
     this.airborne = false;
@@ -437,10 +442,27 @@ export class Car {
     let brake = inputs.brake ? 1 : 0;
     const hand = inputs.handbrake ? 1 : 0;
     let reverse = false;
+    // Pressing the opposite pedal while moving brakes all the way to a stop;
+    // only after a short hold at standstill does it engage the other direction.
+    // (Previously S switched straight into reverse at ~4 km/h, so the car never
+    // actually came to rest and lurched backwards instead.)
+    if (this.brakeLatch === 1 && thr >= 0) { this.brakeLatch = 0; this.stopHold = 0; }
+    if (this.brakeLatch === -1 && thr <= 0) { this.brakeLatch = 0; this.stopHold = 0; }
+    if (this.brakeLatch !== 0) {
+      if (Math.abs(this.u) > 0.08) this.stopHold = 0;
+      else {
+        this.stopHold += dt;
+        if (this.stopHold >= 0.3) { this.brakeLatch = 0; this.stopHold = 0; }
+      }
+    }
     if (thr < 0) {
-      if (this.u > 1.2) { brake = Math.max(brake, -thr); thr = 0; } // S while rolling forward = brake
+      if (this.brakeLatch === 1) { brake = Math.max(brake, -thr); thr = 0; }
+      else if (this.u > 0.5) { this.brakeLatch = 1; this.stopHold = 0; brake = Math.max(brake, -thr); thr = 0; }
       else { reverse = true; thr = -thr; }
-    } else if (thr > 0 && this.u < -1.2) { brake = Math.max(brake, thr); thr = 0; } // W while rolling backward
+    } else if (thr > 0) {
+      if (this.brakeLatch === -1) { brake = Math.max(brake, thr); thr = 0; }
+      else if (this.u < -0.5) { this.brakeLatch = -1; this.stopHold = 0; brake = Math.max(brake, thr); thr = 0; }
+    }
     this.throttle += (thr - this.throttle) * (1 - Math.exp(-dt * 12));
     this.brakeLevel += (brake - this.brakeLevel) * (1 - Math.exp(-dt * 16));
 
@@ -519,27 +541,25 @@ export class Car {
       const Nr = m * G - Nf;
       const availF = muF * Nf, availR = muR * Nr;
 
-      // ---- braking: front-biased, limited by grip. The sign is continuous so a
-      // stopped car cannot jitter around zero.
+      // ---- braking: brake force follows the dynamic axle loads (electronic
+      // brake distribution), biased a little further to the front so the rear
+      // never saturates first. Sign is continuous so a stopped car cannot
+      // jitter around zero.
       const sg = softSign(u, 0.4);
+      const frontShare = clamp(Nf / (m * G) + 0.04, 0.58, 0.82);
       const demand = c.brake * this.maxBrake * m * G;
-      const FbF = Math.min(0.66 * demand, availF * 0.98);
-      let FbR = Math.min(0.34 * demand, availR * 0.98);
-      if (c.hand > 0) FbR = Math.max(FbR, 0.55 * availR * c.hand);
+      const FbF = Math.min(frontShare * demand, availF * 0.98);
+      let FbR = Math.min((1 - frontShare) * demand, availR * 0.98);
+      if (c.hand > 0) FbR = Math.max(FbR, 0.8 * availR * c.hand);
       // drive split 40/60 front/rear: pure RWD saturated the rear axle's
-      // friction ellipse under power and the tail stepped out too easily
-      let FxF = -sg * FbF + 0.4 * Fd;
-      let FxR = 0.6 * Fd - sg * FbR;
-      // traction control: the throttle may only use part of each axle's grip
+      // friction ellipse under power and the tail stepped out too easily.
+      // Traction control caps only the drive component, never the brakes.
       const tcMaxF = this.tractionControl * availF;
       const tcMaxR = this.tractionControl * availR;
-      if (Fd > 0) {
-        if (FxF > tcMaxF) FxF = tcMaxF;
-        if (FxR > tcMaxR) FxR = tcMaxR;
-      } else if (Fd < 0 && u <= 0.5) {
-        if (FxF < -tcMaxF) FxF = -tcMaxF;
-        if (FxR < -tcMaxR) FxR = -tcMaxR;
-      }
+      let driveF = clamp(0.4 * Fd, -tcMaxF, tcMaxF);
+      let driveR = clamp(0.6 * Fd, -tcMaxR, tcMaxR);
+      let FxF = -sg * FbF + driveF;
+      let FxR = -sg * FbR + driveR;
       FxF = clamp(FxF, -availF * 0.995, availF * 0.995);
       FxR = clamp(FxR, -availR * 0.995, availR * 0.995);
 
@@ -705,7 +725,7 @@ export class Car {
     const rollTarget = this.airborne ? this.rollS * 0.98 : this.slopeRoll;
     this.pitchS += (pitchTarget - this.pitchS) * k;
     this.rollS += (rollTarget - this.rollS) * k;
-    const leanPitch = clamp(this.accLong * 0.0035, -0.04, 0.04); // nose dives under braking
+    const leanPitch = clamp(-this.accLong * 0.0035, -0.04, 0.04); // nose dives under braking
     const leanRoll = clamp(this.accLat * 0.0058, -0.07, 0.07); // rolls out of the corner
 
     this.group.position.copy(this.position);

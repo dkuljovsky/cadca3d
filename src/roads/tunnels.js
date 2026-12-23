@@ -10,6 +10,13 @@ const RAIL_CLEARANCE = 9.5;
 const PORTAL_DEPTH = 4.5;
 const WIDTH_SCALE = 1.5;
 const ARCH_SEGMENTS = 8;
+// Same lift above the terrain/design profile as the ground ribbons the
+// tunnel joins, so the floor height query, rendered floor and approach road
+// all meet without a step at the portal.
+const ROAD_FLOOR_OFFSET = 0.2;
+const RAIL_FLOOR_OFFSET = 0.17;
+const PROFILE_STEP = 3; // m between floor profile samples
+const PROFILE_RELAX = 40; // iterations of endpoint-pinned profile smoothing
 
 function toPairs(flat) {
   if (!flat || flat.length < 4) return [];
@@ -53,18 +60,62 @@ function buildTunnelRecord(item, kind, width, terrain) {
   const clearance = kind === "rail" ? RAIL_CLEARANCE : ROAD_CLEARANCE;
   const scaledWidth = Math.max(kind === "rail" ? 7.0 : 14.5, width * WIDTH_SCALE);
   const halfW = scaledWidth * 0.5;
-  const yStart = terrain.heightAt(pts[0][0], pts[0][1]) - 0.1;
-  const yEnd = terrain.heightAt(pts[pts.length - 1][0], pts[pts.length - 1][1]) - 0.1;
+  const floorOffset = kind === "rail" ? RAIL_FLOOR_OFFSET : ROAD_FLOOR_OFFSET;
+  const yStart = terrain.heightAt(pts[0][0], pts[0][1]) + floorOffset;
+  const yEnd = terrain.heightAt(pts[pts.length - 1][0], pts[pts.length - 1][1]) + floorOffset;
+  // Keep portal grades reasonable: short tunnels used to dive up to ~35%
+  // because the dip scaled linearly with length. The cover bound below still
+  // pushes the floor down where terrain demands it.
+  const depth = Math.min(16, Math.max(1.2, total * 0.035));
 
-  const roadY = pts.map(([x, z], i) => {
-    const t = total > 0 ? cum[i] / total : 0.5;
-    const base = yStart + (yEnd - yStart) * t;
+  // Sample the floor every ~3 m and relax it with pinned portals. OSM tunnel
+  // ways can have vertices 190 m apart; interpolating roadY only at those
+  // vertices produced long straight ramps with sharp kinks that felt bumpy
+  // at driving speed. The dense smoothed samples drive the mesh, the terrain
+  // cutout and the ground query so all three agree exactly.
+  const sampleCount = Math.max(2, Math.ceil(total / PROFILE_STEP) + 1);
+  const sampleStep = total / (sampleCount - 1);
+  const samples = new Array(sampleCount);
+  let seg = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const d = i * sampleStep;
+    while (seg < pts.length - 2 && cum[seg + 1] < d) seg++;
+    const segLen = Math.max(1e-6, cum[seg + 1] - cum[seg]);
+    const lt = Math.max(0, Math.min(1, (d - cum[seg]) / segLen));
+    const x = pts[seg][0] + (pts[seg + 1][0] - pts[seg][0]) * lt;
+    const z = pts[seg][1] + (pts[seg + 1][1] - pts[seg][1]) * lt;
+    const t = total > 0 ? d / total : 0.5;
     const arch = Math.sin(Math.PI * t);
-    const depth = Math.min(16, Math.max(2.5, total * 0.11)) * arch;
-    const terY = terrain.heightAt(x, z);
-    const maxAllowed = terY - (clearance * 0.65) * arch;
-    return Math.min(base - depth, maxAllowed);
-  });
+    const base = yStart + (yEnd - yStart) * t;
+    const maxAllowed = terrain.heightAt(x, z) + floorOffset - clearance * 0.65 * arch;
+    samples[i] = { x, z, d, y: Math.min(base - depth * arch, maxAllowed) };
+  }
+  samples[0].y = yStart;
+  samples[sampleCount - 1].y = yEnd;
+  for (let it = 0; it < PROFILE_RELAX; it++) {
+    let prev = samples[0].y;
+    for (let i = 1; i < sampleCount - 1; i++) {
+      const cur = samples[i].y;
+      samples[i].y = 0.25 * prev + 0.5 * cur + 0.25 * samples[i + 1].y;
+      prev = cur;
+    }
+  }
+  for (let i = 0; i < sampleCount; i++) {
+    const a = samples[Math.max(0, i - 1)];
+    const b = samples[Math.min(sampleCount - 1, i + 1)];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const len = Math.hypot(dx, dz) || 1;
+    samples[i].tx = dx / len; samples[i].tz = dz / len;
+    samples[i].nx = -dz / len; samples[i].nz = dx / len;
+  }
+  const profileAt = (d) => {
+    const f = Math.max(0, Math.min(sampleCount - 1, d / sampleStep));
+    const i = Math.min(sampleCount - 2, Math.floor(f));
+    const t = f - i;
+    return samples[i].y + (samples[i + 1].y - samples[i].y) * t;
+  };
+  // Per-original-vertex heights from the smoothed profile (portal placement).
+  const roadY = cum.map((d) => profileAt(d));
 
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   const pad = halfW + 7;
@@ -84,6 +135,7 @@ function buildTunnelRecord(item, kind, width, terrain) {
     halfW,
     clearance,
     roadY,
+    samples,
     bounds: { minX, maxX, minZ, maxZ },
   };
 }
@@ -146,55 +198,24 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
   };
 
   const buildMeshes = (rec) => {
-    const { pts, cum, halfW, clearance, roadY } = rec;
+    const { pts, halfW, clearance, roadY, samples } = rec;
     const n = pts.length;
+    const totalLen = rec.total;
     const wallH = clearance * 0.55;
     const crownH = clearance;
 
-    // Resample the centreline every <=6 m: OSM vertices can be 50 m+ apart,
-    // which would make the bore faceted and the daylight falloff (vertex
-    // colours, below) step visibly.
-    const samples = [];
-    {
-      const totalLen = cum[cum.length - 1];
-      const step = 6;
-      let seg = 0;
-      for (let d = 0; d <= totalLen; d += step) {
-        while (seg < n - 2 && cum[seg + 1] < d) seg++;
-        const segLen = Math.max(0.001, cum[seg + 1] - cum[seg]);
-        const t = Math.max(0, Math.min(1, (d - cum[seg]) / segLen));
-        samples.push({
-          x: pts[seg][0] + (pts[seg + 1][0] - pts[seg][0]) * t,
-          z: pts[seg][1] + (pts[seg + 1][1] - pts[seg][1]) * t,
-          y: roadY[seg] + (roadY[seg + 1] - roadY[seg]) * t,
-          d,
-        });
-      }
-      samples.push({ x: pts[n - 1][0], z: pts[n - 1][1], y: roadY[n - 1], d: totalLen });
-      // tangent/normal per sample
-      for (let i = 0; i < samples.length; i++) {
-        const a = samples[Math.max(0, i - 1)], b = samples[Math.min(samples.length - 1, i + 1)];
-        const dx = b.x - a.x, dz = b.z - a.z;
-        const len = Math.hypot(dx, dz) || 1;
-        samples[i].tx = dx / len; samples[i].tz = dz / len;
-        samples[i].nx = -dz / len; samples[i].nz = dx / len;
-      }
-      rec._samples = samples;
-      rec._totalLen = totalLen;
-    }
     // Daylight falloff: full brightness at the portals, ~10% deep inside.
     // Baked into vertex colours because the bore doesn't receive shadows
     // (sun/hemisphere would otherwise light the interior like outdoors).
     const daylight = (d) => {
-      const fromPortal = Math.min(d, rec._totalLen - d);
+      const fromPortal = Math.min(d, totalLen - d);
       return 0.1 + 0.9 * Math.exp(-fromPortal / 16);
     };
 
     // 1. Continuous roadway ribbon inside the tunnel
     const rBase = roadBuf.pos.length / 3;
     samples.forEach((sm, i) => {
-      const endBoost = (i === 0 || i === samples.length - 1) ? 0.35 : 0.16;
-      const y = sm.y + endBoost;
+      const y = sm.y;
       roadBuf.pos.push(
         sm.x - sm.nx * (halfW * 0.98), y, sm.z - sm.nz * (halfW * 0.98),
         sm.x + sm.nx * (halfW * 0.98), y, sm.z + sm.nz * (halfW * 0.98),
@@ -247,7 +268,7 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
       const quads = [[0, 1, 2, 3], [7, 6, 5, 4], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]];
       for (const [a, b, c2, d2] of quads) buf.idx.push(base + a, base + b, base + c2, base + a, base + c2, base + d2);
     };
-    for (let d = 6; d < rec._totalLen - 3; d += 12) {
+    for (let d = 6; d < totalLen - 3; d += 12) {
       // interpolate the sample frame at distance d
       let i = 0;
       while (i < samples.length - 2 && samples[i + 1].d < d) i++;
@@ -261,13 +282,13 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
       // light pool on the road
       const pBase = poolBuf.pos.length / 3;
       for (const [st, sn] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-        poolBuf.pos.push(x + tx * st * 4.2 + nx * sn * halfW * 0.62, y + 0.22, z + tz * st * 4.2 + nz * sn * halfW * 0.62);
+        poolBuf.pos.push(x + tx * st * 4.2 + nx * sn * halfW * 0.62, y + 0.03, z + tz * st * 4.2 + nz * sn * halfW * 0.62);
         poolBuf.uv.push((st + 1) / 2, (sn + 1) / 2);
       }
       poolBuf.idx.push(pBase, pBase + 1, pBase + 2, pBase, pBase + 2, pBase + 3);
       // delineators halfway to the next fixture
       const d2 = d + 6;
-      if (d2 < rec._totalLen - 3) {
+      if (d2 < totalLen - 3) {
         let j = 0;
         while (j < samples.length - 2 && samples[j + 1].d < d2) j++;
         const a2 = samples[j], b2 = samples[j + 1];
@@ -500,24 +521,33 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     for (const rec of records) {
       const b = rec.bounds;
       if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
-      const { pts, roadY, halfW, clearance } = rec;
-      for (let i = 0; i < pts.length - 1; i++) {
-        const pr = projectToSegment(x, z, pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
-        if (pr.dist <= halfW + 1.5) {
-          const y = roadY[i] + (roadY[i + 1] - roadY[i]) * pr.t;
-          if (yRef == null || Math.abs(y - yRef) <= yTol) {
-            const score = Math.abs(y - (yRef ?? y));
-            if (!best || score < best.score) {
-              best = {
-                score,
-                inTunnel: true,
-                kind: rec.kind,
-                roadY: y,
-                ceilingY: y + clearance,
-                halfW: rec.halfW,
-                distFromAxis: pr.dist,
-              };
-            }
+      const { samples, halfW, clearance } = rec;
+      const last = samples.length - 1;
+      for (let i = 0; i < last; i++) {
+        const a = samples[i], c = samples[i + 1];
+        const vx = c.x - a.x, vz = c.z - a.z;
+        const len2 = vx * vx + vz * vz || 1e-9;
+        const rawT = ((x - a.x) * vx + (z - a.z) * vz) / len2;
+        // The floor mesh ends at the portal planes; don't project an apron of
+        // tunnel floor onto the approach beyond them.
+        if ((i === 0 && rawT < 0) || (i === last - 1 && rawT > 1)) continue;
+        const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
+        const qx = a.x + vx * t, qz = a.z + vz * t;
+        const dist = Math.hypot(x - qx, z - qz);
+        if (dist > halfW + 1.5) continue;
+        const y = a.y + (c.y - a.y) * t;
+        if (yRef == null || Math.abs(y - yRef) <= yTol) {
+          const score = Math.abs(y - (yRef ?? y));
+          if (!best || score < best.score) {
+            best = {
+              score,
+              inTunnel: true,
+              kind: rec.kind,
+              roadY: y,
+              ceilingY: y + clearance,
+              halfW: rec.halfW,
+              distFromAxis: dist,
+            };
           }
         }
       }

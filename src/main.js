@@ -538,22 +538,28 @@ async function boot() {
   // Tunnel bore walls join the building collision hash so you can't walk
   // through the lining into the hillside.
   roads.tunnels?.addCollision?.(bld.collision);
-  // Cut out terrain mesh inside tunnel corridors so portals & bores are never blocked by ground
+  // Cut out terrain mesh inside tunnel corridors so portals & bores are never blocked by ground.
+  // Sample the same smoothed floor profile as the tunnel mesh/query (coarsely enough to fit the
+  // 256-segment shader buffer), so a dipping/curving floor never leaves terrain poking through it.
   if (roads.tunnels?.records?.length) {
-    const segs = [];
-    for (const rec of roads.tunnels.records) {
-      for (let i = 0; i < rec.pts.length - 1; i++) {
-        segs.push({
-          ax: rec.pts[i][0],
-          az: rec.pts[i][1],
-          bx: rec.pts[i + 1][0],
-          bz: rec.pts[i + 1][1],
-          yA: rec.roadY[i],
-          yB: rec.roadY[i + 1],
-          halfW: rec.halfW,
-          ceil: rec.clearance,
-        });
+    let segs = [];
+    let stride = 3; // rec.samples are ~3 m apart -> ~9 m cutout segments
+    for (;;) {
+      segs = [];
+      for (const rec of roads.tunnels.records) {
+        const sm = rec.samples;
+        for (let i = 0; i < sm.length - 1; i += stride) {
+          const a = sm[i], b = sm[Math.min(sm.length - 1, i + stride)];
+          segs.push({
+            ax: a.x, az: a.z, yA: a.y,
+            bx: b.x, bz: b.z, yB: b.y,
+            halfW: rec.halfW,
+            ceil: rec.clearance,
+          });
+        }
       }
+      if (segs.length <= 256) break;
+      stride++;
     }
     const maxSegs = Math.min(segs.length, 256);
     const data = new Float32Array(maxSegs * 8);

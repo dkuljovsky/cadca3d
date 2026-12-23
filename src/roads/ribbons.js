@@ -224,6 +224,11 @@ export function frameAt(p, i, n) {
   return { x, z, nx, nz, scale };
 }
 
+// Identifies consecutive segments belonging to the same ribbon, so the road
+// surface query can blend between overlapping ways without averaging a way's
+// own sub-segments (which made the queried height ripple every subdivision).
+let groundGroupSeq = 0;
+
 /**
  * Appends a ribbon following polyline `p` (flat [x,z,...]) to `out` = { pos, uv, idx }.
  * Left/right edges are offset by ±width/2 (+ lateral `shift`), mitred at bends.
@@ -517,6 +522,7 @@ export function addRibbon(
 
   if (walkSegs && centerY) {
     const hw = walkHalfW > 0 ? walkHalfW : width / 2;
+    const group = ++groundGroupSeq;
     for (let i = 0; i < n - 1; i++) {
       walkSegs.push({
         ax: p[i * 2],
@@ -526,6 +532,7 @@ export function addRibbon(
         ya: centerY[i],
         yb: centerY[i + 1],
         hw,
+        g: group,
       });
     }
   }

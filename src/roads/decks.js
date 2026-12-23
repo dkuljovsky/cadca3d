@@ -78,6 +78,12 @@ function queryGroundHeight(index, x, z, y, maxBelow) {
   );
   if (!arr) return -Infinity;
   let sum = 0, wsum = 0;
+  // Segments of one ribbon share a group. Pick only the closest segment of
+  // each group: averaging a polyline's own consecutive sub-segments (their
+  // clamped endpoint heights vs. the sloped segment under the point) biased
+  // the queried height into a ripple every subdivision, which pitched the car
+  // up and down at low speed. Different overlapping ways still blend.
+  let groups = null;
   for (let i = 0; i < arr.length; i++) {
     const s = arr[i];
     const dx = s.bx - s.ax, dz = s.bz - s.az;
@@ -94,8 +100,20 @@ function queryGroundHeight(index, x, z, y, maxBelow) {
     const q = 1 - Math.sqrt(dist2) / reach;
     const w = q * q * (3 - 2 * q);
     if (w <= 0) continue;
-    sum += dy * w;
-    wsum += w;
+    if (s.g == null) {
+      sum += dy * w;
+      wsum += w;
+    } else {
+      if (!groups) groups = new Map();
+      const prev = groups.get(s.g);
+      if (!prev || w > prev.w) groups.set(s.g, { w, dy });
+    }
+  }
+  if (groups) {
+    for (const v of groups.values()) {
+      sum += v.dy * v.w;
+      wsum += v.w;
+    }
   }
   return wsum > 0 ? sum / wsum : -Infinity;
 }
