@@ -9,6 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "fetch": "node scripts/fetch-city.mjs",
+    "lcm": "node scripts/build-lcm.mjs",
+    "lcm:template": "node scripts/build-lcm.mjs --template",
     "trees": "node scripts/extract-trees.mjs .cache/vegetation.glb public/models/trees.glb --season summer"
   },
   "dependencies": {

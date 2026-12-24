@@ -14,6 +14,8 @@ export const OUT_DIR = process.env.CITY_OUT_DIR
   ? path.resolve(process.env.CITY_OUT_DIR)
   : path.resolve(SCRIPTS_DIR, "../public/data");
 export const CACHE_DIR = path.resolve(SCRIPTS_DIR, "../.cache");
+// Hand-maintained data sources (green-overlay.geojson / .png), tracked in git.
+export const OVERLAY_DIR = path.resolve(SCRIPTS_DIR, "../data");
 export const PBF_FILE = path.join(CACHE_DIR, "zilinsky.osm.pbf");
 
 export const PBF_URL =
