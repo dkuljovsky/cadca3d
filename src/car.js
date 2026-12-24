@@ -1201,7 +1201,7 @@ export class ChaseCamera {
       camPos = new THREE.Vector3(car.position.x + sn * 0.55 + cs * 0.38, car.position.y + 1.2 + car.bounce, car.position.z + cs * 0.55 - sn * 0.38);
       lookAt = new THREE.Vector3(camPos.x + sy * 30, camPos.y - 0.4 + Math.tan(car.pitchS) * 30, camPos.z + cy * 30);
     } else {
-      const dist = 6.4 + Math.min(speed, 45) * 0.045;
+      const dist = 6.4 + Math.min(speed, 45) * 0.03;
       const height = 2.15 + Math.min(speed, 45) * 0.012;
       // Smooth the anchor (including XZ) to avoid frame-to-frame snapping.
       const posK = this.ready ? k(9) : 1;
@@ -1227,7 +1227,7 @@ export class ChaseCamera {
     cam.rotateZ(this.roll);
 
     // field of view grows with speed (and a touch under hard acceleration)
-    const fovTarget = this.baseFov + 16 * smooth(0, 50, speed) + clamp(car.accLong, 0, 6) * 0.6 + (this.mode === "hood" ? 4 : 0);
+    const fovTarget = this.baseFov + 10.7 * smooth(0, 50, speed) + clamp(car.accLong, 0, 6) * 0.4 + (this.mode === "hood" ? 4 : 0);
     this.fov += (fovTarget - this.fov) * k(2.5);
     if (Math.abs(cam.fov - this.fov) > 0.02) {
       cam.fov = this.fov;

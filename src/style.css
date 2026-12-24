@@ -95,7 +95,7 @@ body,
 #hud {
   position: fixed;
   left: 16px;
-  bottom: 16px;
+  top: 16px;
   pointer-events: none;
   user-select: none;
 }
@@ -794,5 +794,21 @@ body.ui-hidden {
   #crosshair,
   #toast {
     display: none !important;
+  }
+}
+
+/* touch layout: status top-left, minimap clear of buttons */
+@media (hover: none) {
+  #hud {
+    top: var(--touch-edge-top);
+    left: var(--touch-edge-left);
+    bottom: auto;
+  }
+  #minimap-wrap {
+    top: calc(var(--touch-edge-top) + 64px);
+    right: var(--touch-edge-right);
+  }
+  body:not(.driving) #minimap-wrap {
+    top: var(--touch-edge-top);
   }
 }

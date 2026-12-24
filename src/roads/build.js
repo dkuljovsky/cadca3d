@@ -77,6 +77,44 @@ export async function prepareBridgeDecks(city, terrain) {
 
 export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   const slice = createTimeSlicer();
+  // Building footprints: paths mapped through buildings (indoor mall
+  // corridors etc.) must not draw a ribbon over/through the building.
+  const bldGrid = new Map();
+  for (const b of city.buildings || []) {
+    const p = b.p;
+    if (!p || p.length < 6) continue;
+    let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    for (let i = 0; i < p.length; i += 2) {
+      if (p[i] < minX) minX = p[i]; if (p[i] > maxX) maxX = p[i];
+      if (p[i + 1] < minZ) minZ = p[i + 1]; if (p[i + 1] > maxZ) maxZ = p[i + 1];
+    }
+    const rec = { p, minX, maxX, minZ, maxZ };
+    for (let gx = Math.floor(minX / 100); gx <= Math.floor(maxX / 100); gx++)
+      for (let gz = Math.floor(minZ / 100); gz <= Math.floor(maxZ / 100); gz++) {
+        const key = gx + "," + gz;
+        if (!bldGrid.has(key)) bldGrid.set(key, []);
+        bldGrid.get(key).push(rec);
+      }
+  }
+  const insideBuilding = (x, z) => {
+    const cx = Math.floor(x / 100), cz = Math.floor(z / 100);
+    for (let gx = cx - 1; gx <= cx + 1; gx++)
+      for (let gz = cz - 1; gz <= cz + 1; gz++) {
+        const arr = bldGrid.get(gx + "," + gz);
+        if (!arr) continue;
+        for (const b of arr) {
+          if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
+          let inside = false;
+          const p = b.p, n = p.length / 2;
+          for (let i = 0, j = n - 1; i < n; j = i++) {
+            const xi = p[i * 2], zi = p[i * 2 + 1], xj = p[j * 2], zj = p[j * 2 + 1];
+            if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+          }
+          if (inside) return true;
+        }
+      }
+    return false;
+  };
   // vehicle roads are bucketed by surface + painted markings (see below)
   const roadBuckets = new Map();
   const roadBucket = (surface, marking) => {
@@ -644,7 +682,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       const isMotorway =
         cls.name === "motorway" || cls.name === "motorway_link";
       const smooth = isPath ? 3 : isMotorway ? 10 : 5;
-      const yOff = isPath ? 0.16 : isService ? 0.22 : 0.2;
+      const yOff = isPath ? 0.07 : isService ? 0.22 : 0.2; // paths sit below carriageways (0.2) so crossings hide under asphalt
       const lvl = elevatedLevel.get(idx) || null;
       // designed vertical profile (design.js): the terrain was graded to it, draw exactly on it
       const dprof = pre && pre.design ? pre.design.profile(idx) : null;
@@ -726,7 +764,26 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
             r.p.slice(g0 * 2, g1 * 2 + 2),
             lvl ? lvl.slice(g0, g1 + 1) : null,
           );
-      } else drawGround(isPath && !dprof && !lvl ? trimPathEnds(walkPath) : walkPath, lvl);
+      } else if (isPath || isService) {
+        // draw only the runs outside buildings
+        const raw = !dprof && !lvl ? trimPathEnds(walkPath) : walkPath;
+        // densify so a long segment crossing a building is caught
+        const pp = [];
+        for (let i = 0; i < raw.length - 2; i += 2) {
+          const ax = raw[i], az = raw[i + 1], bx = raw[i + 2], bz = raw[i + 3];
+          const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 3));
+          for (let k = 0; k < steps; k++)
+            pp.push(ax + ((bx - ax) * k) / steps, az + ((bz - az) * k) / steps);
+        }
+        pp.push(raw[raw.length - 2], raw[raw.length - 1]);
+        let run = [];
+        const flush = () => { if (run.length >= 4) drawGround(run, null); run = []; };
+        for (let i = 0; i < pp.length; i += 2) {
+          if (insideBuilding(pp[i], pp[i + 1])) flush();
+          else run.push(pp[i], pp[i + 1]);
+        }
+        flush();
+      } else drawGround(walkPath, lvl);
     }
   }
 

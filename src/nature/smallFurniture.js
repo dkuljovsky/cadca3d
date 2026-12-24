@@ -227,8 +227,11 @@ export async function buildSmallFurniture(city, terrain) {
         : it.k === "sign" || (it.k === "info" && it.t === "guidepost") ? 0.75
         : it.k === "info" ? 0.55
         : 0.45;
-      const rp = roadsidePoint(roadOrient(it.x, it.z, { maxDist: 25, seed }), it.x, it.z, clearance);
-      const place = { x: rp.x, y: terrain.heightAt(rp.x, rp.z), z: rp.z, rot };
+      const ro = roadOrient(it.x, it.z, { maxDist: 25, seed });
+      const rp = roadsidePoint(ro, it.x, it.z, it.k === "crossing" ? 0.9 : clearance);
+      // crossings: local +Z along the road (facing traffic), arm across it
+      const placeRot = it.k === "crossing" && ro.hit ? Math.atan2(ro.tx, ro.tz) : rot;
+      const place = { x: rp.x, y: terrain.heightAt(rp.x, rp.z), z: rp.z, rot: placeRot };
       const P = (name, ox, oy, oz, opts) => addPart(parts, name, place, ox, oy, oz, opts);
 
       if (it.k === "bench") {
@@ -300,6 +303,36 @@ export async function buildSmallFurniture(city, terrain) {
         P("slot", 0, 0.98, 0.285, { sx: 0.4, sy: 0.035, sz: 0.02 }); // cash slot
         P("frame", 0, 0.88, 0.3, { sx: 0.56, sy: 0.05, sz: 0.14, color: 0x8a8e94 }); // shelf
         P("frame", 0, 0.04, 0, { sx: 0.8, sy: 0.08, sz: 0.62, color: 0x55595e }); // plinth
+      } else if (it.k === "crossing") {
+        // level crossing: signal post with crossbuck + twin red lights,
+        // barrier machine with raised red/white arm
+        P("binBody", 0, 0, 0, { sx: 0.11, sy: 3.4, sz: 0.11, color: 0x9aa0a4 });
+        P("finger", 0, 3.25, 0.04, { sx: 0.85, sy: 0.14, sz: 0.03, roll: 0.6, color: 0xf4f2ea });
+        P("finger", 0, 3.25, 0.04, { sx: 0.85, sy: 0.14, sz: 0.03, roll: -0.6, color: 0xf4f2ea });
+        P("frame", 0, 2.75, 0.05, { sx: 0.52, sy: 0.3, sz: 0.1, color: 0x1c1e20 });
+        P("finger", -0.13, 2.75, 0.12, { sx: 0.14, sy: 0.14, sz: 0.04, color: 0xd23b3b });
+        P("finger", 0.13, 2.75, 0.12, { sx: 0.14, sy: 0.14, sz: 0.04, color: 0xd23b3b });
+        P("frame", 0.55, 0.55, 0, { sx: 0.45, sy: 1.1, sz: 0.4, color: 0xb8bcc0 });
+        for (let i = 0; i < 6; i++) {
+          const d = 0.4 + i * 0.72;
+          P("finger", 0.55 + Math.cos(0.65) * d, 1.15 + Math.sin(0.65) * d, 0,
+            { sx: 0.74, sy: 0.11, sz: 0.05, roll: 0.65, color: i % 2 ? 0xf4f2ea : 0xd23b3b });
+        }
+      } else if (it.k === "lamp") {
+        P("binBody", 0, 0, 0, { sx: 0.1, sy: 6.2, sz: 0.1, color: 0x6a7076 });
+        P("finger", 0, 6.15, 0.75, { sx: 0.07, sy: 0.07, sz: 1.6, color: 0x6a7076 });
+        P("atmLight", 0, 6.05, 1.5, { sx: 0.34, sy: 0.1, sz: 0.62, color: 0xffe9b8 });
+      } else if (it.k === "water_tower") {
+        for (const [ox, oz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]])
+          P("binBody", ox, 0, oz, { sx: 0.35, sy: 16, sz: 0.35, color: 0x8a8d90 });
+        P("binBody", 0, 15.5, 0, { sx: 7.5, sy: 5.5, sz: 7.5, color: 0xb9c4c9 });
+        P("binDome", 0, 21, 0, { sx: 7.7, sy: 2.2, sz: 7.7, color: 0x7d8a91 });
+      } else if (it.k === "silo") {
+        P("binBody", 0, 0, 0, { sx: 6, sy: 14, sz: 6, color: 0xc9cdd0 });
+        P("binDome", 0, 14, 0, { sx: 6.2, sy: 2.4, sz: 6.2, color: 0x9aa0a4 });
+      } else if (it.k === "storage_tank") {
+        P("binBody", 0, 0, 0, { sx: 8, sy: 6, sz: 8, color: 0xd8dcde });
+        P("binDome", 0, 6, 0, { sx: 8.2, sy: 1.4, sz: 8.2, color: 0xb4babe });
       } else if (it.k === "sign") {
         // road sign: grey pole, face toward approaching traffic
         P("binBody", 0, 0, 0, { sx: 0.09, sy: 2.5, sz: 0.09, color: 0x8a8d90 });
