@@ -72,6 +72,10 @@ export async function prepareBridgeDecks(city, terrain) {
     (i) => (i < nRoad ? roadKind(roadWays[i]) : "rail"),
     (i) => (i < nRoad ? roadBaseY(roadWays[i]) : 0.17),
     terrain,
+    (i) =>
+      i < nRoad
+        ? roadWidthOf(roadWays[i], classes[roadWays[i].k], classes) / 2
+        : 2.45,
   );
   return { roadWays, railWays, decks, nRoad, roadKind, roadBaseY };
 }

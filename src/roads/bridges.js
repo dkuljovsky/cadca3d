@@ -100,9 +100,10 @@ const RAMP_PULL = 0.12;
  *     ground roads, or lower bridge decks, by a proper clearance.
  * It is solved with projected SOR on all vertices at once, then crests are rounded.
  *
- * `kindOf(i)` and `baseYOf(i)` take the index of the way in `items`.
+ * `kindOf(i)`, `baseYOf(i)` and optional `halfWOf(i)` take the index of the way in `items`;
+ * the half-width lets parallel bridge decks be matched by their actual footprints.
  */
-export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
+export async function bridgeDecks(items, kindOf, baseYOf, terrain, halfWOf = null) {
   const slice = createTimeSlicer();
   const nItems = items.length;
   const isBridge = (it) => it.b > 0 && !it.tu;
@@ -642,8 +643,8 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
           v: ids[k],
           x: p[k * 2],
           z: p[k * 2 + 1],
-          tx: f.tx,
-          tz: f.tz,
+          tx: f.nz,
+          tz: -f.nx,
           layer: items[i].b,
           kind: kindOf(i),
         });
@@ -655,6 +656,77 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain) {
       let a = pGrid.get(key);
       if (!a) pGrid.set(key, (a = []));
       a.push(q);
+    }
+    // Road bridges that split at a shared node into the same route (`ref`) and run side by side
+    // must share that deck's level; otherwise their overlapping ribbons settle at different
+    // heights and show a step. Skip end-to-end continuations leaving the node in opposite
+    // directions, and only lift a way fully covered by the other's footprint.
+    const sameRoute = new Map(); // pair key -> strongest outward-direction dot at the shared node
+    for (const [key, waysAt] of nodeWays) {
+      if (waysAt.length < 2) continue;
+      const dirs = [];
+      for (const i of waysAt) {
+        const it = items[i], p = it.p, m = p.length / 2;
+        for (let e = 0; e < 2; e++) {
+          if (endKey(it, e) !== key) continue;
+          const k = e === 0 ? 0 : m - 1, o = e === 0 ? 1 : m - 2;
+          const dx = p[o * 2] - p[k * 2], dz = p[o * 2 + 1] - p[k * 2 + 1];
+          const l = Math.hypot(dx, dz) || 1;
+          dirs.push({ i, ox: dx / l, oz: dz / l });
+        }
+      }
+      for (let a = 0; a < dirs.length; a++)
+        for (let b = a + 1; b < dirs.length; b++) {
+          const ia = dirs[a].i, ib = dirs[b].i;
+          if (ia === ib) continue;
+          const dot = dirs[a].ox * dirs[b].ox + dirs[a].oz * dirs[b].oz;
+          if (dot < 0.3) continue;
+          if (kindOf(ia) === "path" || kindOf(ib) === "path" || kindOf(ia) === "rail" || kindOf(ib) === "rail") continue;
+          if (items[ia].b !== items[ib].b) continue;
+          const ref = items[ia].ref;
+          if (!ref || ref !== items[ib].ref) continue;
+          const lo = Math.min(ia, ib), hi = Math.max(ia, ib);
+          const pk = lo + ":" + hi;
+          if (!sameRoute.has(pk) || dot > sameRoute.get(pk)) sameRoute.set(pk, dot);
+        }
+    }
+    const halfW = (i) => (halfWOf ? halfWOf(i) : BRIDGE_HALF_W[kindOf(i)] || 3.5);
+    const y0 = Float64Array.from(y);
+    const projectToWay = (x, z, o) => {
+      const p = items[o].p, ids = varOf[o];
+      let best = Infinity, h = 0;
+      for (let k = 0; k + 1 < ids.length; k++) {
+        const ax = p[k * 2], az = p[k * 2 + 1], bx = p[k * 2 + 2], bz = p[k * 2 + 3];
+        const sx = bx - ax, sz = bz - az, l2 = sx * sx + sz * sz || 1;
+        let t = ((x - ax) * sx + (z - az) * sz) / l2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const d = Math.hypot(ax + sx * t - x, az + sz * t - z);
+        if (d < best) {
+          best = d;
+          h = y0[ids[k]] + (y0[ids[k + 1]] - y0[ids[k]]) * t;
+        }
+      }
+      return { d: best, h };
+    };
+    const coveredBy = (i, o) => {
+      const p = items[i].p, lim = halfW(i) + halfW(o);
+      for (let k = 0; k < p.length / 2; k++)
+        if (projectToWay(p[k * 2], p[k * 2 + 1], o).d >= lim) return false;
+      return true;
+    };
+    for (const pk of sameRoute.keys()) {
+      const [a, b] = pk.split(":").map(Number);
+      const lift = (i, o) => {
+        const p = items[i].p, ids = varOf[i];
+        for (let k = 0; k < p.length / 2; k++) {
+          const v = ids[k];
+          if (anchored[v]) continue;
+          const up = projectToWay(p[k * 2], p[k * 2 + 1], o).h;
+          if (up > y[v] + 1e-6) y[v] = up;
+        }
+      };
+      if (coveredBy(a, b)) lift(a, b);
+      if (coveredBy(b, a)) lift(b, a);
     }
     for (const q of pts) {
       if (q.kind !== "path" || anchored[q.v]) continue;
