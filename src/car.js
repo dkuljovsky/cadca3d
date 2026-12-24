@@ -34,10 +34,10 @@ function bodyFloor(z, x, halfWidth) {
 // Keyed profiles run rear (-z) to front (+z). Units are metres in car space:
 // x = half-width, y = height above the ground, z = length (+z is forward).
 const BODY_W_KEYS = [
-  [-2.20, 0.85], [-2.12, 0.88], [-1.98, 0.90], [-1.75, 0.935],
-  [-1.45, 0.945], [-1.15, 0.925], [-0.80, 0.90], [-0.30, 0.88],
+  [-2.20, 0.915], [-2.12, 0.945], [-1.98, 0.965], [-1.75, 1.000],
+  [-1.45, 1.010], [-1.15, 0.975], [-0.80, 0.915], [-0.30, 0.880],
   [0.30, 0.875], [0.80, 0.885], [1.15, 0.915], [1.45, 0.935],
-  [1.60, 0.915], [1.85, 0.89], [2.00, 0.86], [2.10, 0.835], [2.20, 0.78],
+  [1.60, 0.915], [1.85, 0.890], [2.00, 0.860], [2.10, 0.835], [2.20, 0.780],
 ];
 const BODY_C_KEYS = [
   [-2.20, 0.86], [-2.12, 0.885], [-2.00, 0.90], [-1.75, 0.92],
@@ -367,10 +367,10 @@ function buildCarAssets() {
   assets.carBodyGeo = buildBodyGeometry();
   assets.carCanopyGeo = buildCanopyGeometry();
   assets.carRoofGeo = buildRoofGeometry();
-  assets.carPillarGeoR = buildCanopySide(1, 0.14, 0.86, 0.86);
-  assets.carPillarGeoL = buildCanopySide(-1, 0.14, 0.86, 0.86);
-  assets.carButtressGeoR = buildCanopySide(1, -1.86, -0.42, 0.80);
-  assets.carButtressGeoL = buildCanopySide(-1, -1.86, -0.42, 0.80);
+  assets.carPillarGeoR = buildCanopySide(1, 0.48, 0.86, 0.86);
+  assets.carPillarGeoL = buildCanopySide(-1, 0.48, 0.86, 0.86);
+  assets.carButtressGeoR = buildCanopySide(1, -1.86, -1.12, 0.80);
+  assets.carButtressGeoL = buildCanopySide(-1, -1.86, -1.12, 0.80);
 
   assets.wheelFront = makeWheelAssets(0.34, 0.27, 0.232);
   assets.wheelRear = makeWheelAssets(0.36, 0.32, 0.248);
@@ -469,7 +469,10 @@ class ExhaustSmoke {
           vec2 d = gl_PointCoord - vec2(0.5);
           float r2 = dot(d, d);
           if (r2 > 0.25) discard;
-          float soft = 1.0 - smoothstep(0.03, 0.25, r2);
+          float soft = 1.0 - smoothstep(0.015, 0.25, r2);
+          float wisps = 0.88 + 0.12 * sin(d.x * 22.0 + vShade * 19.0)
+                                  * sin(d.y * 19.0 - vShade * 13.0);
+          soft *= wisps;
           vec3 col = mix(vec3(0.78, 0.79, 0.81), vec3(0.26, 0.28, 0.32), uNight);
           gl_FragColor = vec4(col * vShade, soft * vAlpha);
         }
@@ -509,7 +512,7 @@ class ExhaustSmoke {
     if (!this.enabled) return;
     const throttle = Math.max(0, Math.min(1, car.throttle));
     // More gas -> more puffs, thicker/darker and longer-lived smoke.
-    if (throttle > 0.05) this.acc += dt * (5 + 28 * throttle);
+    if (throttle > 0.05) this.acc += dt * (2 + 15 * throttle * throttle);
     else this.acc = 0;
     const sn = Math.sin(car.rotation), cs = Math.cos(car.rotation);
     while (this.acc >= 1) {
@@ -525,16 +528,16 @@ class ExhaustSmoke {
       const back = 2.2 + throttle * 5.5 + Math.random() * 1.2;
       const spread = 0.5 + (1 - throttle) * 0.35;
       p.age = 0;
-      p.ttl = 0.65 + Math.random() * 0.55 + throttle * 0.20;
+      p.ttl = 0.42 + Math.random() * 0.38 + throttle * 0.16;
       p.x = tmp.x + (Math.random() - 0.5) * 0.025;
       p.y = tmp.y + (Math.random() - 0.5) * 0.02;
       p.z = tmp.z + (Math.random() - 0.5) * 0.025;
-      p.vx = car.velocity.x * 0.38 - sn * back + cs * (Math.random() - 0.5) * spread;
-      p.vz = car.velocity.z * 0.38 - cs * back - sn * (Math.random() - 0.5) * spread;
+      p.vx = car.velocity.x * 0.72 - sn * back + cs * (Math.random() - 0.5) * spread;
+      p.vz = car.velocity.z * 0.72 - cs * back - sn * (Math.random() - 0.5) * spread;
       p.vy = 0.25 + Math.random() * 0.55 + throttle * 0.25;
       p.s0 = 0.10 + Math.random() * 0.07 + throttle * 0.03;
-      p.s1 = 0.48 + Math.random() * 0.30 + throttle * 0.22;
-      p.a0 = 0.10 + Math.random() * 0.06 + throttle * 0.10;
+      p.s1 = 0.32 + Math.random() * 0.22 + throttle * 0.16;
+      p.a0 = 0.045 + Math.random() * 0.035 + throttle * 0.065;
       p.shade = 0.72 + Math.random() * 0.32 - throttle * 0.12;
     }
 
@@ -897,7 +900,7 @@ export class Car {
     });
     const underMat = new THREE.MeshStandardMaterial({ color: 0x101113, roughness: 0.95 });
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x151719, roughness: 0.85 });
-    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd9dde1, metalness: 0.92, roughness: 0.16 });
+    const chromeMat = new THREE.MeshStandardMaterial({ color: 0xd9dde1, metalness: 0.92, roughness: 0.16, side: THREE.DoubleSide });
     const plateMat = new THREE.MeshStandardMaterial({ color: 0xeef0ee, roughness: 0.5 });
     const amberMat = new THREE.MeshStandardMaterial({ color: 0xd97c1e, emissive: 0x7a3c00, emissiveIntensity: 0.35 });
     const bezelMat = new THREE.MeshStandardMaterial({ color: 0x191b1d, metalness: 0.45, roughness: 0.4 });
@@ -929,28 +932,47 @@ export class Car {
     addMesh(carButtressGeoR, bodyMat);
     addMesh(carButtressGeoL, bodyMat);
 
-    // ---- rear: C6 quad round tail lamps
+    // ---- rear: recessed C6-style optics with dark bezels and concentric lenses
     this.tailLightMat = new THREE.MeshPhysicalMaterial({
-      color: 0xb30d12, emissive: 0xff1616, emissiveIntensity: 0.18,
-      roughness: 0.16, clearcoat: 0.9, clearcoatRoughness: 0.1,
+      color: 0x65070b, emissive: 0xff120a, emissiveIntensity: 0.18,
+      roughness: 0.22, metalness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08,
     });
     this.reverseLightMat = new THREE.MeshStandardMaterial({
-      color: 0xf2f4ee, emissive: 0xffffff, emissiveIntensity: 0.05, roughness: 0.22,
+      color: 0xaab3b7, emissive: 0xffffff, emissiveIntensity: 0.05, roughness: 0.3,
     });
-    const tailBezelGeo = new THREE.CylinderGeometry(0.122, 0.122, 0.045, 24);
-    tailBezelGeo.rotateX(Math.PI / 2);
-    const tailLensGeo = new THREE.CylinderGeometry(0.104, 0.104, 0.04, 24);
-    tailLensGeo.rotateX(Math.PI / 2);
-    const tailRingGeo = new THREE.TorusGeometry(0.071, 0.009, 8, 24);
-    const revGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.008, 18);
-    revGeo.rotateX(Math.PI / 2);
+    const tailDark = new THREE.MeshPhysicalMaterial({
+      color: 0x25090b, metalness: 0.3, roughness: 0.3, clearcoat: 0.8,
+    });
+    const tailAccent = new THREE.MeshStandardMaterial({
+      color: 0x8c1415, emissive: 0x620606, emissiveIntensity: 0.15,
+      metalness: 0.35, roughness: 0.25,
+    });
+    const disc = (r, depth) => {
+      const g = new THREE.CylinderGeometry(r, r, depth, 40);
+      g.rotateX(Math.PI / 2);
+      return g;
+    };
+    const tailBezelGeo = disc(0.122, 0.045);
+    const tailLensGeo = disc(0.105, 0.018);
+    const tailRingGeo = new THREE.TorusGeometry(0.085, 0.006, 8, 40);
+    const innerRingGeo = new THREE.TorusGeometry(0.052, 0.004, 8, 32);
+    const revGeo = disc(0.031, 0.012);
+    const centerGeo = disc(0.039, 0.012);
     for (const sx of [-0.665, -0.40, 0.40, 0.665]) {
       const inner = Math.abs(sx) < 0.5;
       addMesh(tailBezelGeo, bezelMat, sx, 0.715, -2.19);
-      addMesh(tailLensGeo, this.tailLightMat, sx, 0.715, -2.195);
-      addMesh(tailRingGeo, this.tailLightMat, sx, 0.715, -2.216);
-      // inner pair has the clear reversing lamp in its centre
-      if (inner) addMesh(revGeo, this.reverseLightMat, sx, 0.715, -2.217);
+      addMesh(tailLensGeo, this.tailLightMat, sx, 0.715, -2.215);
+      addMesh(tailRingGeo, tailAccent, sx, 0.715, -2.227);
+      addMesh(innerRingGeo, tailDark, sx, 0.715, -2.228);
+      addMesh(centerGeo, tailDark, sx, 0.715, -2.228);
+      if (inner) addMesh(revGeo, this.reverseLightMat, sx, 0.715, -2.237);
+      // Fine radial lens fluting, kept subtle rather than emissive.
+      for (let k = 0; k < 16; k++) {
+        const a = k * Math.PI / 8;
+        addBox(tailAccent, 0.003, 0.012, 0.002,
+          sx + Math.sin(a) * 0.096, 0.715 + Math.cos(a) * 0.096,
+          -2.226, 0, 0, -a);
+      }
     }
 
     // ---- rear fascia trim: recessed plate and quad centre exhaust
@@ -963,6 +985,44 @@ export class Car {
     for (const sx of EXHAUST_XS) {
       addMesh(tipGeo, chromeMat, sx, EXHAUST_Y, -2.19);
       addMesh(boreGeo, trimMat, sx, EXHAUST_Y, -2.261);
+    }
+
+    // ---- rear diffuser: upswept undertray with six vertical strakes.
+    // Keep the trailing edge below the quad tips and above the road.
+    const diffuserMat = new THREE.MeshStandardMaterial({
+      color: 0x202327, roughness: 0.72, metalness: 0.18,
+      side: THREE.DoubleSide,
+    });
+    const diffuserRows = [];
+    for (let j = 0; j <= 8; j++) {
+      const t = j / 8;
+      const z = -1.72 - 0.52 * t;
+      const width = 0.69 + 0.15 * t;
+      const y = 0.155 + 0.155 * t * t;
+      const row = [];
+      for (let i = 0; i <= 8; i++) {
+        const u = i / 4 - 1;
+        row.push([u * width, y + 0.018 * u * u, z]);
+      }
+      diffuserRows.push(row);
+    }
+    addMesh(buildGrid(diffuserRows, false), diffuserMat);
+    // Fins follow the ramp, with a tapered leading edge and rounded-looking
+    // sloped trailing edge. The centre pair leave room for the exhaust tips.
+    const finShape = new THREE.Shape();
+    finShape.moveTo(-1.73, 0.155);
+    finShape.lineTo(-2.24, 0.31);
+    finShape.lineTo(-2.24, 0.18);
+    finShape.lineTo(-2.17, 0.145);
+    finShape.lineTo(-1.80, 0.135);
+    finShape.closePath();
+    const finGeo = new THREE.ExtrudeGeometry(finShape, {
+      depth: 0.018, bevelEnabled: false,
+    });
+    // Shape coordinates are (z,y); extrusion becomes the lateral axis.
+    finGeo.rotateY(-Math.PI / 2);
+    for (const x of [-0.73, -0.49, -0.29, 0.29, 0.49, 0.73]) {
+      addMesh(finGeo, diffuserMat, x + 0.009, 0, 0);
     }
 
     // ---- front fascia: splitter, wide intake, slot, fog lamps, badge
@@ -982,46 +1042,72 @@ export class Car {
       addMesh(fogLensGeo, fogMat, sx, 0.42, 2.202);
     }
 
-    // ---- C6 exposed headlights: low swept almond lens set into the fender
-    // top, dark bucket underneath and twin round projectors inside
+    // ---- Swept, angular headlamp housings, conforming to the hood surface.
+    // The outer tips reach back along the fenders; inner tips point at the nose.
     this.hlMat = new THREE.MeshStandardMaterial({
-      color: 0xffffee, emissive: 0xffffee, emissiveIntensity: 0.15, roughness: 0.2,
+      color: 0xddeeff, emissive: 0xc5e5ff, emissiveIntensity: 0.25,
+      roughness: 0.18, side: THREE.DoubleSide,
     });
-    const lensMat = new THREE.MeshPhysicalMaterial({
-      color: 0xe8f1f5, roughness: 0.04, metalness: 0, transparent: true, opacity: 0.24,
-      clearcoat: 1, clearcoatRoughness: 0.05, depthWrite: false,
+    const lampHousing = new THREE.MeshStandardMaterial({
+      color: 0x10151c, metalness: 0.55, roughness: 0.24, side: THREE.DoubleSide,
     });
-    const bucketMat = new THREE.MeshStandardMaterial({ color: 0x3a3e42, roughness: 0.35, metalness: 0.65 });
-    const hlGeo = new THREE.SphereGeometry(1, 24, 16);
-    const projInGeo = new THREE.CylinderGeometry(0.043, 0.043, 0.06, 18);
-    projInGeo.rotateX(Math.PI / 2);
-    const projOutGeo = new THREE.CylinderGeometry(0.037, 0.037, 0.06, 18);
-    projOutGeo.rotateX(Math.PI / 2);
-    const projRingInGeo = new THREE.TorusGeometry(0.045, 0.007, 8, 20);
-    const projRingOutGeo = new THREE.TorusGeometry(0.039, 0.007, 8, 20);
-    for (const side of [-1, 1]) {
-      const hl = new THREE.Group();
-      hl.position.set(side * 0.625, 0.772, 1.835);
-      hl.rotation.set(0.20, -side * 0.18, 0);
-      this.body.add(hl);
-      const addHl = (geo, mat, x = 0, y = 0, z = 0) => {
-        const m = new THREE.Mesh(geo, mat);
-        m.position.set(x, y, z);
-        hl.add(m);
-        return m;
-      };
-      const bucket = addHl(hlGeo, bucketMat, 0, -0.002, 0);
-      bucket.scale.set(0.150, 0.048, 0.278);
-      for (const [ox, pGeo, rGeo] of [
-        [-0.062, projInGeo, projRingInGeo],
-        [0.062, projOutGeo, projRingOutGeo],
-      ]) {
-        addHl(pGeo, this.hlMat, ox, 0.002, 0.075);
-        addHl(rGeo, chromeMat, ox, 0.002, 0.107);
+    const lampReflector = new THREE.MeshStandardMaterial({
+      color: 0x53616b, metalness: 0.75, roughness: 0.2, side: THREE.DoubleSide,
+    });
+    const projectorMat = new THREE.MeshPhysicalMaterial({
+      color: 0x24333f, metalness: 0.48, roughness: 0.12,
+      clearcoat: 1, clearcoatRoughness: 0.06, side: THREE.DoubleSide,
+    });
+    const hoodY = (x, z) => {
+      const { W, C, H } = bodyParams(z);
+      const u = Math.min(1, Math.abs(x) / (W * 0.875));
+      return C + (H - C) * u * u;
+    };
+    // A tapered quadrilateral, tessellated to follow the curved hood.
+    const lampPatch = (side, u0, u1, v0, v1, lift) => {
+      const rows = [];
+      for (let j = 0; j <= 12; j++) {
+        const v = v0 + (v1 - v0) * j / 12;
+        const row = [];
+        for (let i = 0; i <= 4; i++) {
+          const u = u0 + (u1 - u0) * i / 4;
+          const inner = 0.43 + 0.11 * v;
+          const outer = 0.68 + 0.075 * v;
+          const x = side * (inner + (outer - inner) * u);
+          const z = 2.12 - 0.43 * v - 0.075 * u;
+          row.push([x, hoodY(x, z) + lift, z]);
+        }
+        rows.push(row);
       }
-      const lens = addHl(hlGeo, lensMat, 0, 0, 0);
-      lens.scale.set(0.165, 0.056, 0.298);
-      lens.castShadow = false;
+      return buildGrid(rows, false);
+    };
+    for (const side of [-1, 1]) {
+      addMesh(lampPatch(side, 0, 1, 0, 1, 0.009), lampHousing);
+      addMesh(lampPatch(side, 0.10, 0.90, 0.10, 0.88, 0.012), lampReflector);
+      addMesh(lampPatch(side, 0.16, 0.84, 0.15, 0.80, 0.015), lampHousing);
+        // Dark projector optics, machined rings and small glass centres.
+      // Map each circular lens onto the same curved hood surface as its housing.
+      const optic = (cx, cz, r0, r1, lift) => {
+        const rows = [];
+        for (let j = 0; j <= 4; j++) {
+          const r = r0 + (r1 - r0) * j / 4;
+          const row = [];
+          for (let k = 0; k <= 32; k++) {
+            const a = 2 * Math.PI * k / 32;
+            const x = side * (cx + r * Math.cos(a));
+            const z = cz + r * Math.sin(a);
+            row.push([x, hoodY(x, z) + lift, z]);
+          }
+          rows.push(row);
+        }
+        return buildGrid(rows, false);
+      };
+      for (const [cx, cz, r] of [[0.55, 1.99, 0.061], [0.66, 1.91, 0.045]]) {
+        addMesh(optic(cx, cz, 0, r, 0.024), lampReflector);
+        addMesh(optic(cx, cz, r * 0.78, r * 0.93, 0.027), chromeMat);
+        addMesh(optic(cx, cz, 0, r * 0.70, 0.029), projectorMat);
+      }
+      addMesh(lampPatch(side, 0.12, 0.88, 0.78, 0.82, 0.022), this.hlMat);
     }
 
     // ---- side trim: fender vent, shut lines, handles, mirrors, skirts
@@ -1052,8 +1138,8 @@ export class Car {
     const wheels = [
       { def: wheelFront, pos: [0.80, 0.34, 1.45], front: true, radius: 0.34 },
       { def: wheelFront, pos: [-0.80, 0.34, 1.45], front: true, radius: 0.34 },
-      { def: wheelRear, pos: [0.80, 0.36, -1.45], front: false, radius: 0.36 },
-      { def: wheelRear, pos: [-0.80, 0.36, -1.45], front: false, radius: 0.36 },
+      { def: wheelRear, pos: [0.86, 0.36, -1.45], front: false, radius: 0.36 },
+      { def: wheelRear, pos: [-0.86, 0.36, -1.45], front: false, radius: 0.36 },
     ];
     for (const w of wheels) {
       const def = w.def;
@@ -1773,7 +1859,7 @@ export class ChaseCamera {
 }
 
 // ---------------------------------------------------------------- audio
-// Small synthesised engine: two oscillators following the rpm through a
+// Synthesised V8 engine: harmonic exhaust pulses following rpm through a
 // low-pass, plus wind and tyre-noise from a looping noise buffer. Created
 // lazily (browsers only allow audio after a user gesture); muted with B.
 export class CarAudio {
@@ -1807,24 +1893,32 @@ export class CarAudio {
     this.lp.Q.value = 1.2;
     this.engGain = ctx.createGain();
     this.engGain.gain.value = 0;
+    // A cross-plane V8-inspired exhaust pulse train. Harmonic balance gives
+    // the low fundamental weight while retaining a throaty midrange.
+    const real = new Float32Array(33);
+    const imag = new Float32Array(33);
+    const harmonics = [0, 1, 0.62, 0.36, 0.24, 0.15, 0.11, 0.08,
+      0.06, 0.045, 0.035, 0.028, 0.02];
+    for (let i = 1; i < harmonics.length; i++) imag[i] = harmonics[i];
+    const exhaustWave = ctx.createPeriodicWave(real, imag);
     this.o1 = ctx.createOscillator();
-    this.o1.type = "sawtooth";
+    this.o1.setPeriodicWave(exhaustWave);
     this.o2 = ctx.createOscillator();
-    this.o2.type = "square";
-    this.o3 = ctx.createOscillator(); // detuned twin for thickness
-    this.o3.type = "sawtooth";
+    this.o2.type = "sine"; // low half-order rumble
+    this.o3 = ctx.createOscillator();
+    this.o3.setPeriodicWave(exhaustWave);
     const g2 = ctx.createGain();
-    g2.gain.value = 0.35;
+    g2.gain.value = 0.34;
     const g3 = ctx.createGain();
-    g3.gain.value = 0.22;
-    // soft saturation = exhaust rasp instead of a clean synth buzz
+    g3.gain.value = 0.12;
     this.shaper = ctx.createWaveShaper();
-    const curve = new Float32Array(256);
-    for (let i = 0; i < 256; i++) {
-      const x = i / 128 - 1;
-      curve[i] = Math.tanh(2.2 * x) * 0.85;
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < curve.length; i++) {
+      const x = 2 * i / (curve.length - 1) - 1;
+      curve[i] = Math.tanh(1.7 * x) * 0.85;
     }
     this.shaper.curve = curve;
+    this.shaper.oversample = "2x";
     this.o1.connect(this.shaper).connect(this.lp);
     this.o3.connect(g3).connect(this.shaper);
     this.o2.connect(g2).connect(this.lp);
@@ -1864,15 +1958,15 @@ export class CarAudio {
     this.master.gain.setTargetAtTime(on ? this.volume * 0.5 : 0, t, 0.08);
     if (!on) return;
     const rpm = car.rpm;
-    const f = (rpm / 60) * 2; // 4-stroke, 4 cylinders: 2 firings per revolution
+    const f = Math.max(12, (rpm / 60) * 4); // four firings per revolution, four-stroke V8
     this.o1.frequency.setTargetAtTime(f, t, 0.03);
     this.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    this.o3.frequency.setTargetAtTime(f * 1.006, t, 0.03);
+    this.o3.frequency.setTargetAtTime(f * 1.002, t, 0.03);
     // filter opens with load, closes on overrun (engine braking burble)
     const load = car.throttle;
-    this.lp.frequency.setTargetAtTime(300 + rpm * 0.42 + load * 900, t, 0.05);
-    this.lp.Q.setTargetAtTime(1 + load * 1.6, t, 0.08);
-    this.engGain.gain.setTargetAtTime(0.1 + 0.3 * load + 0.09 * (rpm / 6600), t, 0.05);
+    this.lp.frequency.setTargetAtTime(180 + rpm * 0.22 + load * 650, t, 0.05);
+    this.lp.Q.setTargetAtTime(0.7 + load * 0.8, t, 0.08);
+    this.engGain.gain.setTargetAtTime(0.16 + 0.28 * load + 0.07 * (rpm / 6600), t, 0.05);
     this.intake.f.frequency.setTargetAtTime(500 + rpm * 0.38, t, 0.06);
     this.intake.g.gain.setTargetAtTime(load * 0.055 * Math.min(1, rpm / 3000), t, 0.06);
     const v = car.speedMs;
