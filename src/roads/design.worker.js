@@ -34,7 +34,7 @@ function makeTerrain(tmeta, heights) {
 self.onmessage = (event) => {
   const msg = event.data;
   if (!msg || msg.type !== "design") return;
-  const { id, terrain: tmeta, heights, roadClasses, roadWays, bridgeDecks, nRoad } = msg;
+  const { id, terrain: tmeta, heights, roadClasses, roadWays, bridgeDecks, nRoad, parkings } = msg;
   try {
     const h = heights instanceof Float32Array ? heights : new Float32Array(heights);
     const terrain = makeTerrain(tmeta, h);
@@ -43,7 +43,7 @@ self.onmessage = (event) => {
       const [idx, deck] = bridgeDecks[i];
       decks.set(idx, { deck: deck instanceof Float64Array ? deck : Float64Array.from(deck) });
     }
-    const city = { meta: { roadClasses } };
+    const city = { meta: { roadClasses }, parkings: parkings || [] };
     const result = designRoadsCore(
       terrain,
       city,

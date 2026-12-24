@@ -103,6 +103,7 @@ export async function designRoads(terrain, city, pre, opts = {}) {
     roadWays: roadWays.map((r) => ({ k: r.k, w: r.w, b: r.b, tu: r.tu, p: r.p })),
     bridgeDecks,
     nRoad,
+    parkings: (city.parkings || []).map((l) => ({ p: l.p })),
   };
   const id = nextId++;
   let core;

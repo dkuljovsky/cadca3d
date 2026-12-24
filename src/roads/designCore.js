@@ -12,6 +12,7 @@
 // never blocks the main thread. Expects the same (terrain, city, { roadWays, decks, nRoad })
 // shape as designRoads(); returns raw typed arrays + profile metadata instead of closures.
 import { PATH_CLASSES } from "./ribbons.js";
+import { fitLotPlanes, nodeInLot as lotInPoly, LOT_ROAD_BUF } from "./lotPlanes.js";
 
 const DS = 5; // node spacing along a road, m
 const W_TIE = 120; // junction / anchor tie weight
@@ -190,17 +191,48 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   }
   // roads whose footprints overlap (merges, hairpins next to a main road, crossings at grade) share one
   // surface there whatever their direction, otherwise one of them is buried or floats
-  const OVL_R = 4.5, W_OVL = 40, OVL_MAX = 10, OVL_F = 1;
+  const OVL_R = 4.5, W_OVL = 40, OVL_MAX = 10, OVL_F = 1, OVL_PAD = 1;
   let nOvl = 0;
   for (let wi = 0; wi < ways.length; wi++) {
     const w = ways[wi];
     for (let k = 1; k < w.n - 1; k++) {
       const s = nearestSeg(w.xs[k], w.zs[k], wi, OVL_MAX, (wj) => wj < wi);
       // footprints (not just centre lines) must share one surface: reach = half widths + margin
-      if (!s || s.d > Math.min(OVL_MAX, Math.max(OVL_R, (w.w + ways[s.wi].w) / 2 * OVL_F + 1))) continue;
+      if (!s || s.d > Math.min(OVL_MAX, Math.max(OVL_R, (w.w + ways[s.wi].w) / 2 * OVL_F + OVL_PAD))) continue;
       const a = ways[s.wi].v0 + s.k;
       addTerm(w.v0 + k, 1, a, -(1 - s.u), a + 1, -s.u, 0, W_OVL);
       nOvl++;
+    }
+  }
+
+  // parking lots: every road node inside a lot is pulled onto the lot's plane (flat, level aisles)
+  const W_LOT = 60;
+  const lotPlanes = fitLotPlanes(city.parkings || [], terrain.heightAt, (() => {
+    const a = [];
+    for (const w of ways) for (let k = 0; k < w.n; k++) a.push(w.xs[k], w.zs[k]);
+    return a;
+  })());
+  let nLot = 0;
+  if (city.parkings && city.parkings.length) {
+    const LC = 64, lg = new Map();
+    city.parkings.forEach((lot, li) => {
+      if (!lotPlanes[li]) return;
+      let bx0 = 1e9, bx1 = -1e9, bz0 = 1e9, bz1 = -1e9;
+      for (let i = 0; i < lot.p.length; i += 2) { bx0 = Math.min(bx0, lot.p[i]); bx1 = Math.max(bx1, lot.p[i]); bz0 = Math.min(bz0, lot.p[i + 1]); bz1 = Math.max(bz1, lot.p[i + 1]); }
+      for (let j = Math.floor((bz0 - LOT_ROAD_BUF) / LC); j <= Math.floor((bz1 + LOT_ROAD_BUF) / LC); j++) for (let i = Math.floor((bx0 - LOT_ROAD_BUF) / LC); i <= Math.floor((bx1 + LOT_ROAD_BUF) / LC); i++) {
+        const k = i + "," + j; let a = lg.get(k); if (!a) lg.set(k, (a = [])); a.push(li);
+      }
+    });
+    for (const w of ways) for (let k = 0; k < w.n; k++) {
+      const x = w.xs[k], z = w.zs[k], a = lg.get(Math.floor(x / LC) + "," + Math.floor(z / LC));
+      if (!a) continue;
+      for (const li of a) {
+        if (!lotInPoly(city.parkings[li].p, x, z)) continue;
+        const pl = lotPlanes[li];
+        addTerm(w.v0 + k, 1, -1, 0, -1, 0, pl[4] + pl[2] * (x - pl[0]) + pl[3] * (z - pl[1]), W_LOT);
+        nLot++;
+        break;
+      }
     }
   }
   // interior nodes of a way sitting on another way's end (T junctions where the side road ends on this
@@ -648,6 +680,6 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   return {
     anchorWorst, viols: viols.slice(0, 25), ways: ways.length, nodes: N, ties: nTies, parallel: nPar,
     overlap: nOvl, anchors: nAnch, rounds, worstBefore, worst, overFrac: over / tot, graded, capped,
-    fineCells: nFine, heights, fine: fineOut, fineRef: nFine > 0 ? fineRef : null, y, wayProfiles,
+    lotPlanes, lotNodes: nLot, fineCells: nFine, heights, fine: fineOut, fineRef: nFine > 0 ? fineRef : null, y, wayProfiles,
   };
 }

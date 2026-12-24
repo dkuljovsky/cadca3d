@@ -41,7 +41,8 @@ export async function surfaceMesh(items, terrain, yOff, uvFn, mat, name, opts = 
       const [u, vv] = uvFn(x, z, item);
       verts.push(x, z, u, vv);
       vmap.set(key, vi);
-      pos.push(x, terrain.heightAt(x, z) + yOff, z);
+      const pl = item.pl; // levelled lot: one flat plane, not draped on the terrain
+      pos.push(x, (pl ? pl[4] + pl[2] * (x - pl[0]) + pl[3] * (z - pl[1]) : terrain.heightAt(x, z)) + yOff, z);
       uv.push(u, vv);
       col.push(c.r, c.g, c.b);
       return vi;

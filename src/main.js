@@ -12,6 +12,7 @@ import { createTerrain, paintTerrain, buildTerrainMesh } from "./terrain.js";
 import { buildBuildings } from "./buildings/index.js";
 import { buildRoads, prepareBridgeDecks, designRoads } from "./roads/index.js";
 import { carveWater } from "./nature/riverbed.js";
+import { levelLots } from "./nature/lots.js";
 import {
   buildGreens,
   buildWater,
@@ -406,6 +407,8 @@ async function boot() {
   // rivers/streams/ponds: dig real channels (after the road design; road corridors stay untouched)
   terrain.waterModel = await carveWater(terrain, city);
   __mark("carveWater");
+  await levelLots(terrain, city, { planes: roadDesign?.lotPlanes });
+  __mark("levelLots");
   if (roadDesign)
     console.info("road design", {
       ways: roadDesign.ways,
