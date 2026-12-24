@@ -107,7 +107,10 @@ const settings = {
   sound: true,
 };
 try {
-  Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
+  Object.assign(
+    settings,
+    JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"),
+  );
 } catch {
   /* private mode etc: defaults are fine */
 }
@@ -140,22 +143,21 @@ function setUiState(state) {
   if (state === "menu") {
     startBtn.textContent = "Štart";
     startBtn.disabled = false;
-    if (fineEl) fineEl.textContent = "Mesto sa stavia až po stlačení Štart.";
+    if (fineEl) fineEl.textContent = "Svet sa stavia až po stlačení Štart.";
   } else if (state === "building") {
     startBtn.textContent = "Staviam…";
     startBtn.disabled = true;
     progressEl.classList.remove("hidden");
     if (fineEl) fineEl.textContent = "Generujem budovy, ulice, lesy a terén.";
   } else if (state === "ready") {
-    startBtn.textContent = "Vstúpiť do Čadce";
+    startBtn.textContent = "Vstúpiť";
     startBtn.disabled = false;
     progressEl.classList.add("hidden");
     if (fineEl)
       fineEl.textContent = TOUCH_UI
         ? "Ťuknutím na Vstúpiť začnite. MENU otvorí nastavenia."
         : "Kurzor myši sa uzamkne. Esc otvorí menu.";
-    if (TOUCH_UI)
-      setTimeout(() => game?.resume(), 60);
+    if (TOUCH_UI) setTimeout(() => game?.resume(), 60);
   } else if (state === "paused") {
     eyebrowEl.textContent = "Pozastavené";
     startBtn.textContent = "Pokračovať";
@@ -167,7 +169,7 @@ function setUiState(state) {
         ? "V hre ťuknite na MENU a vrátite sa sem."
         : "V hre stlačte Esc a vrátite sa sem.";
   } else if (state === "playing") {
-    eyebrowEl.textContent = "Prechádzateľná 3D mapa · OpenStreetMap";
+    eyebrowEl.textContent = "3D mapa · OpenStreetMap";
   }
 }
 
@@ -185,9 +187,11 @@ TIMES.forEach((t, i) => {
   timeSelect.appendChild(opt);
 });
 function syncSettingsUi() {
-  document.querySelectorAll("#set-quality button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.quality === settings.quality),
-  );
+  document
+    .querySelectorAll("#set-quality button")
+    .forEach((b) =>
+      b.classList.toggle("active", b.dataset.quality === settings.quality),
+    );
   timeSelect.value = String(settings.time);
   $("#set-sens").value = String(settings.sens);
   $("#set-fov").value = String(settings.fov);
@@ -205,7 +209,10 @@ function applySettings() {
   game.player._baseFov = settings.fov;
   game.chaseCam.baseFov = settings.fov;
   game.carAudio.muted = !settings.sound;
-  game.hud.classList.toggle("hidden", !settings.status || uiState !== "playing");
+  game.hud.classList.toggle(
+    "hidden",
+    !settings.status || uiState !== "playing",
+  );
   if (uiState === "playing")
     game.mmWrap.classList.toggle("hidden", !settings.minimap);
   if (game.qualityReady && (settings.quality === "low") !== game.isLowQuality())
@@ -294,7 +301,6 @@ startBtn.addEventListener("click", () => {
   }
 });
 if (SHOT) overlayEl.classList.add("hidden");
-
 
 const BOOT_LOG = params.get("bootlog") === "1";
 const __bootStart = performance.now();
@@ -405,7 +411,10 @@ async function boot() {
   __mark("designRoads");
   roadPre.design = roadDesign;
   // the terrain always adapts to the road: embankments instead of drops beside a raised road
-  if (roadDesign) { await fillRoadBanks(terrain, city, roadDesign, roadPre); __mark("roadBanks"); }
+  if (roadDesign) {
+    await fillRoadBanks(terrain, city, roadDesign, roadPre);
+    __mark("roadBanks");
+  }
   // rivers/streams/ponds: dig real channels (after the road design; road corridors stay untouched)
   terrain.waterModel = await carveWater(terrain, city);
   __mark("carveWater");
@@ -422,7 +431,9 @@ async function boot() {
     }
   }
   if (chapelFixes)
-    console.info(`[landmarks] ${chapelFixes} chapels normalised from church towers to chapel turrets`);
+    console.info(
+      `[landmarks] ${chapelFixes} chapels normalised from church towers to chapel turrets`,
+    );
   await levelLots(terrain, city, { planes: roadDesign?.lotPlanes });
   __mark("levelLots");
   if (roadDesign)
@@ -608,10 +619,15 @@ async function boot() {
       for (const rec of roads.tunnels.records) {
         const sm = rec.samples;
         for (let i = 0; i < sm.length - 1; i += stride) {
-          const a = sm[i], b = sm[Math.min(sm.length - 1, i + stride)];
+          const a = sm[i],
+            b = sm[Math.min(sm.length - 1, i + stride)];
           segs.push({
-            ax: a.x, az: a.z, yA: a.y,
-            bx: b.x, bz: b.z, yB: b.y,
+            ax: a.x,
+            az: a.z,
+            yA: a.y,
+            bx: b.x,
+            bz: b.z,
+            yB: b.y,
             halfW: rec.halfW,
             ceil: rec.clearance,
           });
@@ -717,7 +733,11 @@ async function boot() {
     scene.add(grandstands);
     lodUpdaters.push(grandstands);
   }
-  const observationTowers = buildObservationTowers(city, terrain, bld.collision);
+  const observationTowers = buildObservationTowers(
+    city,
+    terrain,
+    bld.collision,
+  );
   if (observationTowers) {
     scene.add(observationTowers);
     lodUpdaters.push(observationTowers);
@@ -899,8 +919,12 @@ async function boot() {
     }),
   );
   await addBuilt("shelters", () => buildShelters(city, terrain));
-  await addBuilt("platforms", () => buildPlatforms(city, terrain, bld.collision));
-  await addBuilt("catenary", () => buildCatenary(city, terrain, roads.deckEdgeAt));
+  await addBuilt("platforms", () =>
+    buildPlatforms(city, terrain, bld.collision),
+  );
+  await addBuilt("catenary", () =>
+    buildCatenary(city, terrain, roads.deckEdgeAt),
+  );
   await addBuilt("bus station areas", () =>
     buildBusStationAreas(city, terrain),
   );
@@ -1027,7 +1051,14 @@ async function boot() {
     tunnelAt: roads.tunnelAt,
   });
   // touch joystick / buttons / drag-look (visible only on hover-less devices)
-  const touchCtl = setupTouch({ player, canvas, onMenu: () => { document.exitPointerLock?.(); player._setFallback(false); } });
+  const touchCtl = setupTouch({
+    player,
+    canvas,
+    onMenu: () => {
+      document.exitPointerLock?.();
+      player._setFallback(false);
+    },
+  });
 
   // ---------------------------------------------------------- car
   // Simcade driving mode (V): the car is a real object in the scene, the
@@ -1048,19 +1079,25 @@ async function boot() {
   let driveMode = false;
   function resetCarToRoad() {
     const classes = city.meta.roadClasses;
-    let bestD2 = Infinity, best = null;
+    let bestD2 = Infinity,
+      best = null;
     for (const r of city.roads) {
       if (r.tu) continue;
       const name = classes[r.k]?.name;
       if (!name || PATH_CLASSES.has(name)) continue;
       const p = r.p;
       for (let i = 0; i + 3 < p.length; i += 2) {
-        const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
-        const dx = bx - ax, dz = bz - az;
+        const ax = p[i],
+          az = p[i + 1],
+          bx = p[i + 2],
+          bz = p[i + 3];
+        const dx = bx - ax,
+          dz = bz - az;
         const l2 = dx * dx + dz * dz || 1e-9;
         let t = ((car.position.x - ax) * dx + (car.position.z - az) * dz) / l2;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const px = ax + dx * t, pz = az + dz * t;
+        const px = ax + dx * t,
+          pz = az + dz * t;
         const d2 = (car.position.x - px) ** 2 + (car.position.z - pz) ** 2;
         if (d2 < bestD2) {
           bestD2 = d2;
@@ -1080,9 +1117,7 @@ async function boot() {
     const dir =
       Math.sin(car.rotation) * best.dx + Math.cos(car.rotation) * best.dz;
     const rot =
-      dir >= 0
-        ? Math.atan2(best.dx, best.dz)
-        : Math.atan2(-best.dx, -best.dz);
+      dir >= 0 ? Math.atan2(best.dx, best.dz) : Math.atan2(-best.dx, -best.dz);
     car.reset(best.x, y, best.z, rot);
     chaseCam.snap();
     toast("Auto presunuté na najbližšiu cestu");
@@ -1264,11 +1299,7 @@ async function boot() {
   applySettings();
 
   function updateHud() {
-    badge.textContent = driveMode
-      ? "JAZDA"
-      : player.fly
-        ? "LET"
-        : "CHÔDZA";
+    badge.textContent = driveMode ? "JAZDA" : player.fly ? "LET" : "CHÔDZA";
     statusEl.classList.toggle("flying", player.fly && !driveMode);
     speedEl.textContent = driveMode
       ? Math.round(car.speedMs * 3.6) +
