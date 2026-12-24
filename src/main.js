@@ -11,6 +11,7 @@ import { qualityPreset } from "./quality.js";
 import { createTerrain, paintTerrain, buildTerrainMesh } from "./terrain.js";
 import { buildBuildings } from "./buildings/index.js";
 import { buildRoads, prepareBridgeDecks, designRoads } from "./roads/index.js";
+import { PATH_CLASSES } from "./roads/ribbons.js";
 import { carveWater } from "./nature/riverbed.js";
 import { levelLots } from "./nature/lots.js";
 import { fillRoadBanks } from "./roads/banks.js";
@@ -1045,6 +1046,47 @@ async function boot() {
   );
   const carAudio = new CarAudio();
   let driveMode = false;
+  function resetCarToRoad() {
+    const classes = city.meta.roadClasses;
+    let bestD2 = Infinity, best = null;
+    for (const r of city.roads) {
+      if (r.tu) continue;
+      const name = classes[r.k]?.name;
+      if (!name || PATH_CLASSES.has(name)) continue;
+      const p = r.p;
+      for (let i = 0; i + 3 < p.length; i += 2) {
+        const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
+        const dx = bx - ax, dz = bz - az;
+        const l2 = dx * dx + dz * dz || 1e-9;
+        let t = ((car.position.x - ax) * dx + (car.position.z - az) * dz) / l2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = ax + dx * t, pz = az + dz * t;
+        const d2 = (car.position.x - px) ** 2 + (car.position.z - pz) ** 2;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = { x: px, z: pz, dx, dz, bridge: !!r.b };
+        }
+      }
+    }
+    if (!best) {
+      toast("Cesta sa nenašla");
+      return;
+    }
+    let y = best.bridge
+      ? roads.deckSurfaceAt(best.x, best.z, Infinity)
+      : roads.groundSurfaceAt(best.x, best.z, Infinity);
+    if (!Number.isFinite(y)) y = roads.bridgeAt(best.x, best.z, Infinity);
+    if (!Number.isFinite(y)) y = terrain.heightAt(best.x, best.z);
+    const dir =
+      Math.sin(car.rotation) * best.dx + Math.cos(car.rotation) * best.dz;
+    const rot =
+      dir >= 0
+        ? Math.atan2(best.dx, best.dz)
+        : Math.atan2(-best.dx, -best.dz);
+    car.reset(best.x, y, best.z, rot);
+    chaseCam.snap();
+    toast("Auto presunuté na najbližšiu cestu");
+  }
   function toggleDrive() {
     driveMode = !driveMode;
     touchCtl?.setDriveMode(driveMode);
@@ -1194,6 +1236,7 @@ async function boot() {
       settings.quality = lowQuality ? "full" : "low";
       applySettings();
     } else if (code === "KeyV") toggleDrive();
+    else if (code === "KeyR" && driveMode) resetCarToRoad();
     else if (code === "KeyC" && driveMode)
       chaseCam.toggle(); // chase <-> hood view
     else if (code === "KeyB" && driveMode) {
@@ -1524,6 +1567,7 @@ async function boot() {
     stars,
     bld,
     roads,
+    car,
     trees,
     treeImpostors,
     surfaces,

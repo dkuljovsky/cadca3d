@@ -845,6 +845,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           },
           terrain,
         );
+      addDeckSegments(deckSegs, r.p, bd.deck, 2.45);
     } else {
       const drawRailGround = (pp) => {
         addRibbon(ballast, pp, 2.8, 0.17, 3, terrain, 0, null, 4);
@@ -870,8 +871,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
             (i) => rp.y[a + i],
             0,
             true, // taller embankment skirts on the approach to a lifted deck
-            null,
-            0,
+            groundSegs,
+            2.45,
             skirt,
           );
           addRibbon(

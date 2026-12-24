@@ -29,6 +29,7 @@ Open the page, click **Click to explore**, and walk around. (If the browser bloc
 | `C` / `Ctrl`             | Descend (fly)                                                                             |
 | `F`                      | Toggle fly mode                                                                           |
 | `V`                      | Toggle drive mode (arcade car: W/S throttle & brake, A/D steer, Space handbrake)          |
+| `R`                      | Teleport the car to the nearest drivable road (drive mode)                                |
 | Mouse wheel              | Fly speed (in fly mode)                                                                   |
 | `N`                      | Cycle time of day (Day → Sunset → Night → Sunrise)                                        |
 | `L`                      | Toggle low performance mode                                                               |
@@ -48,10 +49,7 @@ All scene data is pre-baked into two static files in `public/data/`, so the app 
 
 ```bash
 npm run fetch      # node scripts/fetch-city.mjs
-npm run lcm        # rebuild only public/data/lcm.bin (includes data/green-overlay.*)
 ```
-
-Manual green land-cover corrections live in `data/` — see [`docs/green-overlay.md`](docs/green-overlay.md).
 
 The script:
 
@@ -114,7 +112,6 @@ src/
     build.js            assembles the road, rail and bridge meshes
 scripts/
   fetch-city.mjs        pipeline orchestrator: OSM + LiDAR → public/data/
-  build-lcm.mjs         quick rebuild of lcm.bin with manual green overlays
   download-pbf.mjs      parallel-chunk downloader for the OSM extract
   road-profile.mjs      smoothed design-grade profiles for roads/rails
   lib/
@@ -127,8 +124,7 @@ scripts/
     pipeline/
       layers.mjs        OSM elements → buildings/roads/greens/... layers
       sculpt.mjs        road & rail bed grading, river channel carving
-      rasters.mjs       optional canopy-height (CHM) and land-cover (LCM) grids
-data/                   tracked manual overlays (green-overlay.geojson / .png)
+      aux.mjs           optional canopy-height (CHM) and land-cover (LCM) grids
 public/data/            generated dataset (city.json, terrain.bin, ...)
 .cache/                 cached OSM extract and LiDAR mosaic (created by the fetch script)
 ```

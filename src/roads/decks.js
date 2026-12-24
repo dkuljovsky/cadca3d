@@ -3,7 +3,10 @@
 
 // ------------------------------------------------------------------ walkable deck query
 
+let deckGroupSeq = 0;
+
 export function addDeckSegments(segs, p, deck, halfW) {
+  const g = ++deckGroupSeq;
   for (let i = 0; i < p.length / 2 - 1; i++) {
     segs.push({
       ax: p[i * 2],
@@ -13,6 +16,7 @@ export function addDeckSegments(segs, p, deck, halfW) {
       ya: deck[i],
       yb: deck[i + 1],
       hw: halfW,
+      g,
     });
   }
 }
@@ -45,25 +49,60 @@ function querySegmentIndex(index, x, z, y, maxBelow) {
   );
   if (!arr) return -Infinity;
   let best = -Infinity;
+  let groups = null;
+  // Clamped endpoints keep bends covered, but a deck's endpoint must not reach
+  // back along the road it joins: otherwise the higher end of the next deck
+  // lifts the surface several metres before the shared node.
+  let fallbackBest = -Infinity;
+  let fallbackGroups = null;
   for (let i = 0; i < arr.length; i++) {
     const s = arr[i];
     const dx = s.bx - s.ax,
       dz = s.bz - s.az;
     const len2 = dx * dx + dz * dz || 1e-9;
     let t = ((x - s.ax) * dx + (z - s.az) * dz) / len2;
+    const inRange = t >= 0 && t <= 1;
     if (t < 0) t = 0;
     else if (t > 1) t = 1;
     const px = s.ax + dx * t,
       pz = s.az + dz * t;
     const ddx = x - px,
       ddz = z - pz;
-    if (ddx * ddx + ddz * ddz > (s.hw + 0.3) * (s.hw + 0.3)) continue;
+    const dist2 = ddx * ddx + ddz * ddz;
+    if (dist2 > (s.hw + 0.3) * (s.hw + 0.3)) continue;
     const dy = s.ya + (s.yb - s.ya) * t;
     // only surfaces at (or just below) the walker's feet count, so you can
     // walk underneath a bridge without being snapped up onto its deck
-    if (y >= dy - maxBelow && dy > best) best = dy;
+    if (y < dy - maxBelow) continue;
+    // A polyline's own consecutive segments share a group: pick only the
+    // closest one, otherwise a neighbouring segment's clamped endpoint (higher
+    // on an uphill deck) wins within the whole road half-width and the surface
+    // rises in a step at every subdivision joint. Different decks still resolve
+    // to the highest one below the walker.
+    if (inRange) {
+      if (s.g == null) {
+        if (dy > best) best = dy;
+      } else {
+        if (!groups) groups = new Map();
+        const prev = groups.get(s.g);
+        if (!prev || dist2 < prev.dist2) groups.set(s.g, { dist2, dy });
+      }
+    } else if (s.g == null) {
+      if (dy > fallbackBest) fallbackBest = dy;
+    } else {
+      if (!fallbackGroups) fallbackGroups = new Map();
+      const prev = fallbackGroups.get(s.g);
+      if (!prev || dist2 < prev.dist2)
+        fallbackGroups.set(s.g, { dist2, dy });
+    }
   }
-  return best;
+  if (groups)
+    for (const v of groups.values()) if (v.dy > best) best = v.dy;
+  if (best > -Infinity) return best;
+  if (fallbackGroups)
+    for (const v of fallbackGroups.values())
+      if (v.dy > fallbackBest) fallbackBest = v.dy;
+  return fallbackBest;
 }
 
 // Ground roads overlap constantly (junctions, dual carriageways, parallel

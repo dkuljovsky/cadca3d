@@ -1135,10 +1135,26 @@ export class Car {
     this.exhaustSmoke?.setEnabled(!low);
   }
 
+  /** Nearest nearby pose with no building overlap, for spawning/resetting by a wall. */
+  freePose(x, z, rotation) {
+    if (!this.hitBlocked(x, z, rotation)) return [x, z];
+    for (let r = 0.75; r <= 9; r += 0.75) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2;
+        const nx = x + Math.cos(a) * r, nz = z + Math.sin(a) * r;
+        if (!this.hitBlocked(nx, nz, rotation)) return [nx, nz];
+      }
+    }
+    return [x, z];
+  }
+
   /** Place the car at (x, z) facing rotation (rad, +z forward at 0). */
   reset(x, y, z, rotation) {
     this.position.set(x, this.surfaceAt(x, z, y + 0.6), z);
     this.rotation = rotation;
+    const [fx, fz] = this.freePose(x, z, rotation);
+    if (fx !== x || fz !== z)
+      this.position.set(fx, this.surfaceAt(fx, fz, y + 0.6), fz);
     this.velocity.set(0, 0, 0);
     this.u = this.vl = this.yawRate = 0;
     this.v_long = 0;
@@ -1215,8 +1231,8 @@ export class Car {
   }
 
   /** Two-circle test along the car's own axis against the building hash. */
-  hitBlocked(x, z) {
-    const fx = Math.sin(this.rotation), fz = Math.cos(this.rotation);
+  hitBlocked(x, z, rot = this.rotation) {
+    const fx = Math.sin(rot), fz = Math.cos(rot);
     const yRef = this.position.y + 1.0;
     return this.blocked(x + fx * 1.3, z + fz * 1.3, yRef) || this.blocked(x - fx * 1.3, z - fz * 1.3, yRef);
   }
@@ -1462,7 +1478,14 @@ export class Car {
     }
 
     // ---- integrate heading and position (world velocity from the new body velocity)
-    this.rotation += r * h;
+    const nextRot = this.rotation + r * h;
+    if (r !== 0 && this.hitBlocked(this.position.x, this.position.z, nextRot)) {
+      // turning into a wall must not put the body inside it; once overlapped
+      // every candidate move is blocked and the car is stuck for good
+      r = 0;
+    } else {
+      this.rotation = nextRot;
+    }
     // In the air the chassis may keep yawing, but the centre of mass keeps
     // following the direction it took off in: counter-rotate the body-frame
     // velocity so the world-space velocity does not turn with the body.
@@ -1483,11 +1506,21 @@ export class Car {
     } else {
       const freeX = !this.hitBlocked(nx, this.position.z);
       const freeZ = !this.hitBlocked(this.position.x, nz);
-      if (freeX) this.position.x = nx;
-      if (freeZ) this.position.z = nz;
-      if (!freeX) vx *= -0.25;
-      if (!freeZ) vz *= -0.25;
-      if (!freeX && !freeZ) { vx *= 0.4; vz *= 0.4; }
+      // Never apply both axis moves when the diagonal itself is blocked: that
+      // lands the car inside corners and every later move stays blocked.
+      if (
+        freeX &&
+        (!freeZ || Math.abs(nx - this.position.x) >= Math.abs(nz - this.position.z))
+      ) {
+        this.position.x = nx;
+        vz *= -0.25;
+      } else if (freeZ) {
+        this.position.z = nz;
+        vx *= -0.25;
+      } else {
+        vx *= -0.1;
+        vz *= -0.1;
+      }
       u = vx * sn + vz * cs;
       vl = vx * cs - vz * sn;
       r *= 0.6;
