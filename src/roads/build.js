@@ -548,15 +548,13 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const marking =
       surface !== 0
         ? 0
-        : lanes >= 4
-          ? 2
-          : lanes >= 2
-            ? 1
-            : lanes === 1
+        : lanes >= 2
+          ? lanes
+          : lanes === 1
+            ? 0
+            : oneWay
               ? 0
-              : oneWay
-                ? 0
-                : 1;
+              : 2;
     const out = isPath
       ? surface === 4
         ? paths
@@ -954,8 +952,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       ({ map, bumpMap } = makeUnpavedRoadMaps(anisotropy));
     } else {
       map = makeRoadTexture(anisotropy, {
-        centerLine: b.marking >= 1,
-        lanes: b.marking === 2 ? 4 : 2,
+        centerLine: b.marking >= 2,
+        lanes: b.marking,
       });
       bumpMap = makeRoadBump(anisotropy);
     }
@@ -1034,7 +1032,10 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     if (!buf.idx.length) continue;
     await slice();
     const mat = new THREE.MeshStandardMaterial({
-      map: makeRoadTexture(anisotropy, { centerLine: marking >= 1 }),
+      map: makeRoadTexture(anisotropy, {
+        centerLine: marking >= 2,
+        lanes: marking,
+      }),
       bumpMap: makeRoadBump(anisotropy),
       bumpScale: 0.9,
       roughness: 0.92,

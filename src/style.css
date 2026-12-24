@@ -89,6 +89,9 @@ body,
   body.playing & {
     display: block;
   }
+  body.driving & {
+    display: none;
+  }
 }
 
 /* ---------- HUD: status pill only ---------- */

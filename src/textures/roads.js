@@ -315,12 +315,14 @@ function buildRoadLayers() {
 
 /**
  * Road surface: u spans the full road width, v repeats every 12 m.
- * Contains the asphalt grain and painted markings: a dashed centre line and,
- * on roads with 4+ lanes, dashed lane dividers at quarter width.
+ * Contains the asphalt grain and painted markings: a dashed centre line on
+ * even lane counts and dashed lane dividers at every lane boundary
+ * (i / lanes for each boundary inside the carriageway).
  */
 const roadTexCache = new Map();
 export function makeRoadTexture(anisotropy = 8, { centerLine = true, lanes = 2 } = {}) {
-  const key = (centerLine ? "l" : "n") + Math.min(lanes, 4) + anisotropy;
+  const nLanes = centerLine ? Math.max(2, Math.min(lanes, 8)) : 0;
+  const key = (centerLine ? "l" : "n") + nLanes + anisotropy;
   if (roadTexCache.has(key)) return roadTexCache.get(key);
   const { color } = buildRoadLayers();
   const W = ROAD_W, H = ROAD_H;
@@ -346,10 +348,9 @@ export function makeRoadTexture(anisotropy = 8, { centerLine = true, lanes = 2 }
       paint(H / 2);
       ctx.drawImage(dc, 0, 0);
     };
-    paintLine(0.5, 16, 296);
-    if (lanes >= 4) {
-      paintLine(0.25, 9, 200);
-      paintLine(0.75, 9, 200);
+    for (let i = 1; i < nLanes; i++) {
+      const centre = i * 2 === nLanes;
+      paintLine(i / nLanes, centre ? 16 : 9, centre ? 296 : 200);
     }
   }
   const t = canvasTex(c, { anisotropy });
@@ -541,12 +542,12 @@ const pathTexCache = new Map();
 function buildPathMaps(variant = "default") {
   const S = 192;
   if (variant === "cobble") {
-    // Grey rectangular setts in running bond (like Slovak sett streets):
-    // 2:1 blocks, half-offset rows, thin dark joints, subtle tone spread.
+    // Pale concrete setts in running bond: same light shade as the concrete
+    // panels on paved town ground, matched to their vertex shading.
     const rnd = mulberry(3377);
     const [c, ctx] = makeCanvas(S, S);
     const [bc, bctx] = makeCanvas(S, S);
-    ctx.fillStyle = "#3f4245"; // joints
+    ctx.fillStyle = "#aba79f"; // joints
     ctx.fillRect(0, 0, S, S);
     bctx.fillStyle = "#3a3a3a";
     bctx.fillRect(0, 0, S, S);
@@ -557,20 +558,23 @@ function buildPathMaps(variant = "default") {
       for (let i = -1; i < cols + 1; i++) {
         const x = i * bw + off + 1, y = j * bh + 1;
         const w = bw - 2, h = bh - 2;
-        const v = 0.82 + rnd() * 0.3;
-        const grey = Math.min(255, 118 * v);
-        ctx.fillStyle = `rgb(${grey | 0},${(grey * 1.02) | 0},${(grey * 1.05) | 0})`;
+        const v = 0.94 + rnd() * 0.06;
+        const warm = (rnd() - 0.5) * 0.02;
+        const R = Math.min(255, 200 * v * (1 + warm)) | 0;
+        const G = Math.min(255, 197 * v) | 0;
+        const B = Math.min(255, 190 * v * (1 - warm)) | 0;
+        ctx.fillStyle = `rgb(${R},${G},${B})`;
         ctx.fillRect(x, y, w, h);
-        ctx.fillStyle = "rgba(255,255,255,0.10)";
+        ctx.fillStyle = "rgba(255,255,255,0.20)";
         ctx.fillRect(x, y, w, 1.4);
-        ctx.fillStyle = "rgba(20,22,24,0.20)";
+        ctx.fillStyle = "rgba(90,86,78,0.12)";
         ctx.fillRect(x, y + h - 1.4, w, 1.4);
         const bv = (140 + rnd() * 80) | 0;
         bctx.fillStyle = `rgb(${bv},${bv},${bv})`;
         bctx.fillRect(x, y, w, h);
       }
     }
-    speckle(ctx, S, S, 7);
+    speckle(ctx, S, S, 6);
     speckle(bctx, S, S, 9);
     return { map: c, bump: bc };
   }

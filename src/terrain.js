@@ -134,7 +134,7 @@ export async function paintTerrain(terrain, city, opts = {}) {
   const lin = (hex) => { const k = new THREE.Color(hex); return [k.r, k.g, k.b]; };
   const LOW = lin(0xa8b895), MID = lin(0x93a686), HIGH = lin(0x809276), ROCK = lin(0x9d998f);
   const DRY = lin(0xbeb68f), LUSH = lin(0x8ba57f);
-  const PAVE = lin(0xb8b4aa), PAVE_WORN = lin(0xa7a29b), BED = lin(0x6d776e);
+  const PAVE = lin(0xd8d6d0), PAVE_WORN = lin(0xc7c4bc), BED = lin(0x6d776e);
 
   const bakeList = [];
   const overlayGreens = [];

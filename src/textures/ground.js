@@ -174,86 +174,100 @@ export async function makeGrassTexture(anisotropy = 8) {
 }
 
 /**
- * Neutral pavement detail map for built-up ground, tiled every ~18 m:
- * 16 x 16 concrete paving slabs laid in running bond, with per-slab tone
- * variation, beveled joints, expansion joints, patches, cracks and dirt.
- * Multiplied by the grey vertex colours painted between buildings.
+ * Light poured-concrete ground map for built-up / residential areas, tiled
+ * every ~18 m: large pale concrete panels with saw-cut control joints,
+ * subtle tonal mottling, broom/aggregate grain, light wear and a few faint
+ * hairline cracks. Multiplied by the light grey vertex colours painted
+ * between buildings.
  */
 export function makePavementTexture(anisotropy = 8) {
-  const S = 512, N = 16, CELL = S / N;
+  const S = 512, N = 4, CELL = S / N;
   const rnd = mulberry(2287);
   const [c, ctx] = makeCanvas(S, S);
-  ctx.fillStyle = "#b4b0a7";
+  ctx.fillStyle = "#e2e0da";
   ctx.fillRect(0, 0, S, S);
 
   for (let r = 0; r < N; r++) {
-    const off = (r % 2) * (CELL / 2);
-    for (let k = -1; k < N; k++) {
-      const x = k * CELL + off, y = r * CELL;
-      const v = 0.86 + rnd() * 0.13;
-      const warm = (rnd() - 0.5) * 0.04;
-      const R = Math.min(255, 224 * v * (1 + warm)) | 0;
-      const G = Math.min(255, 220 * v) | 0;
-      const B = Math.min(255, 213 * v * (1 - warm)) | 0;
+    for (let k = 0; k < N; k++) {
+      const x = k * CELL, y = r * CELL;
+      const v = 0.972 + rnd() * 0.028;
+      const warm = (rnd() - 0.5) * 0.018;
+      const R = Math.min(255, 242 * v * (1 + warm)) | 0;
+      const G = Math.min(255, 240 * v) | 0;
+      const B = Math.min(255, 234 * v * (1 - warm)) | 0;
       ctx.fillStyle = `rgb(${R},${G},${B})`;
       ctx.fillRect(x, y, CELL, CELL);
-      // bevel highlight + shade
-      ctx.fillStyle = "rgba(255,255,255,0.19)";
+      // soft bevel highlight + shade
+      ctx.fillStyle = "rgba(255,255,255,0.20)";
       ctx.fillRect(x + 2, y + 2, CELL - 4, 1.5);
       ctx.fillRect(x + 2, y + 2, 1.5, CELL - 4);
-      ctx.fillStyle = "rgba(46,42,36,0.20)";
+      ctx.fillStyle = "rgba(90,86,78,0.08)";
       ctx.fillRect(x + 2, y + CELL - 3, CELL - 4, 1.5);
       ctx.fillRect(x + CELL - 3, y + 2, 1.5, CELL - 4);
-      // joint
-      ctx.fillStyle = "rgba(66,61,53,0.42)";
-      ctx.fillRect(x, y, CELL, 2);
-      ctx.fillRect(x, y, 2, CELL);
-      // worn / replaced paver
-      if (rnd() < 0.06) {
-        ctx.fillStyle = rnd() < 0.5 ? "rgba(60,56,50,0.10)" : "rgba(250,248,242,0.10)";
-        ctx.fillRect(x + 2, y + 2, CELL - 4, CELL - 4);
-      }
     }
   }
-  // expansion joints every 4 slabs (4.5 m)
-  ctx.fillStyle = "rgba(52,48,42,0.34)";
-  ctx.fillRect(0, 0, S, 4);
-  ctx.fillRect(0, 0, 4, S);
-  ctx.fillRect(0, S - 2, S, 4);
-  ctx.fillRect(S - 2, 0, 4, S);
-  ctx.fillStyle = "rgba(255,255,255,0.15)";
-  ctx.fillRect(0, 4, S, 1.5);
-  ctx.fillRect(4, 0, 1.5, S);
+  // saw-cut control joints: thin light-grey seams, not dark gaps
+  ctx.fillStyle = "rgba(112,107,98,0.34)";
+  for (let i = 0; i < N; i++) {
+    const p = i * CELL;
+    ctx.fillRect(p, 0, 2, S);
+    ctx.fillRect(0, p, S, 2);
+  }
+  ctx.fillStyle = "rgba(255,255,255,0.22)";
+  for (let i = 0; i < N; i++) {
+    const p = i * CELL + 2;
+    ctx.fillRect(p, 0, 1, S);
+    ctx.fillRect(0, p, S, 1);
+  }
 
-  // stains, wear patches, moss/dirt collecting in the joints
-  for (let i = 0; i < 26; i++) {
-    const px = rnd() * S, py = rnd() * S, r = 14 + rnd() * 68;
+  // fine broom / aggregate grain
+  for (let i = 0; i < 6000; i++) {
+    const x = rnd() * S, y = rnd() * S;
+    const dark = rnd() < 0.5;
+    const a = 0.025 + rnd() * 0.045;
+    ctx.fillStyle = dark
+      ? `rgba(92,88,80,${a})`
+      : `rgba(255,255,252,${a})`;
+    ctx.fillRect(x, y, 1 + rnd() * 2, 1);
+  }
+
+  // faint tonal mottling, wear and light dirt
+  for (let i = 0; i < 18; i++) {
+    const px = rnd() * S, py = rnd() * S, r = 22 + rnd() * 74;
     for (const [tx, ty] of [[0, 0], [S, 0], [-S, 0], [0, S], [0, -S]]) {
       const x = px + tx, y = py + ty;
       if (x + r < 0 || x - r > S || y + r < 0 || y - r > S) continue;
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
       const pick = rnd();
-      g.addColorStop(0, pick < 0.46 ? "rgba(90,84,74,0.085)" : pick < 0.72 ? "rgba(255,252,244,0.075)" : "rgba(94,104,78,0.075)");
+      g.addColorStop(
+        0,
+        pick < 0.55
+          ? "rgba(118,112,102,0.055)"
+          : pick < 0.82
+            ? "rgba(255,253,247,0.06)"
+            : "rgba(128,134,120,0.04)",
+      );
       g.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = g;
       ctx.fillRect(x - r, y - r, r * 2, r * 2);
     }
   }
-  // hairline cracks, drawn wrapped in x
-  ctx.strokeStyle = "rgba(64,58,50,0.20)";
-  ctx.lineWidth = 1.4;
-  for (let i = 0; i < 7; i++) {
+
+  // sparse faint hairline cracks
+  ctx.strokeStyle = "rgba(98,92,84,0.18)";
+  ctx.lineWidth = 1.1;
+  for (let i = 0; i < 4; i++) {
     let x = rnd() * S, y = rnd() * S;
     ctx.beginPath();
     ctx.moveTo(x, y);
-    for (let k = 0; k < 5; k++) {
-      x += (rnd() - 0.5) * 30;
-      y += (rnd() - 0.5) * 30;
+    for (let k = 0; k < 4; k++) {
+      x += (rnd() - 0.5) * 36;
+      y += (rnd() - 0.5) * 36;
       ctx.lineTo(x, y);
     }
     ctx.stroke();
   }
-  speckle(ctx, S, S, 9);
+  speckle(ctx, S, S, 7);
   return canvasTex(c, { anisotropy });
 }
 
