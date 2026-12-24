@@ -149,9 +149,13 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     if (!bd) return;
     const m = r.p.length / 2;
     const hw = Math.min(30, roadWidthOf(r, classes[r.k], classes)) / 2;
-    const off = PATH_CLASSES.has(classes[r.k].name) ? 0.16 : 0.2;
-    anchors.push({ x: r.p[0], z: r.p[1], y: bd.deck[0] - off - BED });
-    anchors.push({ x: r.p[m * 2 - 2], z: r.p[m * 2 - 1], y: bd.deck[m - 1] - off - BED });
+    // Paths are not part of this road solve (their ground ways are draped separately), so their
+    // bridge heads must not pin a nearby carriageway approach; they still need clearance below.
+    if (!PATH_CLASSES.has(classes[r.k].name)) {
+      const off = 0.2;
+      anchors.push({ x: r.p[0], z: r.p[1], y: bd.deck[0] - off - BED });
+      anchors.push({ x: r.p[m * 2 - 2], z: r.p[m * 2 - 1], y: bd.deck[m - 1] - off - BED });
+    }
     for (let i = 0; i < m - 1; i++)
       bridgeSegs.push({ ax: r.p[i * 2], az: r.p[i * 2 + 1], bx: r.p[i * 2 + 2], bz: r.p[i * 2 + 3], ya: bd.deck[i], yb: bd.deck[i + 1], hw, m, i, ex0: r.p[0], ez0: r.p[1], ex1: r.p[m * 2 - 2], ez1: r.p[m * 2 - 1] });
   });
