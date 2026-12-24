@@ -16,6 +16,20 @@ import * as THREE from "three";
 
 const BODY_FLOOR = 0.17;
 const BODY_SILL = 0.20;
+// Bottom edge sweeps up toward the tail (and slightly toward the corners) so
+// the rear fascia clears the road instead of sitting flat on it.
+const REAR_LIFT = 0.16;
+const REAR_CORNER_LIFT = 0.05;
+const REAR_SWEEP_Z0 = -1.70;
+const REAR_SWEEP_Z1 = -2.20;
+
+function bodyFloor(z, x, halfWidth) {
+  const t = Math.max(0, Math.min(1, (REAR_SWEEP_Z0 - z) / (REAR_SWEEP_Z0 - REAR_SWEEP_Z1)));
+  if (t <= 0) return BODY_FLOOR;
+  const s = t * t * (3 - 2 * t);
+  const xr = Math.min(1, Math.abs(x) / halfWidth);
+  return BODY_FLOOR + s * (REAR_LIFT + REAR_CORNER_LIFT * xr * xr);
+}
 
 // Keyed profiles run rear (-z) to front (+z). Units are metres in car space:
 // x = half-width, y = height above the ground, z = length (+z is forward).
@@ -162,18 +176,20 @@ function buildBodyGeometry() {
   const rings = [];
   for (const z of zs) {
     const { W, C, H } = bodyParams(z);
-    const { yLip, arch } = archInfo(z);
+    const { yLip: archLip, arch } = archInfo(z);
     const xLip = W * 0.955;
     const xTuck = (0.78 * W) * (1 - arch) + 0.62 * arch;
+    const floorAt = (x) => bodyFloor(z, x, xLip);
+    const yLip = Math.max(archLip, floorAt(xLip));
     const sideEndY = Math.max(yLip + 0.015, H - 0.055);
     const half = [];
     const add = (x, y, well) => half.push({ x, y, well });
     // underside and wheel-well (ground can be seen under the car)
-    add(0, BODY_FLOOR, true);
-    add(xTuck * 0.62, BODY_FLOOR, true);
-    add(xTuck, BODY_FLOOR + 0.012, true);
+    add(0, floorAt(0), true);
+    add(xTuck * 0.62, floorAt(xTuck * 0.62), true);
+    add(xTuck, floorAt(xTuck) + 0.012, true);
     // keep every station's ring the same length (never branch on the arch)
-    add(xTuck + 0.014, (BODY_FLOOR + yLip) * 0.5, true);
+    add(xTuck + 0.014, (floorAt(xTuck) + yLip) * 0.5, true);
     add(xTuck + 0.008, yLip, true);
     add(xLip, yLip, true);
     // body side: tumbles in toward the shoulder, bulges at mid-height
@@ -198,12 +214,18 @@ function buildBodyGeometry() {
   }
   const P = rings[0].length;
   const pos = [];
-  let maxYF = -Infinity, maxYR = -Infinity;
+  let maxYF = -Infinity, maxYR = -Infinity, minYF = Infinity, minYR = Infinity;
   rings.forEach((ring, s) => {
     for (const p of ring) {
       pos.push(p.x, p.y, zs[s]);
-      if (s === 0 && p.y > maxYR) maxYR = p.y;
-      if (s === rings.length - 1 && p.y > maxYF) maxYF = p.y;
+      if (s === 0) {
+        if (p.y > maxYR) maxYR = p.y;
+        if (p.y < minYR) minYR = p.y;
+      }
+      if (s === rings.length - 1) {
+        if (p.y > maxYF) maxYF = p.y;
+        if (p.y < minYF) minYF = p.y;
+      }
     }
   });
   const skinIdx = [], wellIdx = [];
@@ -218,9 +240,9 @@ function buildBodyGeometry() {
   }
   // slightly domed front and rear fascia caps
   const cF = pos.length / 3;
-  pos.push(0, (BODY_FLOOR + maxYF) / 2, z1 + 0.02);
+  pos.push(0, (minYF + maxYF) / 2, z1 + 0.02);
   const cR = pos.length / 3;
-  pos.push(0, (BODY_FLOOR + maxYR) / 2, z0 - 0.006);
+  pos.push(0, (minYR + maxYR) / 2, z0 - 0.006);
   const sFront = (rings.length - 1) * P;
   for (let p = 0; p < P; p++) {
     const p1 = (p + 1) % P;
@@ -381,6 +403,186 @@ function buildCarAssets() {
   return assets;
 }
 
+// Four central exhaust tips (also where the exhaust smoke emits from).
+const EXHAUST_XS = [-0.225, -0.082, 0.082, 0.225];
+const EXHAUST_Y = 0.40;
+const EXHAUST_Z = -2.262;
+
+// ---------------------------------------------------------------- exhaust smoke
+// World-space soft points emitted from the exhaust tips under throttle.
+// One draw call; the small particle pool is simulated and faded on the CPU.
+class ExhaustSmoke {
+  constructor(scene) {
+    this.max = 96;
+    this.parts = Array.from({ length: this.max }, () => ({
+      age: 1, ttl: 0, x: 0, y: -9999, z: 0,
+      vx: 0, vy: 0, vz: 0, s0: 0, s1: 0, a0: 0, shade: 1,
+    }));
+    this.cursor = 0;
+    this.tip = 0;
+    this.acc = 0;
+    this.pos = new Float32Array(this.max * 3);
+    this.size = new Float32Array(this.max);
+    this.alpha = new Float32Array(this.max);
+    this.shade = new Float32Array(this.max).fill(1);
+    const geo = new THREE.BufferGeometry();
+    const attr = (arr, n) => {
+      const a = new THREE.BufferAttribute(arr, n);
+      a.setUsage(THREE.DynamicDrawUsage);
+      return a;
+    };
+    geo.setAttribute("position", attr(this.pos, 3));
+    geo.setAttribute("aSize", attr(this.size, 1));
+    geo.setAttribute("aAlpha", attr(this.alpha, 1));
+    geo.setAttribute("aShade", attr(this.shade, 1));
+    this.geo = geo;
+    this.mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uScale: { value: 500 },
+        uNight: { value: 0 },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aAlpha;
+        attribute float aShade;
+        uniform float uScale;
+        varying float vAlpha;
+        varying float vShade;
+        void main() {
+          vAlpha = aAlpha;
+          vShade = aShade;
+          if (aAlpha <= 0.001) {
+            gl_PointSize = 0.0;
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            return;
+          }
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = min(aSize * uScale / max(0.25, -mv.z), 180.0);
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform float uNight;
+        varying float vAlpha;
+        varying float vShade;
+        void main() {
+          vec2 d = gl_PointCoord - vec2(0.5);
+          float r2 = dot(d, d);
+          if (r2 > 0.25) discard;
+          float soft = 1.0 - smoothstep(0.03, 0.25, r2);
+          vec3 col = mix(vec3(0.78, 0.79, 0.81), vec3(0.26, 0.28, 0.32), uNight);
+          gl_FragColor = vec4(col * vShade, soft * vAlpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+    });
+    this.points = new THREE.Points(geo, this.mat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 2;
+    scene.add(this.points);
+    this.enabled = true;
+  }
+
+  setEnabled(v) {
+    if (this.enabled === v) return;
+    this.enabled = v;
+    this.points.visible = v;
+    if (!v) this.clear();
+  }
+
+  setNight(v) {
+    this.mat.uniforms.uNight.value = Math.max(0, Math.min(1, v));
+  }
+
+  clear() {
+    for (const p of this.parts) p.ttl = 0;
+    this.acc = 0;
+    this.alpha.fill(0);
+    this.size.fill(0);
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.attributes.aSize.needsUpdate = true;
+    this.geo.attributes.aAlpha.needsUpdate = true;
+  }
+
+  update(dt, car, tmp) {
+    if (!this.enabled) return;
+    const throttle = Math.max(0, Math.min(1, car.throttle));
+    // More gas -> more puffs, thicker/darker and longer-lived smoke.
+    if (throttle > 0.05) this.acc += dt * (5 + 28 * throttle);
+    else this.acc = 0;
+    const sn = Math.sin(car.rotation), cs = Math.cos(car.rotation);
+    while (this.acc >= 1) {
+      this.acc -= 1;
+      const p = this.parts[this.cursor];
+      this.cursor = (this.cursor + 1) % this.max;
+      tmp.set(
+        EXHAUST_XS[this.tip++ % EXHAUST_XS.length],
+        EXHAUST_Y + 0.005,
+        EXHAUST_Z,
+      );
+      car.body.localToWorld(tmp);
+      const back = 2.2 + throttle * 5.5 + Math.random() * 1.2;
+      const spread = 0.5 + (1 - throttle) * 0.35;
+      p.age = 0;
+      p.ttl = 0.65 + Math.random() * 0.55 + throttle * 0.20;
+      p.x = tmp.x + (Math.random() - 0.5) * 0.025;
+      p.y = tmp.y + (Math.random() - 0.5) * 0.02;
+      p.z = tmp.z + (Math.random() - 0.5) * 0.025;
+      p.vx = car.velocity.x * 0.38 - sn * back + cs * (Math.random() - 0.5) * spread;
+      p.vz = car.velocity.z * 0.38 - cs * back - sn * (Math.random() - 0.5) * spread;
+      p.vy = 0.25 + Math.random() * 0.55 + throttle * 0.25;
+      p.s0 = 0.10 + Math.random() * 0.07 + throttle * 0.03;
+      p.s1 = 0.48 + Math.random() * 0.30 + throttle * 0.22;
+      p.a0 = 0.10 + Math.random() * 0.06 + throttle * 0.10;
+      p.shade = 0.72 + Math.random() * 0.32 - throttle * 0.12;
+    }
+
+    const scale =
+      Math.min(window.innerHeight, 1400) *
+      0.55 *
+      Math.min(window.devicePixelRatio || 1, 2);
+    this.mat.uniforms.uScale.value = scale;
+    const dragXZ = Math.exp(-dt * 1.7);
+    const dragY = Math.exp(-dt * 1.1);
+    for (let i = 0; i < this.max; i++) {
+      const p = this.parts[i];
+      if (p.ttl <= 0) {
+        this.alpha[i] = 0;
+        this.size[i] = 0;
+        continue;
+      }
+      p.age += dt;
+      if (p.age >= p.ttl) {
+        p.ttl = 0;
+        this.alpha[i] = 0;
+        this.size[i] = 0;
+        continue;
+      }
+      p.vx *= dragXZ;
+      p.vz *= dragXZ;
+      p.vy = p.vy * dragY + 0.35 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const t = p.age / p.ttl;
+      const grow = 1 - (1 - t) * (1 - t);
+      const fadeIn = Math.min(1, t / 0.12);
+      const fadeOut = Math.pow(1 - t, 1.35);
+      this.pos[i * 3] = p.x;
+      this.pos[i * 3 + 1] = p.y;
+      this.pos[i * 3 + 2] = p.z;
+      this.size[i] = p.s0 + (p.s1 - p.s0) * grow;
+      this.alpha[i] = p.a0 * fadeIn * fadeOut;
+      this.shade[i] = p.shade;
+    }
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.attributes.aSize.needsUpdate = true;
+    this.geo.attributes.aAlpha.needsUpdate = true;
+    this.geo.attributes.aShade.needsUpdate = true;
+  }
+}
+
 // ---------------------------------------------------------------- helpers
 const G = 9.81;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -479,6 +681,8 @@ export class Car {
     this.buildGraphics(color);
     this.group.visible = false;
     scene.add(this.group);
+    this.exhaustSmoke = new ExhaustSmoke(scene);
+    this._smokePos = new THREE.Vector3();
   }
 
   buildGraphics(colorHex) {
@@ -559,27 +763,16 @@ export class Car {
       if (inner) addMesh(revGeo, this.reverseLightMat, sx, 0.715, -2.217);
     }
 
-    // ---- rear fascia trim: recessed plate, tapered diffuser, quad centre exhaust
+    // ---- rear fascia trim: recessed plate and quad centre exhaust
     addBox(trimMat, 0.46, 0.15, 0.03, 0, 0.62, -2.195);
     addBox(plateMat, 0.40, 0.105, 0.018, 0, 0.62, -2.207);
-    const valanceShape = new THREE.Shape();
-    valanceShape.moveTo(-0.56, 0.205);
-    valanceShape.lineTo(0.56, 0.205);
-    valanceShape.lineTo(0.65, 0.36);
-    valanceShape.lineTo(-0.65, 0.36);
-    valanceShape.closePath();
-    const valanceGeo = new THREE.ExtrudeGeometry(valanceShape, {
-      depth: 0.09, bevelEnabled: false,
-    });
-    valanceGeo.translate(0, 0, -2.22);
-    addMesh(valanceGeo, trimMat);
     const tipGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.14, 18);
     tipGeo.rotateX(Math.PI / 2);
     const boreGeo = new THREE.CylinderGeometry(0.039, 0.039, 0.008, 16);
     boreGeo.rotateX(Math.PI / 2);
-    for (const sx of [-0.225, -0.082, 0.082, 0.225]) {
-      addMesh(tipGeo, chromeMat, sx, 0.285, -2.19);
-      addMesh(boreGeo, trimMat, sx, 0.285, -2.261);
+    for (const sx of EXHAUST_XS) {
+      addMesh(tipGeo, chromeMat, sx, EXHAUST_Y, -2.19);
+      addMesh(boreGeo, trimMat, sx, EXHAUST_Y, -2.261);
     }
 
     // ---- front fascia: splitter, wide intake, slot, fog lamps, badge
@@ -734,6 +927,17 @@ export class Car {
   setNight(v) {
     this.headlight.intensity = v > 0.15 ? 900 * v : 0;
     this.hlMat.emissiveIntensity = 0.15 + 1.6 * v;
+    this.exhaustSmoke?.setNight(v);
+  }
+
+  /** Clear lingering exhaust puffs (e.g. leaving drive mode). */
+  clearSmoke() {
+    this.exhaustSmoke?.clear();
+  }
+
+  /** Low-performance mode drops the exhaust particle effect entirely. */
+  setLowQuality(low) {
+    this.exhaustSmoke?.setEnabled(!low);
   }
 
   /** Place the car at (x, z) facing rotation (rad, +z forward at 0). */
@@ -764,6 +968,7 @@ export class Car {
     this.rollS = this.slopeRoll;
     this.group.visible = true;
     this.applyTransform(0);
+    this.exhaustSmoke?.clear();
   }
 
   // ------------------------------------------------------------ ground
@@ -866,6 +1071,7 @@ export class Car {
     for (let i = 0; i < n; i++) this.step(h, ctl);
 
     this.applyTransform(dt);
+    this.exhaustSmoke?.update(dt, this, this._smokePos);
     this.speedMs = Math.hypot(this.velocity.x, this.velocity.z);
     this.v_long = this.u;
     return { accel_long: this.accLong, actualLatForce: this.accLat * this.mass };

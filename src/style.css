@@ -225,9 +225,9 @@ footer.author {
 }
 #minimap-wrap .north {
   position: absolute;
-  top: 6px;
+  top: 10%;
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
   font:
     700 10px/1 ui-sans-serif,
     system-ui,

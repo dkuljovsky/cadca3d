@@ -50,7 +50,6 @@ import { buildGrandstands, buildRunningTracks } from "./nature/stadiums.js";
 import { buildObservationTowers } from "./nature/observationTowers.js";
 import { Player } from "./player.js";
 import { Car, ChaseCamera, CarAudio } from "./car.js";
-import { AmbientAudio } from "./ambient.js";
 import { createMinimap } from "./minimap.js";
 import {
   makePavementTexture,
@@ -204,7 +203,6 @@ function applySettings() {
   game.player._baseFov = settings.fov;
   game.chaseCam.baseFov = settings.fov;
   game.carAudio.muted = !settings.sound;
-  if (game.ambient) game.ambient.muted = !settings.sound;
   game.hud.classList.toggle("hidden", !settings.status || uiState !== "playing");
   if (uiState === "playing")
     game.mmWrap.classList.toggle("hidden", !settings.minimap);
@@ -914,7 +912,10 @@ async function boot() {
 
   setLoading(93, "kreslím minimapu");
   await pauseFrame();
-  const minimap = createMinimap(city, terrain);
+  const minimap = createMinimap(city, terrain, null, undefined, {
+    headingUp: true,
+    north: $("#minimap-wrap .north"),
+  });
   const fullmap = createMinimap(city, terrain, $("#fullmap-canvas"), 1050);
   let fullmapOpen = false;
   __mark("minimap");
@@ -1034,12 +1035,12 @@ async function boot() {
     roadAt: roads.roadAt,
     tunnelAt: roads.tunnelAt,
   });
+  car.setLowQuality(LOW);
   // chase / hood camera, engine + tyre sound (B mutes), headlights at night
   const chaseCam = new ChaseCamera(camera, (x, z, yRef) =>
     player.surfaceAt(x, z, yRef),
   );
   const carAudio = new CarAudio();
-  const ambientAudio = new AmbientAudio();
   let driveMode = false;
   function toggleDrive() {
     driveMode = !driveMode;
@@ -1052,6 +1053,7 @@ async function boot() {
     } else {
       chaseCam.release();
       carAudio.update(car, false);
+      car.clearSmoke();
       player.pos.copy(car.position);
       player.yaw = car.rotation + Math.PI;
       player.vy = 0;
@@ -1147,7 +1149,6 @@ async function boot() {
 
   function showPlaying() {
     setUiState("playing");
-    ambientAudio.start(); // user gesture: audio may begin
     overlay.classList.add("hidden");
     hud.classList.toggle("hidden", !settings.status);
     document.body.classList.add("playing");
@@ -1203,7 +1204,6 @@ async function boot() {
     player,
     car,
     carAudio,
-    ambient: ambientAudio,
     chaseCam,
     camera,
     hud,
@@ -1271,6 +1271,7 @@ async function boot() {
     if (forestCanopy) forestCanopy.visible = !low;
     else if (!low) growCanopy(); // built in the background, added when ready
     trees?.userData.setLoadRadius?.(q.trees);
+    car.setLowQuality(low);
     // the post chain is created lazily: it may never have existed in ?low=1
     if (!low && !postfx) {
       try {
@@ -1483,10 +1484,6 @@ async function boot() {
     if (forestCanopy?.userData.update) forestCanopy.userData.update(camera);
     updateDetailChunks(camera);
     stats?.begin();
-    ambientAudio.update(
-      [1, 0.55, 0, 0.6][timeIndex] ?? 1,
-      driveMode ? Math.abs(car.speedMs || 0) : 0,
-    );
     if (postfx && !lowQuality) postfx.render(dt);
     else renderer.render(scene, camera);
     stats?.update(dt);

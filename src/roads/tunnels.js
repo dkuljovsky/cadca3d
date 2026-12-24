@@ -196,6 +196,16 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     }
     return false;
   };
+  // Ways that simply run through a building footprint (e.g. a footpath mapped
+  // through a shopping centre) are not drivable tunnels: don't carve a bore
+  // and road surface under the building for them.
+  const mostlyInsideBuilding = (rec) => {
+    const sm = rec.samples;
+    let n = 0;
+    for (let i = 0; i < sm.length; i++)
+      if (insideBuilding(sm[i].x, sm[i].z)) n++;
+    return n * 2 > sm.length;
+  };
 
   const buildMeshes = (rec) => {
     const { pts, halfW, clearance, roadY, samples } = rec;
@@ -210,6 +220,13 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     const daylight = (d) => {
       const fromPortal = Math.min(d, totalLen - d);
       return 0.1 + 0.9 * Math.exp(-fromPortal / 16);
+    };
+    const floorYAt = (dd) => {
+      let i = 0;
+      while (i < samples.length - 2 && samples[i + 1].d < dd) i++;
+      const a = samples[i], b = samples[i + 1];
+      const t = Math.max(0, Math.min(1, (dd - a.d) / Math.max(0.001, b.d - a.d)));
+      return a.y + (b.y - a.y) * t;
     };
 
     // 1. Continuous roadway ribbon inside the tunnel
@@ -279,10 +296,16 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
       const crownY = y + crownH - 0.32;
       addBox(fixtureBuf, x, crownY, z, tx, tz, nx, nz, 1.3, 0.28, 0.07);
       fixturePos.push([x, crownY - 0.3, z]);
-      // light pool on the road
+      // light pool on the road (corners follow the sloped floor profile so it
+      // doesn't sink under the road or show up as a thin intersection line)
       const pBase = poolBuf.pos.length / 3;
       for (const [st, sn] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
-        poolBuf.pos.push(x + tx * st * 4.2 + nx * sn * halfW * 0.62, y + 0.03, z + tz * st * 4.2 + nz * sn * halfW * 0.62);
+        const pd = d + st * 4.2;
+        poolBuf.pos.push(
+          x + tx * st * 4.2 + nx * sn * halfW * 0.62,
+          floorYAt(pd) + 0.05,
+          z + tz * st * 4.2 + nz * sn * halfW * 0.62,
+        );
         poolBuf.uv.push((st + 1) / 2, (sn + 1) / 2);
       }
       poolBuf.idx.push(pBase, pBase + 1, pBase + 2, pBase, pBase + 2, pBase + 3);
@@ -386,14 +409,14 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     const cls = classes[r.k];
     if (!cls) continue;
     const rec = buildTunnelRecord(r, "road", r.w || cls.width || 8, terrain);
-    if (!rec) continue;
+    if (!rec || mostlyInsideBuilding(rec)) continue;
     records.push(rec);
     buildMeshes(rec);
   }
   for (const r of city.rails || []) {
     if (!r.tu) continue;
     const rec = buildTunnelRecord(r, "rail", r.w || 4.2, terrain);
-    if (!rec) continue;
+    if (!rec || mostlyInsideBuilding(rec)) continue;
     records.push(rec);
     buildMeshes(rec);
   }
@@ -474,9 +497,13 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     pctx.fillStyle = grad;
     pctx.fillRect(0, 0, 128, 128);
     const poolTex = new THREE.CanvasTexture(pc);
+    // The road is polygon-offset towards the camera; give the pool the same
+    // treatment (stronger than the road) or it clips into the asphalt in
+    // jagged patches at grazing angles.
     const poolMat = new THREE.MeshBasicMaterial({
       map: poolTex, transparent: true, depthWrite: false,
       blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12,
     });
     addChunkedGeometry(group, poolBuf, poolMat,
       { cell: 512, dist: 1200, name: "tunnel-light-pools", renderOrder: 7, receiveShadow: false });
@@ -531,13 +558,23 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
         // The floor mesh ends at the portal planes; don't project an apron of
         // tunnel floor onto the approach beyond them.
         if ((i === 0 && rawT < 0) || (i === last - 1 && rawT > 1)) continue;
+        // Interior segments may only overhang a little at joints (mitered
+        // bends); otherwise their clamped endpoints would let a point up to
+        // halfW outside the portal pick up the tunnel floor height.
+        const segLen = Math.sqrt(len2);
+        const along = rawT * segLen;
+        if (along < -0.75 || along > segLen + 0.75) continue;
         const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
         const qx = a.x + vx * t, qz = a.z + vz * t;
         const dist = Math.hypot(x - qx, z - qz);
         if (dist > halfW + 1.5) continue;
         const y = a.y + (c.y - a.y) * t;
         if (yRef == null || Math.abs(y - yRef) <= yTol) {
-          const score = Math.abs(y - (yRef ?? y));
+          // Pick the nearest piece of centreline, not whichever segment's
+          // height happens to sit closest to yRef: clamped endpoints of
+          // segments several metres ahead/behind are also within halfW, and
+          // choosing by height made the floor jump between profile samples.
+          const score = dist + (yRef == null ? 0 : Math.abs(y - yRef) * 1e-4);
           if (!best || score < best.score) {
             best = {
               score,

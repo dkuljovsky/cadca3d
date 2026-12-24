@@ -84,7 +84,13 @@ function makeLayer(polys) {
   };
 }
 
-export function createMinimap(city, terrain, canvas, viewRadius = VIEW_RADIUS) {
+export function createMinimap(
+  city,
+  terrain,
+  canvas,
+  viewRadius = VIEW_RADIUS,
+  { headingUp = false, north = null } = {},
+) {
   canvas = canvas || document.getElementById("minimap");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const SIZE = canvas.width;
@@ -226,13 +232,16 @@ export function createMinimap(city, terrain, canvas, viewRadius = VIEW_RADIUS) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#1f2a2a";
     ctx.fillRect(0, 0, SIZE, SIZE);
+    // Heading-up mode rotates the world so the player's forward is up.
+    const rot = headingUp ? yaw : 0;
+    const cos = Math.cos(rot), sin = Math.sin(rot);
     ctx.setTransform(
-      scale,
-      0,
-      0,
-      scale,
-      SIZE / 2 - px * scale,
-      SIZE / 2 - pz * scale,
+      cos * scale,
+      sin * scale,
+      -sin * scale,
+      cos * scale,
+      SIZE / 2 - (px * cos - pz * sin) * scale,
+      SIZE / 2 - (px * sin + pz * cos) * scale,
     );
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
@@ -397,10 +406,11 @@ export function createMinimap(city, terrain, canvas, viewRadius = VIEW_RADIUS) {
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, SIZE, SIZE);
 
-    // player: view cone + arrow (forward is up after rotating by -yaw)
+    // player: view cone + arrow (forward points up in heading-up mode,
+    // otherwise the arrow rotates while the map stays north-up)
     ctx.save();
     ctx.translate(SIZE / 2, SIZE / 2);
-    ctx.rotate(-yaw);
+    if (!headingUp) ctx.rotate(-yaw);
 
     ctx.fillStyle = cone;
     ctx.beginPath();
@@ -422,6 +432,13 @@ export function createMinimap(city, terrain, canvas, viewRadius = VIEW_RADIUS) {
     ctx.fill();
     ctx.stroke();
     ctx.restore();
+
+    // Orbiting north badge: north is world -z, which lands at
+    // (sin(yaw), -cos(yaw)) on screen when the map is heading-up.
+    if (north) {
+      north.style.left = `${50 + 40 * Math.sin(yaw)}%`;
+      north.style.top = `${50 - 40 * Math.cos(yaw)}%`;
+    }
   }
 
   return {
