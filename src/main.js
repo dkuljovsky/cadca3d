@@ -13,6 +13,7 @@ import { buildBuildings } from "./buildings/index.js";
 import { buildRoads, prepareBridgeDecks, designRoads } from "./roads/index.js";
 import { carveWater } from "./nature/riverbed.js";
 import { levelLots } from "./nature/lots.js";
+import { fillRoadBanks } from "./roads/banks.js";
 import {
   buildGreens,
   buildWater,
@@ -402,6 +403,8 @@ async function boot() {
   });
   __mark("designRoads");
   roadPre.design = roadDesign;
+  // the terrain always adapts to the road: embankments instead of drops beside a raised road
+  if (roadDesign) { await fillRoadBanks(terrain, city, roadDesign, roadPre); __mark("roadBanks"); }
   // rivers/streams/ponds: dig real channels (after the road design; road corridors stay untouched)
   terrain.waterModel = await carveWater(terrain, city);
   __mark("carveWater");
@@ -1394,6 +1397,7 @@ async function boot() {
       carAudio.update(car, true);
     } else {
       player.update(dt);
+      car.fadeSkidMarks(dt);
     }
 
     // adaptive pixel ratio (paused while the manual quality toggle owns

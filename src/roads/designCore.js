@@ -12,6 +12,7 @@
 // never blocks the main thread. Expects the same (terrain, city, { roadWays, decks, nRoad })
 // shape as designRoads(); returns raw typed arrays + profile metadata instead of closures.
 import { PATH_CLASSES } from "./ribbons.js";
+import { roadWidthOf } from "./roadWidth.js";
 import { fitLotPlanes, nodeInLot as lotInPoly, LOT_ROAD_BUF } from "./lotPlanes.js";
 
 const DS = 5; // node spacing along a road, m
@@ -69,7 +70,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
       zs[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       arc[k] = s;
     }
-    ways.push({ idx, dual: !!r.ow && (name === 'motorway' || name === 'trunk'), name, grp, w: Math.min(30, r.w || classes[r.k].width), n: n + 1, v0: N, xs, zs, arc, L });
+    ways.push({ idx, dual: !!r.ow && (name === 'motorway' || name === 'trunk'), name, grp, w: Math.min(30, roadWidthOf(r, classes[r.k])), n: n + 1, v0: N, xs, zs, arc, L });
     N += n + 1;
   });
   if (!ways.length) return null;
@@ -147,7 +148,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     const bd = decks.get(idx);
     if (!bd) return;
     const m = r.p.length / 2;
-    const hw = Math.min(30, r.w || classes[r.k].width) / 2;
+    const hw = Math.min(30, roadWidthOf(r, classes[r.k])) / 2;
     const off = PATH_CLASSES.has(classes[r.k].name) ? 0.16 : 0.2;
     anchors.push({ x: r.p[0], z: r.p[1], y: bd.deck[0] - off - BED });
     anchors.push({ x: r.p[m * 2 - 2], z: r.p[m * 2 - 1], y: bd.deck[m - 1] - off - BED });
@@ -358,6 +359,35 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     if (round > 5 && viol <= 3 && dyn.c.length === 0) break;
   }
   // final hard clamp of anything still above its clearance bound (tiny residuals)
+  for (let v = 0; v < N; v++) if (y[v] > ub[v]) y[v] = ub[v];
+
+  // Feeder roads join a major road AT ITS LEVEL: inside the major carriageway (plus a short blend) a lower-class
+  // road takes the major road's height; beyond it the grade limit takes over again (slope-limiting sweeps from the
+  // pinned nodes). The terrain is then cut/graded for the feeder, instead of the feeder being lifted above it.
+  const FEED_EXTRA = 12;
+  let nFeed = 0;
+  for (let wi = 0; wi < ways.length; wi++) {
+    const w = ways[wi];
+    const pin = new Uint8Array(w.n);
+    let any = false;
+    for (let k = 0; k < w.n; k++) {
+      const s = nearestSeg(w.xs[k], w.zs[k], wi, 16, (wj) => !(ways[wj].grp.g < w.grp.g));
+      if (!s) continue;
+      const m = ways[s.wi], hwM = m.w / 2;
+      if (s.d > hwM + FEED_EXTRA) continue;
+      const ym = y[m.v0 + s.k] * (1 - s.u) + y[m.v0 + s.k + 1] * s.u;
+      const t = s.d <= hwM ? 1 : smooth(1 - (s.d - hwM) / FEED_EXTRA);
+      const v = w.v0 + k;
+      y[v] += (Math.min(ym, ub[v]) - y[v]) * t;
+      if (t >= 0.999) { pin[k] = 1; any = true; nFeed++; }
+    }
+    if (!any) continue;
+    const lim = (k) => w.grp.g * (w.arc[k + 1] - w.arc[k]) * 0.97;
+    for (let pass = 0; pass < 2; pass++) {
+      for (let k = 1; k < w.n; k++) if (!pin[k]) { const l = lim(k - 1), a0 = y[w.v0 + k - 1]; y[w.v0 + k] = clamp(y[w.v0 + k], a0 - l, a0 + l); }
+      for (let k = w.n - 2; k >= 0; k--) if (!pin[k]) { const l = lim(k), a1 = y[w.v0 + k + 1]; y[w.v0 + k] = clamp(y[w.v0 + k], a1 - l, a1 + l); }
+    }
+  }
   for (let v = 0; v < N; v++) if (y[v] > ub[v]) y[v] = ub[v];
 
   // anchor residuals (how well bridge heads are met)
@@ -679,7 +709,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   const wayProfiles = ways.map((w) => ({ idx: w.idx, v0: w.v0, n: w.n, arc: w.arc, L: w.L }));
   return {
     anchorWorst, viols: viols.slice(0, 25), ways: ways.length, nodes: N, ties: nTies, parallel: nPar,
-    overlap: nOvl, anchors: nAnch, rounds, worstBefore, worst, overFrac: over / tot, graded, capped,
+    overlap: nOvl, anchors: nAnch, rounds, worstBefore, nFeed, worst, overFrac: over / tot, graded, capped,
     lotPlanes, lotNodes: nLot, fineCells: nFine, heights, fine: fineOut, fineRef: nFine > 0 ? fineRef : null, y, wayProfiles,
   };
 }

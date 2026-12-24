@@ -583,6 +583,172 @@ class ExhaustSmoke {
   }
 }
 
+// ---------------------------------------------------------------- skid marks
+// World-space dark tyre ribbons left by sliding rear tyres. Cross-sections
+// follow the road surface while traction is lost, then each segment fades out
+// after a few seconds. One dynamic mesh; expired segments are compacted in place.
+const SKID_LIFE = 4.2; // seconds before a mark is gone
+const SKID_FADE = 1.6; // seconds of fade at the end
+const SKID_STEP = 0.28; // min distance between ribbon cross-sections (m)
+const SKID_WIDTH = 0.27; // rear tyre tread width (m)
+const SKID_MAX = 1800; // two full tracks for the whole lifetime at top speed
+
+class SkidMarks {
+  constructor(scene) {
+    this.segs = [];
+    this.prev = [null, null];
+    this.pos = new Float32Array(SKID_MAX * 12);
+    this.alpha = new Float32Array(SKID_MAX * 4);
+    const side = new Float32Array(SKID_MAX * 4);
+    const index = new Uint16Array(SKID_MAX * 6);
+    for (let i = 0; i < SKID_MAX; i++) {
+      const b = i * 4;
+      side[b] = -1;
+      side[b + 1] = 1;
+      side[b + 2] = 1;
+      side[b + 3] = -1;
+      const o = i * 6;
+      index[o] = b;
+      index[o + 1] = b + 1;
+      index[o + 2] = b + 2;
+      index[o + 3] = b;
+      index[o + 4] = b + 2;
+      index[o + 5] = b + 3;
+    }
+    const geo = new THREE.BufferGeometry();
+    const attr = (arr, n) => {
+      const a = new THREE.BufferAttribute(arr, n);
+      a.setUsage(THREE.DynamicDrawUsage);
+      return a;
+    };
+    geo.setAttribute("position", attr(this.pos, 3));
+    geo.setAttribute("aAlpha", attr(this.alpha, 1));
+    geo.setAttribute("aSide", new THREE.BufferAttribute(side, 1));
+    geo.setIndex(new THREE.BufferAttribute(index, 1));
+    geo.setDrawRange(0, 0);
+    this.geo = geo;
+    this.mat = new THREE.ShaderMaterial({
+      vertexShader: `
+        attribute float aAlpha;
+        attribute float aSide;
+        varying float vAlpha;
+        varying float vSide;
+        void main() {
+          vAlpha = aAlpha;
+          vSide = aSide;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        varying float vAlpha;
+        varying float vSide;
+        void main() {
+          float edge = 1.0 - smoothstep(0.62, 1.0, abs(vSide));
+          float a = vAlpha * edge;
+          if (a <= 0.001) discard;
+          gl_FragColor = vec4(0.028, 0.027, 0.025, a);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -8,
+    });
+    this.mesh = new THREE.Mesh(geo, this.mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 1;
+    this.mesh.visible = false;
+    scene.add(this.mesh);
+  }
+
+  clear() {
+    this.segs.length = 0;
+    this.prev[0] = this.prev[1] = null;
+    this.geo.setDrawRange(0, 0);
+    this.mesh.visible = false;
+  }
+
+  update(dt, car = null) {
+    if (car) {
+      const skid = car.skid || 0;
+      const speed = Math.hypot(car.velocity.x, car.velocity.z);
+      const active = !car.airborne && skid > 0.08 && speed > 1.2;
+      if (!active) {
+        this.prev[0] = this.prev[1] = null;
+      } else {
+        const sn = Math.sin(car.rotation), cs = Math.cos(car.rotation);
+        const hw = car.track / 2;
+        const half = SKID_WIDTH / 2;
+        const strength = clamp((skid - 0.08) / 0.65, 0, 1);
+        const alpha = 0.26 + 0.34 * strength;
+        const step2 = SKID_STEP * SKID_STEP;
+        for (let k = 0; k < 2; k++) {
+          const side = k === 0 ? hw : -hw; // RL (+left), RR (-left)
+          const wx = car.position.x - sn * car.b + cs * side;
+          const wz = car.position.z - cs * car.b - sn * side;
+          const wg = car.surfaceAt(wx, wz, car.position.y + 0.6);
+          if (!car.onRoad(wx, wz, wg)) {
+            this.prev[k] = null;
+            continue;
+          }
+          const ox = cs * half, oz = -sn * half;
+          const exL = wx + ox, ezL = wz + oz;
+          const exR = wx - ox, ezR = wz - oz;
+          const yL = car.surfaceAt(exL, ezL, wg + 0.6) + 0.022;
+          const yR = car.surfaceAt(exR, ezR, wg + 0.6) + 0.022;
+          const cur = { cx: wx, cz: wz, p: [exL, yL, ezL, exR, yR, ezR] };
+          const prev = this.prev[k];
+          if (!prev) {
+            this.prev[k] = cur;
+            continue;
+          }
+          const dx = wx - prev.cx, dz = wz - prev.cz;
+          if (dx * dx + dz * dz < step2) continue;
+          const pp = prev.p, qp = cur.p;
+          if (this.segs.length >= SKID_MAX) this.segs.shift();
+          this.segs.push({
+            p: [
+              pp[0], pp[1], pp[2], pp[3], pp[4], pp[5],
+              qp[3], qp[4], qp[5], qp[0], qp[1], qp[2],
+            ],
+            age: 0,
+            a: alpha,
+          });
+          this.prev[k] = cur;
+        }
+      }
+    } else {
+      this.prev[0] = this.prev[1] = null;
+    }
+
+    // age/fade active segments and compact them into the geometry buffer
+    let w = 0;
+    for (let i = 0; i < this.segs.length; i++) {
+      const s = this.segs[i];
+      s.age += dt;
+      const remain = SKID_LIFE - s.age;
+      if (remain <= 0) continue;
+      const t = Math.min(1, remain / SKID_FADE);
+      const fade = t * t * (3 - 2 * t);
+      const o = w * 12, p = s.p;
+      for (let j = 0; j < 12; j++) this.pos[o + j] = p[j];
+      const ao = w * 4;
+      const a = s.a * fade;
+      this.alpha[ao] = this.alpha[ao + 1] = this.alpha[ao + 2] = this.alpha[ao + 3] = a;
+      this.segs[w++] = s;
+    }
+    this.segs.length = w;
+    this.geo.setDrawRange(0, w * 6);
+    this.mesh.visible = w > 0;
+    if (w > 0) {
+      this.geo.attributes.position.needsUpdate = true;
+      this.geo.attributes.aAlpha.needsUpdate = true;
+    }
+  }
+}
+
 // ---------------------------------------------------------------- helpers
 const G = 9.81;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -683,6 +849,7 @@ export class Car {
     scene.add(this.group);
     this.exhaustSmoke = new ExhaustSmoke(scene);
     this._smokePos = new THREE.Vector3();
+    this.skidMarks = new SkidMarks(scene);
   }
 
   buildGraphics(colorHex) {
@@ -935,6 +1102,11 @@ export class Car {
     this.exhaustSmoke?.clear();
   }
 
+  /** Let existing tyre marks fade while the player is back on foot. */
+  fadeSkidMarks(dt) {
+    this.skidMarks?.update(dt, null);
+  }
+
   /** Low-performance mode drops the exhaust particle effect entirely. */
   setLowQuality(low) {
     this.exhaustSmoke?.setEnabled(!low);
@@ -969,6 +1141,7 @@ export class Car {
     this.group.visible = true;
     this.applyTransform(0);
     this.exhaustSmoke?.clear();
+    this.skidMarks?.clear();
   }
 
   // ------------------------------------------------------------ ground
@@ -1071,9 +1244,10 @@ export class Car {
     for (let i = 0; i < n; i++) this.step(h, ctl);
 
     this.applyTransform(dt);
-    this.exhaustSmoke?.update(dt, this, this._smokePos);
     this.speedMs = Math.hypot(this.velocity.x, this.velocity.z);
     this.v_long = this.u;
+    this.exhaustSmoke?.update(dt, this, this._smokePos);
+    this.skidMarks?.update(dt, this);
     return { accel_long: this.accLong, actualLatForce: this.accLat * this.mass };
   }
 

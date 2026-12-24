@@ -17,6 +17,7 @@ import {
   addSteps,
   addRibbon,
 } from "./ribbons.js";
+import { narrowRoadClass, roadLanesOf, roadWidthOf } from "./roadWidth.js";
 import { computeElevatedLevels } from "./corridor.js";
 import { bridgeDecks, addBridgeStructure } from "./bridges.js";
 import { addDeckSegments, makeRoadSurfaceAt } from "./decks.js";
@@ -151,32 +152,9 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // lanes (when tagged) drive it, wider lanes plus shoulders on major roads,
   // residential/unclassified/service default to a single lane. A single lane
   // there is still a street, never narrower than half a 2-lane primary ribbon.
-  const narrowClass = (cls) =>
-    cls.name === "residential" ||
-    cls.name === "unclassified" ||
-    cls.name === "service";
-  const roadLanes = (r, cls) => r.ln || (narrowClass(cls) ? 1 : 0);
-  const roadWidth = (r, cls) => {
-    const major = MAJOR_CLASSES.has(cls.name) || cls.name.endsWith("_link");
-    const lanes = roadLanes(r, cls);
-    return (
-      r.w ||
-      (lanes
-        ? Math.min(
-            30,
-            Math.max(
-              narrowClass(cls) && lanes === 1 ? 5.75 : major ? 6 : 3.5,
-              lanes * (major ? 3.75 : 3.2) +
-                (major
-                  ? 4.0
-                  : cls.name === "secondary" || cls.name === "tertiary"
-                    ? 1.2
-                    : 0.6),
-            ),
-          )
-        : cls.width)
-    );
-  };
+  const narrowClass = narrowRoadClass;
+  const roadLanes = roadLanesOf;
+  const roadWidth = roadWidthOf;
 
   const { roadWays, railWays, decks, nRoad, roadKind, roadBaseY } =
     pre || (await prepareBridgeDecks(city, terrain));
@@ -465,6 +443,43 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     }
     return q.length >= 4 ? q : p;
   };
+  // A minor road that starts/ends on a wider carriageway is cut back to that carriageway's edge (it used to
+  // run on to the centre line and lie on the asphalt, climbing above it). Vertex count is kept, only the end
+  // vertex slides along its own segment; `off` = how far the start vertex moved (for the designed profile).
+  const trimRoadEnds = (p, selfIdx, hwSelf) => {
+    const gap = (x, z) => {
+      const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
+      if (!arr) return Infinity;
+      let best = Infinity;
+      for (const s of arr) {
+        if (s.isPath || s.wi === selfIdx || s.hw <= hwSelf + 0.4) continue;
+        const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
+        let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const d = Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) - s.hw;
+        if (d < best) best = d;
+      }
+      return best;
+    };
+    const q = Array.from(p);
+    let off = 0;
+    const n = q.length / 2;
+    if (n < 3) return { p, off };
+    for (const atEnd of [false, true]) {
+      const e = atEnd ? n - 1 : 0, f = atEnd ? n - 2 : 1;
+      const ex = q[e * 2], ez = q[e * 2 + 1], fx = q[f * 2], fz = q[f * 2 + 1];
+      if (gap(ex, ez) > -0.2 || gap(fx, fz) <= -0.2) continue;
+      let lo = 0, hi = 1;
+      for (let it = 0; it < 14; it++) {
+        const t = (lo + hi) / 2;
+        if (gap(fx + (ex - fx) * t, fz + (ez - fz) * t) > -0.1) lo = t; else hi = t;
+      }
+      q[e * 2] = fx + (ex - fx) * hi;
+      q[e * 2 + 1] = fz + (ez - fz) * hi;
+      if (!atEnd) off = Math.hypot(ex - q[0], ez - q[1]);
+    }
+    return { p: q, off };
+  };
   const offsetFromRoad = (p, halfW) => {
     const n = p.length / 2;
     const need = new Float64Array(n);
@@ -695,8 +710,14 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
               r.p[i * 2 + 1] - r.p[i * 2 - 1],
             );
       }
-      const drawGround = (pp, lv = null) =>
-        dprof && pp.length === r.p.length
+      const drawGround = (pp, lv = null, arcOff = 0) => {
+        let arcs = dArc;
+        if (dprof && arcOff && pp.length === r.p.length) {
+          arcs = new Float32Array(dArc.length);
+          arcs[0] = arcOff;
+          for (let i = 1; i < arcs.length; i++) arcs[i] = arcs[i - 1] + Math.hypot(pp[i * 2] - pp[i * 2 - 2], pp[i * 2 + 1] - pp[i * 2 - 1]);
+        }
+        return dprof && pp.length === r.p.length
           ? addRibbon(
               out,
               pp,
@@ -705,7 +726,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
               isPath ? 3 : 12,
               terrain,
               0,
-              (i) => dprof(dArc[i]) + yOff,
+              (i) => dprof(arcs[i]) + yOff,
               0,
               false,
               groundSegs,
@@ -731,6 +752,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
               lv,
               isPath,
             );
+      };
       const rp = decks.ramps.get(idx);
       if (rp) {
         // approach road climbing an embankment to a lifted bridge head; the rest stays on the ground
@@ -764,7 +786,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           );
       } else if (isPath || isService) {
         // draw only the runs outside buildings
-        const raw = !dprof && !lvl ? trimPathEnds(walkPath) : walkPath;
+        const tr = !isPath && !lvl ? trimRoadEnds(walkPath, idx, width / 2) : null;
+        const raw = !dprof && !lvl ? trimPathEnds(walkPath) : tr ? tr.p : walkPath;
         // densify so a long segment crossing a building is caught
         const pp = [];
         for (let i = 0; i < raw.length - 2; i += 2) {
@@ -781,6 +804,9 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           else run.push(pp[i], pp[i + 1]);
         }
         flush();
+      } else if (!isPath && !lvl && dprof) {
+        const tr = trimRoadEnds(walkPath, idx, width / 2);
+        drawGround(tr.p, null, tr.off);
       } else drawGround(walkPath, lvl);
     }
   }

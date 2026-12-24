@@ -123,7 +123,16 @@ export async function levelLots(terrain, city, opts = {}) {
   }
   stats.nodes = target.size;
 
-  // ------------------------------------------------------------ 3. write into fine cells
+  Object.assign(stats, writeFineNodes(terrain, target));
+  return stats;
+}
+
+/** target: Map(fineLatticeKey = j*WF+i -> {v}) ; writes the heights into the terrain's fine cells (creating them). */
+export function writeFineNodes(terrain, target) {
+  const stats = { cells: 0, newCells: 0 };
+  const { nx, nz, x0, z0, stepX, stepZ } = terrain;
+  const S = terrain.fine ? terrain.fine.S : 3;
+  const WF = (nx - 1) * S + 1;
   const oldFine = terrain.fine, oldRef = terrain.fineRef;
   const S1 = S + 1, cellSize = S1 * S1;
   const ref = oldRef ? new Int32Array(oldRef) : new Int32Array(nx * nz);
