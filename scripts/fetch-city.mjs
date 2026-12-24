@@ -64,7 +64,7 @@ async function main() {
   );
   const urbanArea = urban.reduce((a, p) => a + Math.abs(ringArea(p)), 0);
   log(
-    `parkings ${parkings.length}, paved areas ${paved.length}, urban areas ${urban.length} (${(urbanArea / 1e6).toFixed(2)} kmÂ²), bridge ways ${bridgeWays}`,
+    `parkings ${parkings.length}, paved areas ${paved.length}, gates ${furniture.filter((f) => f.k === "gate").length}, urban areas ${urban.length} (${(urbanArea / 1e6).toFixed(2)} kmÂ²), bridge ways ${bridgeWays}`,
   );
   log(`power: ${powerPoles.length} poles/towers, ${powerLines.length} line ways, chimneys ${chimneys.length}, comm towers ${commTowers.length}, hunting stands ${huntingStands.length}, wayside crosses ${waysideCrosses.length}, wayside shrines ${allShrines.length}, street furniture ${furniture.length}, firepits ${firepits.length}`);
 

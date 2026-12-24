@@ -777,3 +777,4 @@ export function makeVolleyballLinesTexture(anisotropy = 8) {
 export function makeMultiCourtLinesTexture(anisotropy = 8) {
   return makeCourtLinesTexture("multi", anisotropy);
 }
+

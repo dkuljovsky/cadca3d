@@ -407,6 +407,20 @@ async function boot() {
   // rivers/streams/ponds: dig real channels (after the road design; road corridors stay untouched)
   terrain.waterModel = await carveWater(terrain, city);
   __mark("carveWater");
+  // Older generated data classified most building=chapel outlines as
+  // lm.t "church" (the pipeline church pattern matched the building
+  // value itself), giving tiny chapels a full church tower. The
+  // pipeline is fixed; normalise here too so existing city.json
+  // renders chapels with the small turret without a rerun.
+  let chapelFixes = 0;
+  for (const b of city.buildings || []) {
+    if (b.k === "chapel" && b.lm?.t === "church") {
+      b.lm = { ...b.lm, t: "chapel" };
+      chapelFixes++;
+    }
+  }
+  if (chapelFixes)
+    console.info(`[landmarks] ${chapelFixes} chapels normalised from church towers to chapel turrets`);
   await levelLots(terrain, city, { planes: roadDesign?.lotPlanes });
   __mark("levelLots");
   if (roadDesign)

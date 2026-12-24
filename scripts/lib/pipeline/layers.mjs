@@ -359,6 +359,7 @@ export function buildOsmLayers(elements) {
           roof: roofInfo(t) || { s: "flat" },
           c: 0x9a9994,
           st:
+            t.amenity === "car_wash" ? "car_wash" :
             t.shelter_type ||
             (t.railway === "platform" || t.public_transport === "platform"
               ? "platform"
@@ -408,20 +409,28 @@ export function buildOsmLayers(elements) {
       let lm = null;
       const name = t.name || t["name:sk"] || null;
       const denom = (t.denomination || "").toLowerCase();
+      // place_of_worship alone is not a church: Kingdom Halls, mosques
+      // etc. are plain halls. Only treat as church/chapel when it looks
+      // like a traditional church building. Chapel is checked first and
+      // "chapel" is not in the church pattern: building=chapel used to
+      // match the church regex via the building value itself, so most
+      // chapels got a full church tower instead of the small turret.
+      const isPlaceOfWorship =
+        t.amenity === "place_of_worship" &&
+        (t.religion || "christian") === "christian" &&
+        !/jehovah|mormon|latter|adventist|baptist|pentecostal/.test(denom);
+      const isChapelBuilding =
+        t.building === "chapel" ||
+        (isPlaceOfWorship && /chapel|kaplnka/.test((name || "").toLowerCase()));
       const isChurchBuilding =
         t.building === "church" ||
         t.building === "cathedral" ||
-        // place_of_worship alone is not a church: Kingdom Halls, mosques
-        // etc. are plain halls. Only treat as church when it looks like
-        // a traditional church building.
-        (t.amenity === "place_of_worship" &&
-          (t.religion || "christian") === "christian" &&
-          !/jehovah|mormon|latter|adventist|baptist|pentecostal/.test(denom) &&
-          /church|cathedral|chapel|kostol|chrám/.test((t.building || "") + " " + (name || "").toLowerCase()));
-      if (isChurchBuilding) {
-        lm = { t: "church", n: name };
-      } else if (t.building === "chapel") {
+        (isPlaceOfWorship &&
+          /church|cathedral|kostol|chrám/.test((t.building || "") + " " + (name || "").toLowerCase()));
+      if (isChapelBuilding) {
         lm = { t: "chapel", n: name };
+      } else if (isChurchBuilding) {
+        lm = { t: "church", n: name };
       } else if (t.building === "grandstand") {
         lm = { t: "grandstand", n: name };
       } else if (t.amenity === "townhall") {

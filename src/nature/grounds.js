@@ -209,7 +209,7 @@ export function buildRoofOnly(city, terrain) {
       ch = {
         ...chunkCentre(x, z),
         pos: [], nor: [], col: [], idx: [],
-        posts: [], benches: [],
+        posts: [], benches: [], brushes: [], gantries: [],
       };
       chunks.set(k, ch);
     }
@@ -290,6 +290,23 @@ export function buildRoofOnly(city, terrain) {
         for (let m = 1; m <= mids; m++) {
           const t = m / (mids + 1);
           addPost(a.x + (d.x - a.x) * t, a.y + (d.y - a.y) * t);
+        }
+      }
+      // Car wash: gantry arch + two blue brush rollers inside the bay.
+      if (String(b.st || "") === "car_wash") {
+        let best = null;
+        for (let i = 0; i < n; i++) {
+          const a = contour[i], d = contour[(i + 1) % n];
+          const len = Math.hypot(d.x - a.x, d.y - a.y);
+          if (!best || len > best.len) best = { a, d, len };
+        }
+        const rot = Math.atan2(-(best.d.y - best.a.y), best.d.x - best.a.x);
+        const gy = terrain.heightAt(cx, cz);
+        ch.gantries.push({ x: cx, y: gy, z: cz, rot, w: Math.min(5.5, best.len * 0.7), h: mh });
+        const c = Math.cos(rot), sn = Math.sin(rot);
+        for (const side of [-1, 1]) {
+          const ox = side * Math.min(1.6, best.len * 0.22);
+          ch.brushes.push({ x: cx + c * ox, y: gy, z: cz - sn * ox, h: mh * 0.82 });
         }
       }
       // Bench along the longest edge for waiting/picnic shelters.
@@ -388,6 +405,39 @@ export function buildRoofOnly(city, terrain) {
       seats.computeBoundingSphere();
       supports.computeBoundingSphere();
       near.add(seats, supports);
+    }
+    if (ch.brushes.length) {
+      const brushGeo = new THREE.CylinderGeometry(0.42, 0.42, 1, 10);
+      brushGeo.translate(0, 0.5, 0);
+      const brushMat = new THREE.MeshStandardMaterial({ color: 0x2a6db0, roughness: 0.95 });
+      const brushes = new THREE.InstancedMesh(brushGeo, brushMat, ch.brushes.length);
+      brushes.castShadow = true;
+      ch.brushes.forEach((b, i) => {
+        dummy.position.set(b.x, b.y, b.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, b.h, 1);
+        dummy.updateMatrix();
+        brushes.setMatrixAt(i, dummy.matrix);
+      });
+      brushes.instanceMatrix.needsUpdate = true;
+      brushes.computeBoundingSphere();
+      near.add(brushes);
+    }
+    if (ch.gantries.length) {
+      const beamGeo = new THREE.BoxGeometry(1, 0.35, 0.3);
+      const beamMat = new THREE.MeshStandardMaterial({ color: 0xd8dde0, roughness: 0.5, metalness: 0.3 });
+      const beams = new THREE.InstancedMesh(beamGeo, beamMat, ch.gantries.length);
+      beams.castShadow = true;
+      ch.gantries.forEach((g, i) => {
+        dummy.position.set(g.x, g.y + g.h - 0.2, g.z);
+        dummy.rotation.set(0, g.rot, 0);
+        dummy.scale.set(g.w, 1, 1);
+        dummy.updateMatrix();
+        beams.setMatrixAt(i, dummy.matrix);
+      });
+      beams.instanceMatrix.needsUpdate = true;
+      beams.computeBoundingSphere();
+      near.add(beams);
     }
     group.userData.addChunk(ch.cx, ch.cz, [
       { dist: LOD.structure, object: far },

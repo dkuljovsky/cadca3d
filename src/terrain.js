@@ -272,7 +272,7 @@ export async function paintTerrain(terrain, city, opts = {}) {
       const k1 = Math.min(N, k0 + STEP);
       for (let k = k0; k < k1; k++) {
         const lc = lcm[k];
-        if (lc >= 1 && lc <= 3) paveMask[k] = 0;
+        if (lc >= 1 && lc <= 3 && !urbanMask[k]) paveMask[k] = 0;
       }
       await slice();
     }
@@ -408,6 +408,7 @@ export async function paintTerrain(terrain, city, opts = {}) {
         r *= m; g *= m; b *= m;
       }
 
+      if (urbanMask[k]) paveMask[k] = 1;
       // urban paving replaces the grass between buildings
       if (paveMask[k]) {
         const f = 0.25 + 0.5 * n2;
