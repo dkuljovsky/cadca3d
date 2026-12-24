@@ -749,6 +749,22 @@ class SkidMarks {
   }
 }
 
+// Suspension: four independent spring/dampers on the sprung body, relative to
+// the wheel contact plane. Stiffness per wheel gives ~1.5 Hz heave, ~1.6 Hz
+// pitch and ~1.8 Hz roll with ~0.65-0.8 damping ratio.
+const SUS_K = 29000; // N/m per wheel
+const SUS_C = 4000; // N*s/m per wheel
+const SUS_BUMP_K = 170000; // progressive bump/droop stop rate
+const SUS_BUMP_C = 9000; // bump/droop stop damping
+const SUS_COMP_MAX = 0.085; // compression before the bump stop (m)
+const SUS_DROOP_MAX = 0.085; // extension before the droop stop (m)
+const SUS_I_PITCH = 2300; // sprung pitch inertia (kg*m^2)
+const SUS_I_ROLL = 600; // sprung roll inertia (kg*m^2)
+const SUS_HEAVE_UP = 0.11;
+const SUS_HEAVE_DOWN = 0.13;
+const SUS_PITCH_MAX = 0.075;
+const SUS_ROLL_MAX = 0.1;
+
 // ---------------------------------------------------------------- helpers
 const G = 9.81;
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
@@ -823,10 +839,17 @@ export class Car {
     this.airborne = false;
     this.slopePitch = 0; // plane through the wheels, nose-up positive
     this.slopeRoll = 0; // left side up positive
-    this.pitchS = 0; // smoothed body angles (visual)
+    this.pitchS = 0; // smoothed wheel-plane angles
     this.rollS = 0;
-    this.bounce = 0; // suspension travel (visual), m
+    this.bounce = 0; // sprung heave relative to the wheel plane (m)
     this.bounceV = 0;
+    this.susPitch = 0; // sprung pitch (nose-up positive) / roll (left-up positive)
+    this.susPitchV = 0;
+    this.susRoll = 0;
+    this.susRollV = 0;
+    this.susForce = [0, 0, 0, 0]; // corner spring/damper force (N)
+    this.wheelResid = [0, 0, 0, 0]; // ground height under each wheel above the plane
+    this.wheelResidPrev = [0, 0, 0, 0];
     this.gF = 0; // filtered ground height under the CG
     this.gPrev = 0;
     this.vyG = 0;
@@ -1130,6 +1153,9 @@ export class Car {
     this.vyG = 0;
     this.airborne = false;
     this.bounce = this.bounceV = 0;
+    this.susPitch = this.susPitchV = 0;
+    this.susRoll = this.susRollV = 0;
+    this.susForce.fill(0);
     this.pitchS = this.rollS = 0;
     this.accLong = this.accLat = 0;
     this.skid = 0;
@@ -1138,6 +1164,13 @@ export class Car {
     this.position.y = this.gF = this.gPrev = this.gRaw;
     this.pitchS = this.slopePitch;
     this.rollS = this.slopeRoll;
+    // start the wheels resting on the ground (no stale spring impulse)
+    const tp = Math.tan(this.pitchS), tr = Math.tan(this.rollS);
+    const hwR = this.track / 2, zR = [this.a, this.a, -this.b, -this.b], xR = [hwR, -hwR, hwR, -hwR];
+    for (let i = 0; i < 4; i++) {
+      const ri = this.wheelGround[i] - (this.position.y + tp * zR[i] + tr * xR[i]);
+      this.wheelResid[i] = this.wheelResidPrev[i] = ri;
+    }
     this.group.visible = true;
     this.applyTransform(0);
     this.exhaustSmoke?.clear();
@@ -1299,11 +1332,29 @@ export class Car {
         Fd = -Math.sign(u) * 0.045 * m * G * (0.3 + 0.7 * (ratio / this.gearRatios[0])) * smooth(0.8, 4, Math.abs(u));
       }
 
-      // ---- axle loads incl. longitudinal weight transfer (from last step)
-      const dN = clamp((m * this.accLong * this.hCG) / L, -0.35 * m * G, 0.35 * m * G);
-      const Nf = clamp((m * G * b) / L - dN, 0.15 * m * G, 0.85 * m * G);
-      const Nr = m * G - Nf;
-      const availF = muF * Nf, availR = muR * Nr;
+      // ---- corner loads from the suspension forces (bump stops, body pitch
+      // and roll), normalised so the four wheels still carry the car's weight
+      const W = m * G;
+      const Fs = this.susForce;
+      const fMean = (Fs[0] + Fs[1] + Fs[2] + Fs[3]) * 0.25;
+      const baseF = (W * b) / (2 * L), baseR = (W * a) / (2 * L);
+      const NL = [
+        Math.max(0, baseF + Fs[0] - fMean),
+        Math.max(0, baseF + Fs[1] - fMean),
+        Math.max(0, baseR + Fs[2] - fMean),
+        Math.max(0, baseR + Fs[3] - fMean),
+      ];
+      let sumNL = NL[0] + NL[1] + NL[2] + NL[3];
+      if (sumNL < 0.2 * W) { NL[0] = NL[1] = baseF; NL[2] = NL[3] = baseR; sumNL = W; }
+      const loadK = W / sumNL;
+      for (let i = 0; i < 4; i++) NL[i] *= loadK;
+      const Nf = NL[0] + NL[1], Nr = NL[2] + NL[3];
+      // slightly load-sensitive tyres: a heavily unloaded inside wheel gives
+      // back a little axle grip (roll/pitch transfer changes cornering balance)
+      const asymF = Nf > 1 ? (NL[0] - NL[1]) / Nf : 0;
+      const asymR = Nr > 1 ? (NL[2] - NL[3]) / Nr : 0;
+      const availF = muF * Nf * (1 - 0.3 * asymF * asymF);
+      const availR = muR * Nr * (1 - 0.3 * asymR * asymR);
 
       // ---- braking: brake force follows the dynamic axle loads (electronic
       // brake distribution), biased a little further to the front so the rear
@@ -1398,8 +1449,13 @@ export class Car {
       this.skid = clamp(Math.max(Math.abs(alphaR) / 0.16, Math.abs(alphaF) / 0.18, (Math.abs(FxR) / Math.max(availR, 1) > 0.95 ? 0.8 : 0), c.brake > 0.9 && Math.abs(u) > 8 && FbF >= availF * 0.97 ? 0.7 : 0) - 0.5, 0, 1) * 2;
       this.skid = Math.min(1, this.skid);
     } else {
-      // airborne: no tyre forces, only air drag and the inertia of the spin
-      u -= 0.5 * 1.2 * this.cdA * u * Math.abs(u) / m * h;
+      // airborne: no tyre forces; drag acts opposite the world velocity
+      const sp = Math.hypot(u, vl);
+      if (sp > 1e-3) {
+        const kd = (0.5 * 1.2 * this.cdA * sp * h) / m;
+        u -= u * kd;
+        vl -= vl * kd;
+      }
       this.skid = 0;
       this.accLong *= 1 - Math.min(1, h * 6);
       this.accLat = 0;
@@ -1407,6 +1463,17 @@ export class Car {
 
     // ---- integrate heading and position (world velocity from the new body velocity)
     this.rotation += r * h;
+    // In the air the chassis may keep yawing, but the centre of mass keeps
+    // following the direction it took off in: counter-rotate the body-frame
+    // velocity so the world-space velocity does not turn with the body.
+    const airStep = !grounded || this.airborne;
+    if (airStep && r !== 0) {
+      const dr = r * h, cdr = Math.cos(dr), sdr = Math.sin(dr);
+      const un = u * cdr + vl * sdr;
+      const vn = -u * sdr + vl * cdr;
+      u = un;
+      vl = vn;
+    }
     const sn = Math.sin(this.rotation), cs = Math.cos(this.rotation);
     let vx = u * sn + vl * cs, vz = u * cs - vl * sn;
     const nx = this.position.x + vx * h, nz = this.position.z + vz * h;
@@ -1433,24 +1500,26 @@ export class Car {
     void ay;
   }
 
-  /** Free fall / ground following. Ground is low-passed a little so that road
-   * joints and kerbs do not turn into launch ramps. */
+  /** Free fall / ground following, plus the sprung-body suspension solve. */
   stepVertical(h) {
     const g = this.gRaw;
     const prevF = this.gF;
     this.gF += (g - this.gF) * (1 - Math.exp(-h * 22));
     if (this.gF < g - 0.1) this.gF = g - 0.1; // never lag more than 10 cm below the surface
     const vyG = (this.gF - prevF) / h;
+    const wasAirborne = this.airborne;
     if (this.airborne) {
       this.vy -= G * h;
       this.position.y += this.vy * h;
       if (this.position.y <= this.gF) {
-        // landing: the suspension takes the hit, some speed is lost on a hard one
+        // landing: the body drops onto the springs, which absorb the hit
         const impact = -this.vy;
         this.position.y = this.gF;
-        this.bounceV += Math.min(impact, 12) * 0.55;
+        this.bounceV -= Math.min(impact, 12) * 0.3;
         if (impact > 4) {
-          this.u *= 1 - Math.min(0.15, (impact - 4) * 0.02);
+          const loss = 1 - Math.min(0.15, (impact - 4) * 0.02);
+          this.u *= loss;
+          this.vl *= loss;
           this.landed = 0;
         }
         this.vy = 0;
@@ -1468,50 +1537,94 @@ export class Car {
         this.vy = Math.min(clamp(this.vyG, -3, 12), Math.max(0, this.u * Math.sin(this.slopePitch)) + 1.5);
       } else {
         this.position.y = this.gF;
-        // vertical ground acceleration excites the springs (soft ride over bumps)
-        const az = (vyG - this.vyG) / h;
-        this.bounceV -= clamp(az, -25, 25) * h * 0.16;
       }
     }
     this.vyG = vyG;
-    // body spring (visual): omega ~ 9.5 rad/s, damping ratio ~ 0.68
-    // (was 0.45 — underdamped, which read as bounciness over every joint)
-    this.bounceV += (-90 * this.bounce - 13 * this.bounceV) * h;
-    this.bounce = clamp(this.bounce + this.bounceV * h, -0.13, 0.09);
     this.landed += h;
-    // never below the surface under any wheel
-    if (this.position.y < this.gMin - 0.02) this.position.y = this.gMin - 0.02;
+
+    const hw = this.track / 2;
+    const zs = [this.a, this.a, -this.b, -this.b];
+    const xs = [hw, -hw, hw, -hw];
+    if (this.airborne) {
+      // no ground force in the air: let the suspension relax toward its normal
+      // ride height while the wheels hang
+      const kr = 1 - Math.exp(-h * 6);
+      this.bounce -= this.bounce * kr;
+      this.susPitch -= this.susPitch * kr;
+      this.susRoll -= this.susRoll * kr;
+      const kd = Math.exp(-h * 8);
+      this.bounceV *= kd;
+      this.susPitchV *= kd;
+      this.susRollV *= kd;
+      this.susForce.fill(0);
+    } else {
+      // never below the surface under any wheel
+      if (this.position.y < this.gMin - 0.02) this.position.y = this.gMin - 0.02;
+      // wheel-plane orientation eases toward the plane through the wheels
+      const kp = 1 - Math.exp(-h * 6.5);
+      this.pitchS += (this.slopePitch - this.pitchS) * kp;
+      this.rollS += (this.slopeRoll - this.rollS) * kp;
+      const tp = Math.tan(this.pitchS), tr = Math.tan(this.rollS);
+      const y0 = this.position.y;
+      // 4 independent springs + dampers -> heave / pitch / roll of the body
+      let Fsum = 0, Mp = 0, Mr = 0;
+      for (let i = 0; i < 4; i++) {
+        const ri = this.wheelGround[i] - (y0 + tp * zs[i] + tr * xs[i]);
+        const riPrev = wasAirborne ? ri : this.wheelResidPrev[i];
+        const rd = clamp((ri - riPrev) / h, -4, 4);
+        this.wheelResid[i] = ri;
+        this.wheelResidPrev[i] = ri;
+        const q = this.bounce + this.susPitch * zs[i] + this.susRoll * xs[i];
+        const qd = this.bounceV + this.susPitchV * zs[i] + this.susRollV * xs[i];
+        const comp = ri - q;
+        const compV = clamp(rd - qd, -3, 3);
+        let F = SUS_K * comp + SUS_C * compV;
+        if (comp > SUS_COMP_MAX) {
+          const x = comp - SUS_COMP_MAX;
+          F += SUS_BUMP_K * x + SUS_BUMP_C * Math.max(0, compV);
+        } else if (comp < -SUS_DROOP_MAX) {
+          const x = comp + SUS_DROOP_MAX;
+          F += SUS_BUMP_K * x + SUS_BUMP_C * Math.min(0, compV);
+        }
+        this.susForce[i] = F;
+        Fsum += F;
+        Mp += F * zs[i];
+        Mr += F * xs[i];
+      }
+      const m = this.mass;
+      this.bounceV += (Fsum / m) * h;
+      this.susPitchV += ((Mp + m * this.accLong * this.hCG) / SUS_I_PITCH) * h;
+      this.susRollV += ((Mr + m * this.accLat * this.hCG) / SUS_I_ROLL) * h;
+      this.bounce += this.bounceV * h;
+      this.susPitch += this.susPitchV * h;
+      this.susRoll += this.susRollV * h;
+      // hard travel limits (the progressive stops normally keep it inside)
+      if (this.bounce > SUS_HEAVE_UP) { this.bounce = SUS_HEAVE_UP; if (this.bounceV > 0) this.bounceV = 0; }
+      else if (this.bounce < -SUS_HEAVE_DOWN) { this.bounce = -SUS_HEAVE_DOWN; if (this.bounceV < 0) this.bounceV = 0; }
+      if (this.susPitch > SUS_PITCH_MAX) { this.susPitch = SUS_PITCH_MAX; if (this.susPitchV > 0) this.susPitchV = 0; }
+      else if (this.susPitch < -SUS_PITCH_MAX) { this.susPitch = -SUS_PITCH_MAX; if (this.susPitchV < 0) this.susPitchV = 0; }
+      if (this.susRoll > SUS_ROLL_MAX) { this.susRoll = SUS_ROLL_MAX; if (this.susRollV > 0) this.susRollV = 0; }
+      else if (this.susRoll < -SUS_ROLL_MAX) { this.susRoll = -SUS_ROLL_MAX; if (this.susRollV < 0) this.susRollV = 0; }
+    }
   }
 
   // ------------------------------------------------------------ visuals
   applyTransform(dt) {
-    const k = dt > 0 ? 1 - Math.exp(-dt * 6.5) : 1;
-    // body angles: follow the plane through the wheels (spring-like), plus
-    // lean from accelerations
-    const pitchTarget = this.airborne ? this.pitchS * 0.98 : this.slopePitch;
-    const rollTarget = this.airborne ? this.rollS * 0.98 : this.slopeRoll;
-    this.pitchS += (pitchTarget - this.pitchS) * k;
-    this.rollS += (rollTarget - this.rollS) * k;
-    const leanPitch = clamp(-this.accLong * 0.0035, -0.04, 0.04); // nose dives under braking
-    const leanRoll = clamp(this.accLat * 0.0058, -0.07, 0.07); // rolls out of the corner
-
     this.group.position.copy(this.position);
     this.group.rotation.y = this.rotation;
     this.group.rotation.x = -this.pitchS;
     this.group.rotation.z = this.rollS;
     this.body.position.y = this.bounce;
-    this.body.rotation.x = leanPitch; // positive x = nose down
-    this.body.rotation.z = -leanRoll; // lateral accel to the left leans the body right
+    this.body.rotation.x = -this.susPitch; // positive susPitch = nose up
+    this.body.rotation.z = this.susRoll; // positive susRoll = left side up
 
-    // wheels follow the ground individually (small offsets around the plane)
-    const w = this.wheelGround, y0 = this.position.y;
-    const hw = this.track / 2;
-    const offs = [[this.a, hw], [this.a, -hw], [-this.b, hw], [-this.b, -hw]];
+    // wheels follow the ground individually around the body (suspension travel)
     for (let i = 0; i < 4; i++) {
-      const plane = y0 + Math.tan(this.pitchS) * offs[i][0] + Math.tan(this.rollS) * offs[i][1] * 0 + Math.tan(this.rollS) * offs[i][1];
-      const dy = this.airborne ? -0.12 : clamp(w[i] - plane, -0.1, 0.1);
+      const target = this.airborne
+        ? -0.12
+        : clamp(this.wheelResid[i], -SUS_DROOP_MAX, SUS_COMP_MAX + 0.03);
       const node = this.wheelNodes[i];
-      node.position.y += (node.userData.baseY + dy - node.position.y) * (dt ? 1 - Math.exp(-dt * 12) : 1);
+      node.position.y += (node.userData.baseY + target - node.position.y) * (dt ? 1 - Math.exp(-dt * 14) : 1);
     }
 
     // wheels + lights

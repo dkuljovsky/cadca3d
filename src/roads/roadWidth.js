@@ -16,14 +16,15 @@ const LINK_PARENT = {
 
 /**
  * Two-way roads of a class (motorway, trunk, primary, secondary, tertiary and their links) have ONE width, so a
- * road does not change width where OSM's lane count changes (2 -> 3 lanes). A two-way link that carries multiple
- * lanes matches its parent class's width instead of the narrow ramp default (e.g. a main-road bridge mapped as
- * primary_link). Only a one-way carriageway is sized from its lanes; residential/unclassified/service streets
- * keep the lane based width (they default to one lane).
+ * road does not change width where OSM's lane count changes (2 -> 3 lanes). Motorways keep that single class
+ * width even on one-way dual carriageways, so every motorway segment matches regardless of lane tags. A two-way
+ * link that carries multiple lanes matches its parent class's width instead of the narrow ramp default (e.g. a
+ * main-road bridge mapped as primary_link). Other one-way carriageways are sized from their lanes;
+ * residential/unclassified/service streets keep the lane based width (they default to one lane).
  */
 export function roadWidthOf(r, cls, classes = null) {
   if (r.w) return r.w;
-  if (!r.ow && !narrowRoadClass(cls)) {
+  if (!narrowRoadClass(cls) && (!r.ow || cls.name === "motorway")) {
     const parent = LINK_PARENT[cls.name];
     if (parent && classes && roadLanesOf(r, cls) >= 2) {
       const pc = classes.find((c) => c.name === parent);
