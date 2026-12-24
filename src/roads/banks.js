@@ -35,7 +35,7 @@ export async function fillRoadBanks(terrain, city, design, pre, opts = {}) {
     const prof = design.profile(i);
     const q = pre.roadWays[i] && pre.roadWays[i].p;
     if (!prof || !q) continue;
-    const hw = roadWidthOf(r, classes[r.k]) / 2;
+    const hw = roadWidthOf(r, classes[r.k], classes) / 2;
     let acc = 0, next = 0;
     for (let j = 0; j + 1 < q.length / 2; j++) {
       const ax = q[j * 2], az = q[j * 2 + 1], bx = q[j * 2 + 2], bz = q[j * 2 + 3], len = Math.hypot(bx - ax, bz - az);

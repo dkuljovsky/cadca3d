@@ -70,7 +70,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
       zs[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       arc[k] = s;
     }
-    ways.push({ idx, dual: !!r.ow && (name === 'motorway' || name === 'trunk'), name, grp, w: Math.min(30, roadWidthOf(r, classes[r.k])), n: n + 1, v0: N, xs, zs, arc, L });
+    ways.push({ idx, dual: !!r.ow && (name === 'motorway' || name === 'trunk'), name, grp, w: Math.min(30, roadWidthOf(r, classes[r.k], classes)), n: n + 1, v0: N, xs, zs, arc, L });
     N += n + 1;
   });
   if (!ways.length) return null;
@@ -148,7 +148,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     const bd = decks.get(idx);
     if (!bd) return;
     const m = r.p.length / 2;
-    const hw = Math.min(30, roadWidthOf(r, classes[r.k])) / 2;
+    const hw = Math.min(30, roadWidthOf(r, classes[r.k], classes)) / 2;
     const off = PATH_CLASSES.has(classes[r.k].name) ? 0.16 : 0.2;
     anchors.push({ x: r.p[0], z: r.p[1], y: bd.deck[0] - off - BED });
     anchors.push({ x: r.p[m * 2 - 2], z: r.p[m * 2 - 1], y: bd.deck[m - 1] - off - BED });

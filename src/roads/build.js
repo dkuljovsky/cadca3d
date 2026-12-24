@@ -269,7 +269,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const cls = classes[r.k];
     if (!cls || r.tu) continue;
     const isPath = PATH_CLASSES.has(cls.name);
-    const hw = roadWidth(r, cls) / 2;
+    const hw = roadWidth(r, cls, classes) / 2;
     for (let i = 0; i + 3 < r.p.length; i += 2) {
       const ax = r.p[i],
         az = r.p[i + 1],
@@ -298,7 +298,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   for (let wi = 0; wi < roadWays.length; wi++) {
     const r = roadWays[wi], cls = classes[r.k];
     if (!cls || r.tu || r.ow || PATH_CLASSES.has(cls.name)) continue;
-    const w2 = roadWidth(r, cls), p = r.p;
+    const w2 = roadWidth(r, cls, classes), p = r.p;
     for (const [x, z] of [[p[0], p[1]], [p[p.length - 2], p[p.length - 1]]]) {
       const k = nodeKey(x, z);
       if (!(twoWayAt.get(k) >= w2)) twoWayAt.set(k, w2);
@@ -550,7 +550,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const isSteps = cls.name === "steps";
     const isService = cls.name === "service";
     const lanes = roadLanes(r, cls);
-    const width = roadWidth(r, cls);
+    const width = roadWidth(r, cls, classes);
     const oneWay = !!r.ow;
     // track surface: grade1 (and untagged) stays as before, grade2 gravel,
     // grade3/4 dirt, grade5 soft ground
