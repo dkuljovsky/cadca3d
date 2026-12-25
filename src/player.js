@@ -19,7 +19,7 @@ const PITCH_LIMIT = Math.PI / 2 - 0.02;
 // quick turn coalesced into one frame can easily exceed 100 px, and dropping
 // those events made fast turns stutter.
 const LOCK_SETTLE_MS = 250;
-const MAX_LOOK_STEP = 2000;
+const MAX_LOOK_STEP = 160;
 
 export class Player {
   constructor({ camera, dom, terrain, collision, spawn, lookAt, bridgeAt = null, tunnelAt = null }) {
@@ -92,7 +92,14 @@ export class Player {
     this._onMouseMove = (e) => {
       const active = this.locked || (this.fallbackActive && this.dragging);
       if (!active) return;
-      const dx = e.movementX || 0, dy = e.movementY || 0;
+      let dx = e.movementX || 0, dy = e.movementY || 0;
+      if (e.getCoalescedEvents) {
+        const evs = e.getCoalescedEvents();
+        if (evs.length > 1) {
+          dx = 0; dy = 0;
+          for (const c of evs) { dx += c.movementX || 0; dy += c.movementY || 0; }
+        }
+      }
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
       if (this.locked) {
         // ignore the cursor-warp events that arrive right as the lock engages
@@ -100,8 +107,9 @@ export class Player {
       }
       // Reject only genuinely absurd single-event jumps (a real quick flick is
       // a few hundred px per coalesced frame, not thousands).
-      if (Math.abs(dx) > MAX_LOOK_STEP || Math.abs(dy) > MAX_LOOK_STEP) return;
-      this.look(dx, dy);
+      const cx = Math.max(-MAX_LOOK_STEP, Math.min(MAX_LOOK_STEP, dx));
+      const cy = Math.max(-MAX_LOOK_STEP, Math.min(MAX_LOOK_STEP, dy));
+      this.look(cx, cy);
     };
     this._onMouseDown = (e) => {
       if (this.fallbackActive && !this.locked) {

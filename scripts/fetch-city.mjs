@@ -46,7 +46,7 @@ async function main() {
   const stepZ = (z1 - z0) / (NZ - 1);
 
   // ---- feature layers from the OSM extract
-  const { treePoints, fuelStations, trafficSignals, busStops, fountains: fountainNodes, crossings, shelters, memorials, powerPoles, chimneys: chimneyNodes, commTowers, observationTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits } =
+  const { treePoints, fuelStations, trafficSignals, busStops, fountains: fountainNodes, crossings, shelters, memorials, powerPoles, chimneys: chimneyNodes, commTowers, observationTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits, marketplaceAreas } =
     buildNodeLayers(osm);
   const {
     buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban,
@@ -55,6 +55,7 @@ async function main() {
   } = buildOsmLayers(osm.elements);
   const chimneys = [...chimneyNodes, ...chimneyWays];
   const fountains = [...fountainNodes, ...fountainAreas];
+  marketplaces.push(...marketplaceAreas);
   const allShrines = [...waysideShrines, ...shrineWays];
   const cadastrals = osm.cadastrals || [];
 
@@ -124,11 +125,35 @@ async function main() {
     const p = getP(it);
     return Array.isArray(p) ? polyIn(p) : inB(it.x, it.z);
   });
+  // Drop every feature lying entirely outside the terrain bounds, in
+  // every layer: ways touching the extract bbox can sit kilometres past
+  // the textured edge. Node layers are already bounds-checked and line
+  // layers clipped in the pipeline; the polygon/centroid layers were
+  // not, so parkings, roofs, platforms, pools, marketplaces, paved and
+  // urban ground, way chimneys/fountains/shrines still rendered out
+  // there. Features touching the bounds stay whole.
   const buildingsF = filt(buildings, (b) => b.p);
   const roadsF = filt(roads, (r) => r.p);
   const greensF = filt(greens, (g) => g.p);
   const watersF = filt(waters, (w) => w.p || w);
+  const waterLinesF = filt(waterLines, (w) => w.p);
   const railsF = filt(rails, (r) => r.p);
+  const parkingsF = filt(parkings, (p) => p.p);
+  const pavedF = filt(paved, (p) => p.p);
+  const urbanF = filt(urban, (p) => p);
+  const treeRowsF = filt(treeRows, (r) => r.p);
+  const stadiumAreasF = filt(stadiumAreas, (s) => s.p);
+  const runningTracksF = filt(runningTracks, (r) => r.p);
+  const swimmingPoolsF = filt(swimmingPools, (p) => p.p);
+  const platformsF = filt(platforms, (p) => p.p || p.line);
+  const roofOnlyF = filt(roofOnly, (r) => r.p);
+  const busStationAreasF = filt(busStationAreas, (p) => p);
+  const marketplacesF = filt(marketplaces, (p) => p);
+  const fencesF = filt(fences, (f) => f.p);
+  const powerLinesF = filt(powerLines, (p) => p.p);
+  const chimneysF = filt(chimneys, () => null);
+  const fountainsF = filt(fountains, () => null);
+  const shrinesF = filt(allShrines, () => null);
   const furnitureF = filt(furniture, () => null);
   const treePointsF = treePoints.filter(([x, z]) => inB(x, z));
   writeCityJson(OUT_DIR, {
@@ -149,44 +174,45 @@ async function main() {
     roads: roadsF,
     greens: greensF,
     waters: watersF,
-    waterLines,
+    waterLines: waterLinesF,
     rails: railsF,
-    parkings,
-    paved,
-    urban,
+    parkings: parkingsF,
+    paved: pavedF,
+    urban: urbanF,
     treePoints: treePointsF,
-    treeRows,
+    treeRows: treeRowsF,
     fuelStations,
     trafficSignals,
     busStops,
-    fountains,
+    fountains: fountainsF,
     crossings,
     shelters,
-    platforms,
-    roofOnly,
-    busStationAreas,
-    marketplaces,
-    fences,
-    stadiumAreas,
-    runningTracks,
-    swimmingPools,
+    platforms: platformsF,
+    roofOnly: roofOnlyF,
+    busStationAreas: busStationAreasF,
+    marketplaces: marketplacesF,
+    fences: fencesF,
+    stadiumAreas: stadiumAreasF,
+    runningTracks: runningTracksF,
+    swimmingPools: swimmingPoolsF,
     memorials,
     powerPoles,
-    powerLines,
-    chimneys,
+    powerLines: powerLinesF,
+    chimneys: chimneysF,
     commTowers,
     observationTowers,
     huntingStands,
     waysideCrosses,
-    waysideShrines: allShrines,
+    waysideShrines: shrinesF,
     furniture: furnitureF,
     firepits,
     cadastrals,
   });
   log(
-    `city.json: ${buildings.length} buildings, ${roads.length} roads, ${rails.length} rails, ` +
-    `${greens.length} greens, ${waters.length}+${waterLines.length} water, ${parkings.length} parkings, ` +
-    `${treePoints.length} tree points, ${fences.length} fences, ${cadastrals.length} cadastral areas; spawn ${spawn.join(", ")}`,
+    `city.json: ${buildingsF.length} buildings, ${roadsF.length} roads, ${railsF.length} rails, ` +
+    `${greensF.length} greens, ${watersF.length}+${waterLinesF.length} water, ${parkingsF.length} parkings, ` +
+    `${marketplacesF.length} marketplaces, ${treePointsF.length} tree points, ${fencesF.length} fences, ` +
+    `${cadastrals.length} cadastral areas; spawn ${spawn.join(", ")}`,
   );
 
   await writeChm(grid, { x0, z0, stepX, stepZ });

@@ -346,13 +346,13 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
     if (!arr) return false;
     for (const s of arr) {
-      if (s.isPath || s.lv) continue;
+      if (s.isPath) continue;
       const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
       const dist = (px, pz) => {
         let t = ((px - s.ax) * dx + (pz - s.az) * dz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
         return Math.hypot(px - (s.ax + dx * t), pz - (s.az + dz * t));
       };
-      if (dist(tx, tz) < s.hw + 1.5) continue; // the road this skirt belongs to (or runs right beside)
+      if (dist(tx, tz) < s.hw + 0.3) continue; // the road this skirt belongs to (or runs right beside)
       if (dist(x, z) < s.hw + 0.3) return true;
     }
     return false;

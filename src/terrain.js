@@ -84,7 +84,7 @@ const BAKE = {
   farmland: { col: 0xbcb48e, frac: 0.78 },
   meadow: { col: 0x95a982, frac: 0.78 },
   scrub: { col: 0x85967a, frac: 0.78 },
-  landfill: { col: 0x8f8578, frac: 0.3 },
+  landfill: { col: 0x8f8578, frac: 0.8 },
   park: { col: 0x93af86, frac: 0.85 }, // terrain paint, no overlay layer
 };
 export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub", "landfill", "park"]);
@@ -204,6 +204,8 @@ export async function paintTerrain(terrain, city, opts = {}) {
     });
     if ((ui & 7) === 7) await slice();
   }
+  // Landfill wins over overlapping forest/meadow polygons (first fill wins).
+  bakeList.sort((a, b) => (b.landfill ? 1 : 0) - (a.landfill ? 1 : 0));
   const bakeMask = new Int16Array(N);
   for (let pi = 0; pi < bakeList.length; pi++) {
     fillRing(nx, nz, X0, Z0, SX, SZ, bakeList[pi].p, (k) => {
@@ -486,7 +488,7 @@ export async function paintTerrain(terrain, city, opts = {}) {
       // stays readable, and skip mapped forest: OSM already places it, and the
       // override would wipe the forest-floor shading baked above.
       const inForest = bi && bakeList[bi - 1].forest;
-      if (lcm && !paveMask[k] && !inForest) {
+      if (lcm && !paveMask[k] && !inForest && !(bi && bakeList[bi - 1].landfill)) {
         const lc = lcm[k];
         if (lc) {
           let lr, lg, lb, lf;

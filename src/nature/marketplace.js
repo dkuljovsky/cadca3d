@@ -7,6 +7,7 @@ const AWNINGS = [0xc4453c, 0x2e6b4f, 0x2c5f8a, 0xd98a2b, 0x7a4a8a, 0xe8e2d4];
 
 export function buildMarketplaces(city, terrain) {
   const areas = city.marketplaces || [];
+  console.info(`[marketplaces] ${areas.length} marketplace areas in data`);
   if (!areas.length) return null;
   const group = makeLodGroup("marketplaces");
   const boxGeo = new THREE.BoxGeometry(1, 1, 1);

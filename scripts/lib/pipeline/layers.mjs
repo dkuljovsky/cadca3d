@@ -137,6 +137,13 @@ export function buildNodeLayers(osm) {
       return rec;
     })
     .filter(inBounds);
+  // Node-mapped marketplaces get a synthetic 34x22 m stall area.
+  const marketplaceAreas = (osm.marketplaceNodes || [])
+    .map(nodeAt)
+    .filter(inBounds)
+    .map(({ x, z }) => [
+      x - 17, z - 11, x + 17, z - 11, x + 17, z + 11, x - 17, z + 11,
+    ]);
   const firepits = (osm.firepitNodes || [])
     .map((n) => nodeAt(n))
     .filter(inBounds);
@@ -145,7 +152,7 @@ export function buildNodeLayers(osm) {
     JSON.stringify(memorials),
   );
   log(`memorials: ${memorials.length} exported -> memorials.json`);
-  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, observationTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits };
+  return { treePoints, fuelStations, trafficSignals, busStops, fountains, crossings, shelters, memorials, powerPoles, chimneys, commTowers, observationTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits, marketplaceAreas };
 }
 
 export function buildOsmLayers(elements) {

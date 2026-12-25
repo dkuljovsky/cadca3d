@@ -10,7 +10,7 @@ import {
 } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 44; // bump when the parsed-extract shape changes
+const CACHE_V = 47; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -67,9 +67,13 @@ function wantsWay(t) {
     t.amenity === "school" ||
     t.amenity === "bus_station" ||
     t.amenity === "shelter" ||
-    t.amenity === "fountain"
+    t.amenity === "fountain" ||
+    t.amenity === "marketplace"
   )
     return true;
+  // small shrine outlines render as the shrine model, not a building box;
+  // without this the way is dropped here and never reaches the layers
+  if (t.historic === "wayside_shrine") return true;
   if (
     t.natural === "water" ||
     t.natural === "wood" ||
@@ -308,6 +312,7 @@ function parsePbf() {
     const waysideShrineNodes = [];
     const furnitureNodes = [];
     const firepitNodes = [];
+    const marketplaceNodes = [];
     const stream = fs.createReadStream(PBF_FILE).pipe(parseOSM());
     stream.on("data", (items) => {
       for (const it of items) {
@@ -351,6 +356,9 @@ function parsePbf() {
                 bench: it.tags.bench === "yes",
                 bin: it.tags.bin === "yes",
               });
+            }
+            if (it.tags && it.tags.amenity === "marketplace") {
+              marketplaceNodes.push({ lat: it.lat, lon: it.lon });
             }
             if (it.tags && it.tags.amenity === "fountain") {
               fountainNodes.push({
@@ -542,6 +550,7 @@ function parsePbf() {
                   t.leisure === "track")) ||
               t.amenity === "bus_station" ||
               t.amenity === "parking" ||
+              t.amenity === "marketplace" ||
               t.public_transport === "station" ||
               t.natural === "water" ||
               t.natural === "wood" ||
@@ -707,6 +716,7 @@ function parsePbf() {
           t.natural === "grassland" ||
           t.amenity === "parking" ||
           t.amenity === "bus_station" ||
+          t.amenity === "marketplace" ||
           t.public_transport === "station"
         );
       };
@@ -753,7 +763,7 @@ function parsePbf() {
       }
 
       log(
-        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials, ${powerNodes.length} power nodes, ${chimneyNodes.length} chimneys, ${commTowerNodes.length} comm towers, ${huntingStandNodes.length} hunting stands, ${waysideCrossNodes.length} wayside crosses, ${firepitNodes.length} firepits`,
+        `pbf: ${nodes.size} nodes in bbox, ${rawWays.length} tagged ways in region, ${elements.length} elements touch the bbox (${relRings} building relation rings), ${treeNodes.length} tree nodes, ${poiNodes.length} fuel nodes, ${trafficNodes.length} traffic signals, ${busStopNodes.length} bus stops, ${fountainNodes.length} fountains, ${crossingNodes.length} zebra crossings, ${shelterNodes.length} shelters, ${memorialNodes.length} memorials, ${powerNodes.length} power nodes, ${chimneyNodes.length} chimneys, ${commTowerNodes.length} comm towers, ${huntingStandNodes.length} hunting stands, ${waysideCrossNodes.length} wayside crosses, ${firepitNodes.length} firepits, ${marketplaceNodes.length} marketplace nodes`,
       );
       resolve({
         elements,
@@ -774,6 +784,7 @@ function parsePbf() {
       waysideShrineNodes,
       furnitureNodes,
         firepitNodes,
+        marketplaceNodes,
       });
     });
     stream.on("error", reject);

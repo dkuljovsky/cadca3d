@@ -94,7 +94,7 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
       zs[k] = p[j * 2 + 1] + (p[j * 2 + 3] - p[j * 2 + 1]) * t;
       arc[k] = s;
     }
-    ways.push({ idx, dual: !!r.ow && (name === 'motorway' || name === 'trunk'), name, grp, w: Math.min(30, roadWidthOf(r, classes[r.k], classes)), n: n + 1, v0: N, xs, zs, arc, L });
+    ways.push({ idx, dual: !!r.ow && (name === 'motorway' || name === 'trunk' || name.endsWith('_link')), name, grp, w: Math.min(30, roadWidthOf(r, classes[r.k], classes)), n: n + 1, v0: N, xs, zs, arc, L });
     N += n + 1;
   });
   if (!ways.length) return null;

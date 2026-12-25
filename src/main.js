@@ -1633,6 +1633,23 @@ async function boot() {
   renderer.setAnimationLoop(frame);
   __mark("setup+first frame");
 
+  // ---------------------------------------------------------- warm-up
+  // Compile shaders + upload textures behind the loading screen so the
+  // first seconds in-game don't hitch: render a few frames looking
+  // around from spawn before showing Enter.
+  setLoading(98, "zahrievam shadery");
+  await pauseFrame();
+  try {
+    renderer.compile(scene, camera);
+    const yaw0 = camera.rotation.y;
+    for (let i = 0; i < 4; i++) {
+      camera.rotation.y = yaw0 + (i * Math.PI) / 2;
+      renderer.render(scene, camera);
+      await pauseFrame();
+    }
+    camera.rotation.y = yaw0;
+  } catch { /* warm-up is best-effort */ }
+
   // ---------------------------------------------------------- done
   setLoading(100, "hotovo");
   if (SHOT) {
