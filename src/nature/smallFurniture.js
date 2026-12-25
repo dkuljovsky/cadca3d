@@ -187,9 +187,14 @@ export async function buildSmallFurniture(city, terrain) {
         : it.k === "info" ? 0.55
         : 0.45;
       const ro = roadOrient(it.x, it.z, { maxDist: 25, seed });
-      const rp = roadsidePoint(ro, it.x, it.z, it.k === "crossing" ? 0.9 : clearance);
-      // crossings: local +Z along the road (facing traffic), arm across it
-      const placeRot = it.k === "crossing" && ro.hit ? Math.atan2(ro.tx, ro.tz) : rot;
+      // Gates stay where mapped, closed across the way: no roadside push.
+      const rp = it.k === "gate"
+        ? { x: it.x, z: it.z }
+        : roadsidePoint(ro, it.x, it.z, it.k === "crossing" ? 0.9 : clearance);
+      // crossings/gates: local +Z along the road, leaf/arm across it
+      const placeRot = (it.k === "crossing" || it.k === "gate") && ro.hit
+        ? Math.atan2(ro.tx, ro.tz) : rot;
+      const gateHalf = ro.hit ? Math.max(1.2, Math.min(3.6, ro.hw + 0.3)) : 1.7;
       const place = { x: rp.x, y: terrain.heightAt(rp.x, rp.z), z: rp.z, rot: placeRot };
       const P = (name, ox, oy, oz, opts) => addPart(parts, name, place, ox, oy, oz, opts);
 
@@ -263,14 +268,17 @@ export async function buildSmallFurniture(city, terrain) {
         P("frame", 0, 0.88, 0.3, { sx: 0.56, sy: 0.05, sz: 0.14, color: 0x8a8e94 }); // shelf
         P("frame", 0, 0.04, 0, { sx: 0.8, sy: 0.08, sz: 0.62, color: 0x55595e }); // plinth
       } else if (it.k === "gate") {
-        // barrier=gate: two posts + framed mesh leaf across the way
-        for (const sx of [-1.7, 1.7])
+        // barrier=gate: closed leaf spanning the way, posts at its edges
+        const gw = gateHalf * 2;
+        for (const sx of [-gateHalf, gateHalf])
           P("binBody", sx, 0, 0, { sx: 0.12, sy: 1.5, sz: 0.12, color: 0x5a6066 });
-        P("finger", 0, 1.42, 0, { sx: 3.4, sy: 0.07, sz: 0.05, color: 0x7d848a });
-        P("finger", 0, 0.18, 0, { sx: 3.4, sy: 0.07, sz: 0.05, color: 0x7d848a });
-        for (let i = 0; i < 9; i++)
-          P("finger", -1.55 + i * 0.39, 0.8, 0, { sx: 0.035, sy: 1.24, sz: 0.035, color: 0x9aa1a7 });
-        P("finger", 0, 0.8, 0, { sx: 3.4, sy: 0.05, sz: 0.04, color: 0x7d848a });
+        P("finger", 0, 1.42, 0, { sx: gw, sy: 0.07, sz: 0.05, color: 0x7d848a });
+        P("finger", 0, 0.18, 0, { sx: gw, sy: 0.07, sz: 0.05, color: 0x7d848a });
+        const bars = Math.max(5, Math.round(gw / 0.39));
+        for (let i = 0; i <= bars; i++)
+          P("finger", -gateHalf + (i / bars) * gw, 0.8, 0,
+            { sx: 0.035, sy: 1.24, sz: 0.035, color: 0x9aa1a7 });
+        P("finger", 0, 0.8, 0, { sx: gw, sy: 0.05, sz: 0.04, color: 0x7d848a });
       } else if (it.k === "crossing") {
         // level crossing: signal post with crossbuck + twin red lights,
         // barrier machine with raised red/white arm

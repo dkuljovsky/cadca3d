@@ -26,10 +26,10 @@ import { createTimeSlicer } from "../coop.js";
 const CELL = 32;
 const HALF_DIAG = Math.SQRT2 * CELL * 0.5;
 const SAMPLE = 1.0; // classification lattice spacing in metres (CELL / SAMPLE cells per chunk)
-const BASE_DENSITY = 2.0; // tufts per m² at peak density
+const BASE_DENSITY = 3.4; // tufts per m² at peak density (carpet: short + dense)
 const MAX_CHUNKS = 110; // cached chunk cap; farthest hidden chunks are disposed first
 
-const FULL = { fadeStart: 22, fadeEnd: 72, density: 1.0 };
+const FULL = { fadeStart: 18, fadeEnd: 58, density: 1.0 };
 const LOW = { fadeStart: 10, fadeEnd: 36, density: 0.45 };
 
 // OSM green polygons that sit on grass (the overlay types drawn by greens.js)
@@ -133,11 +133,7 @@ function makeGrassMaterial(texture, uniforms) {
            transformed.xz += windDir * bendAmt;
            transformed.y -= bendAmt * bendAmt * 0.6;
            vGrassGust = smoothstep(0.1, 1.0, gust) * position.y;
-           // Static dry patchiness, low frequency in world space.
-           vGrassDry = smoothstep(0.25, 0.85,
-             sin(grassOrigin.x * 0.021 + sin(grassOrigin.z * 0.017) * 2.1)
-             * sin(grassOrigin.z * 0.019 + sin(grassOrigin.x * 0.013) * 1.7)
-             * 0.5 + 0.5);
+           vGrassDry = 0.0;
            transformed *= grassKeep;
          #endif`,
       );
@@ -385,6 +381,29 @@ export async function buildGrass(city, terrain, opts = {}) {
   let visibleInstances = 0;
   let builtChunks = 0;
 
+
+  // Same value-noise the terrain paint uses for dry/lush swathes
+  // (terrain.js vnoise), so tufts darken/yellow exactly where the
+  // ground under them does instead of floating light-green on top.
+  const grassHash2 = (a, b) => {
+    let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h = Math.imul(h ^ (h >>> 16), 2246822519);
+    return ((h ^ (h >>> 13)) >>> 0) * 2.3283064365386963e-10;
+  };
+  const vnoise = (x, z, size, seed) => {
+    const fx = x / size, fz = z / size;
+    const ix = Math.floor(fx), iz = Math.floor(fz);
+    let tx = fx - ix, tz = fz - iz;
+    tx = tx * tx * (3 - 2 * tx); tz = tz * tz * (3 - 2 * tz);
+    const sx = ix + seed * 101, sz = iz + seed * 211;
+    const h00 = grassHash2(sx, sz), h10 = grassHash2(sx + 1, sz);
+    const h01 = grassHash2(sx, sz + 1), h11 = grassHash2(sx + 1, sz + 1);
+    const top = h00 + (h10 - h00) * tx;
+    const bot = h01 + (h11 - h01) * tx;
+    return top + (bot - top) * tz;
+  };
+
   const setEmptyChunk = (key, cx, cz) => {
     chunks.set(key, {
       cx,
@@ -474,23 +493,30 @@ export async function buildGrass(city, terrain, opts = {}) {
         const y = terrain.heightAt(x, z) + info.lift;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
-        const height = (0.4 + rng() * 0.32) * info.height;
-        const width = 0.42 + rng() * 0.24;
+        // Carpet: much shorter, wider tufts that overlap into a mat
+        // instead of standing up as separate clumps.
+        const height = (0.16 + rng() * 0.14) * info.height;
+        const width = 0.62 + rng() * 0.34;
         dummy.position.set(x, y, z);
         dummy.scale.set(width, height, width);
         dummy.updateMatrix();
         mesh.setMatrixAt(o, dummy.matrix);
 
-        // Slow dry/lush swathes (matching the terrain paint) plus per-tuft
-        // colour jitter, kept close to the ground's green.
-        const dry =
-          0.5 + 0.5 * Math.sin(x * 0.0125 + 1.7) * Math.sin(z * 0.0095 - 0.6);
-        const bright = 0.94 + rng() * 0.1;
+        // Match the terrain paint's dry/lush swathes exactly (same
+        // vnoise fields): lush patches darken the tufts, dry patches
+        // yellow them, mid-scale noise modulates brightness like the
+        // ground's 0.86 + 0.26 * gB term.
+        const gA = vnoise(x, z, 260, 3);
+        const gB = vnoise(x, z, 85, 18);
+        const dryF = Math.max(0, gA - 0.48) * 0.9;
+        const lushF = Math.max(0, 0.46 - gA) * 0.8;
+        const groundM = 0.86 + 0.26 * gB;
+        const bright = (0.9 + rng() * 0.1) * groundM;
         const tint = info.tint;
         color.setRGB(
-          bright * (0.98 + dry * 0.04) * tint[0],
-          bright * (1.0 + dry * 0.012) * tint[1],
-          bright * (0.97 - dry * 0.015 + (1 - dry) * 0.02) * tint[2],
+          bright * tint[0] * (1 + dryF * 0.55 - lushF * 0.35),
+          bright * tint[1] * (1 + dryF * 0.28 - lushF * 0.22),
+          bright * tint[2] * (1 - dryF * 0.35 - lushF * 0.3),
         );
         mesh.setColorAt(o, color);
         o++;
