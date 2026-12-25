@@ -286,7 +286,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         i1 = Math.floor((Math.max(ax, bx) + pad) / SEG_CELL);
       const j0 = Math.floor((Math.min(az, bz) - pad) / SEG_CELL),
         j1 = Math.floor((Math.max(az, bz) + pad) / SEG_CELL);
-      const seg = { ax, az, bx, bz, hw, wi, isPath, lv: r.b > 0 ? 1 : 0 };
+      const seg = { ax, az, bx, bz, hw, wi, isPath, lv: r.b > 0 ? 1 : 0, first: i === 0, last: i + 4 >= r.p.length };
       for (let j = j0; j <= j1; j++)
         for (let i = i0; i <= i1; i++) {
           const key = i + "," + j;
@@ -461,6 +461,9 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         if (s.isPath || s.wi === selfIdx || s.hw <= hwSelf + 0.4) continue;
         const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
         let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+        // past the open end of a way there is no carriageway: a road continuing into another
+        // (end to end) must not be cut back by the width of the other one
+        if ((t <= 1e-4 && s.first) || (t >= 1 - 1e-4 && s.last)) continue;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const d = Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) - s.hw;
         if (d < best) best = d;
