@@ -714,14 +714,17 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
               r.p[i * 2 + 1] - r.p[i * 2 - 1],
             );
       }
-      const drawGround = (pp, lv = null, arcOff = 0) => {
+      // `arcsOf` (optional): arc length along the way for every vertex of `pp`, when `pp` is a densified / cut copy
+      // of the way (service roads), so the designed profile is still sampled at the right place.
+      const drawGround = (pp, lv = null, arcOff = 0, arcsOf = null) => {
         let arcs = dArc;
-        if (dprof && arcOff && pp.length === r.p.length) {
+        if (arcsOf) arcs = arcsOf;
+        else if (dprof && arcOff && pp.length === r.p.length) {
           arcs = new Float32Array(dArc.length);
           arcs[0] = arcOff;
           for (let i = 1; i < arcs.length; i++) arcs[i] = arcs[i - 1] + Math.hypot(pp[i * 2] - pp[i * 2 - 2], pp[i * 2 + 1] - pp[i * 2 - 1]);
         }
-        return dprof && pp.length === r.p.length
+        return dprof && (arcsOf || pp.length === r.p.length)
           ? addRibbon(
               out,
               pp,
@@ -794,18 +797,26 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         const raw = !dprof && !lvl ? trimPathEnds(walkPath) : tr ? tr.p : walkPath;
         // densify so a long segment crossing a building is caught
         const pp = [];
+        // arc length along the way of every densified vertex (start offset = how far the start was trimmed)
+        const pa = [];
+        let cum = tr ? tr.off : 0;
         for (let i = 0; i < raw.length - 2; i += 2) {
           const ax = raw[i], az = raw[i + 1], bx = raw[i + 2], bz = raw[i + 3];
-          const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 3));
-          for (let k = 0; k < steps; k++)
+          const segL = Math.hypot(bx - ax, bz - az);
+          const steps = Math.max(1, Math.ceil(segL / 3));
+          for (let k = 0; k < steps; k++) {
             pp.push(ax + ((bx - ax) * k) / steps, az + ((bz - az) * k) / steps);
+            pa.push(cum + (segL * k) / steps);
+          }
+          cum += segL;
         }
         pp.push(raw[raw.length - 2], raw[raw.length - 1]);
-        let run = [];
-        const flush = () => { if (run.length >= 4) drawGround(run, null); run = []; };
+        pa.push(cum);
+        let run = [], runArcs = [];
+        const flush = () => { if (run.length >= 4) drawGround(run, null, 0, dprof && !lvl ? Float32Array.from(runArcs) : null); run = []; runArcs = []; };
         for (let i = 0; i < pp.length; i += 2) {
           if (insideBuilding(pp[i], pp[i + 1])) flush();
-          else run.push(pp[i], pp[i + 1]);
+          else { run.push(pp[i], pp[i + 1]); runArcs.push(pa[i / 2]); }
         }
         flush();
       } else if (!isPath && !lvl && dprof) {
