@@ -674,6 +674,24 @@ export async function buildFences(city, terrain, opts = {}) {
         const v = 0.9 + hash01(Math.round(ax * 3) + Math.round(az * 7)) * 0.25;
         const c = [0.30 * v, 0.45 * v, 0.24 * v];
         addSegBox(gMid, ax,y0+h/2,az, bx,y1+h/2,bz, 0.35, h/2, c);
+      } else if (type === 'guard_rail') {
+        // Crash barrier: corrugated W-beam (three steel strips) at
+        // ~0.6 m on posts, red/white reflectors every ~4 m.
+        const beamY = Math.min(h, 0.75);
+        const steel = [0.74, 0.75, 0.77];
+        const steelD = [0.62, 0.63, 0.65];
+        for (const [dy, c] of [[-0.13, steelD], [0, steel], [0.13, steelD]])
+          addSegBox(gMid, ax, y0 + beamY + dy, az, bx, y1 + beamY + dy, bz, 0.035, 0.055, c);
+        const nPosts = Math.max(1, Math.round(len / 2.0));
+        for (let k = 0; k <= nPosts; k++) {
+          const t = k / nPosts;
+          const x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+          const yy = y0 + (y1 - y0) * t;
+          addBox(gMid, x, yy + beamY / 2, z, 0.07, beamY / 2, 0.07, [0.45, 0.46, 0.47]);
+          if (k % 2 === 0)
+            addBox(gMid, x, yy + beamY + 0.02, z, 0.06, 0.05, 0.06,
+              (Math.round(x + z) % 2) ? [0.85, 0.15, 0.12] : [0.92, 0.92, 0.90]);
+        }
       } else if (isRail) {
         const postCol=[0.66,0.67,0.68];
         const railCol=[0.72,0.73,0.75];
