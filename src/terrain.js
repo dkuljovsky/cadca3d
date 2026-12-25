@@ -85,8 +85,9 @@ const BAKE = {
   meadow: { col: 0x95a982, frac: 0.78 },
   scrub: { col: 0x85967a, frac: 0.78 },
   landfill: { col: 0x8f8578, frac: 0.3 },
+  park: { col: 0x93af86, frac: 0.85 }, // terrain paint, no overlay layer
 };
-export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub", "landfill"]);
+export const BAKED_GREEN_TYPES = new Set(["forest", "farmland", "meadow", "scrub", "landfill", "park"]);
 
 // Rasterise a ring into a grid mask with a scanline fill: one row of edge
 // crossings instead of a point-in-polygon test per cell (the per-cell version
@@ -123,6 +124,46 @@ function fillRing(nx, nz, X0, Z0, SX, SZ, p, mark) {
   }
 }
 
+// Flatten terrain under pitch polygons to their median height, with a
+// one-cell blend at the edge, so level pitch slabs sit on level ground
+// instead of terrain poking through (stadium track over the pitch).
+export function flattenPitches(terrain, city) {
+  const types = city.meta.greenTypes || [];
+  const { nx, nz, heights, x0, z0, stepX, stepZ } = terrain;
+  for (const g of city.greens || []) {
+    if (types[g.k] !== "pitch") continue;
+    const hs = [];
+    for (let i = 0; i + 1 < g.p.length; i += 2)
+      hs.push(terrain.heightAt(g.p[i], g.p[i + 1]));
+    if (!hs.length) continue;
+    hs.sort((a, b) => a - b);
+    const level = hs[Math.floor(hs.length / 2)];
+    let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+    for (let i = 0; i + 1 < g.p.length; i += 2) {
+      minX = Math.min(minX, g.p[i]); maxX = Math.max(maxX, g.p[i]);
+      minZ = Math.min(minZ, g.p[i + 1]); maxZ = Math.max(maxZ, g.p[i + 1]);
+    }
+    const i0 = Math.max(0, Math.floor((minX - x0) / stepX) - 1);
+    const i1 = Math.min(nx - 1, Math.ceil((maxX - x0) / stepX) + 1);
+    const j0 = Math.max(0, Math.floor((minZ - z0) / stepZ) - 1);
+    const j1 = Math.min(nz - 1, Math.ceil((maxZ - z0) / stepZ) + 1);
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const x = x0 + i * stepX, z = z0 + j * stepZ;
+        // scanline-free point test via fillRing would be overkill per
+        // pitch bbox; pitches are small relative to the grid
+        let inside = false;
+        const p = g.p;
+        for (let a = 0, b = p.length - 2; a < p.length; b = a, a += 2) {
+          const xi = p[a], zi = p[a + 1], xj = p[b], zj = p[b + 1];
+          if ((zi > z) !== (zj > z) &&
+              x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+        }
+        if (inside) heights[j * nx + i] = level;
+      }
+  }
+}
+
 export async function paintTerrain(terrain, city, opts = {}) {
   const slice = createTimeSlicer();
   const lcm = opts.lcm || null;
@@ -143,7 +184,7 @@ export async function paintTerrain(terrain, city, opts = {}) {
     const t = city.meta.greenTypes[g.k];
     const b = BAKE[t];
     if (b) bakeList.push({ p: g.p, rgb: lin(b.col), frac: b.frac, farm: t === "farmland", forest: t === "forest", landfill: t === "landfill" });
-    else if (t === "park" || t === "garden" || t === "grass" || t === "cemetery" || t === "orchard" || t === "pitch" || t === "landfill") overlayGreens.push(g.p);
+    else if (t === "garden" || t === "grass" || t === "cemetery" || t === "orchard" || t === "pitch" || t === "landfill") overlayGreens.push(g.p);
   }
 
   const iMin = (x) => Math.max(0, Math.ceil((x - X0) / SX));

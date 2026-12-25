@@ -191,9 +191,19 @@ export async function buildSmallFurniture(city, terrain) {
       const rp = it.k === "gate"
         ? { x: it.x, z: it.z }
         : roadsidePoint(ro, it.x, it.z, it.k === "crossing" ? 0.9 : clearance);
-      // crossings/gates: local +Z along the road, leaf/arm across it
-      const placeRot = (it.k === "crossing" || it.k === "gate") && ro.hit
+      // crossings/gates: local +Z along the road, leaf/arm across it.
+      // Crossing arm (+local X) must reach over the road, not away from
+      // it: flip 180° when local X points away from the centreline.
+      let placeRot = (it.k === "crossing" || it.k === "gate") && ro.hit
         ? Math.atan2(ro.tx, ro.tz) : rot;
+      if (it.k === "crossing" && ro.hit) {
+        const lx = Math.cos(placeRot), lz = -Math.sin(placeRot);
+        if (lx * -ro.nx + lz * -ro.nz < 0) placeRot += Math.PI;
+      }
+      // Road signs face approaching traffic (like traffic signals),
+      // not perpendicular into the road.
+      if (it.k === "sign" && ro.hit && it.dir == null)
+        placeRot = Math.atan2(-ro.nz, ro.nx);
       const gateHalf = ro.hit ? Math.max(1.2, Math.min(3.6, ro.hw + 0.3)) : 1.7;
       const place = { x: rp.x, y: terrain.heightAt(rp.x, rp.z), z: rp.z, rot: placeRot };
       const P = (name, ox, oy, oz, opts) => addPart(parts, name, place, ox, oy, oz, opts);

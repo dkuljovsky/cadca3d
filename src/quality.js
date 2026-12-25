@@ -7,7 +7,7 @@ export function qualityPreset(low, maxDpr) {
         detail: 150,
         buildingNear: 350,
         buildings: 1800,
-        trees: 900,
+        trees: 600,
         shadowStep: 8,
       }
     : {

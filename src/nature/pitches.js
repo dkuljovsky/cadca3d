@@ -13,6 +13,16 @@ import { makeSegmentMesh } from "./powerLines.js";
 import { makeLodGroup, addChunkedGeometry, chunkCentre } from "./lod.js";
 
 /** Classify a pitch record into a sport kind + surface colour. */
+// One flat height per pitch (median of contour terrain): a tennis court
+// must not copy the slope underneath.
+export function pitchLevelY(g, terrain) {
+  const hs = [];
+  for (let i = 0; i + 1 < g.p.length; i += 2)
+    hs.push(terrain.heightAt(g.p[i], g.p[i + 1]));
+  hs.sort((a, b) => a - b);
+  return hs.length ? hs[Math.floor(hs.length / 2)] : 0;
+}
+
 export function classifyPitch(g) {
   const sport = String(g.s || "").toLowerCase();
   const surface = String(g.surface || "").toLowerCase();
@@ -135,10 +145,11 @@ export function buildPitchDetails(records, terrain, anisotropy = 8) {
     const { kind } = classifyPitch(g);
     const f = pitchFrame(g.p);
     if (f.long < 8 || f.short < 5) continue;
+    const levelY = pitchLevelY(g, terrain);
     const toWorld = (a, b, yOff = 0) => {
       const x = f.cx + f.ux * a + f.vx * b;
       const z = f.cz + f.uz * a + f.vz * b;
-      return [x, terrain.heightAt(x, z) + 0.18 + yOff, z];
+      return [x, levelY + 0.18 + yOff, z];
     };
 
     // The marked rectangle inside the polygon: markings preserve their
@@ -176,7 +187,7 @@ export function buildPitchDetails(records, terrain, anisotropy = 8) {
         vi = verts.length / 2;
         verts.push(x, z);
         vmap.set(key, vi);
-        M.pos.push(x, terrain.heightAt(x, z) + 0.21, z);
+        M.pos.push(x, levelY + 0.21, z);
         const dx = x - f.cx, dz = z - f.cz;
         const a = dx * f.ux + dz * f.uz, b = dx * f.vx + dz * f.vz;
         // UVs span the marked rectangle (see above), so the texture

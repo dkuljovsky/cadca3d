@@ -89,14 +89,14 @@ export function sculptTerrain(grid, { roads, rails, waters, waterLines, x0, z0, 
   };
   // Smooth vertical profiles: roads/rails no longer copy every LiDAR bump, and passing
   // under a bridge they run straight through instead of climbing the DTM's interpolated fill.
-  const NON_PROFILED = new Set([9, 10, 11, 12, 13, 14]); // pedestrian, footway, path, cycleway, steps, track keep raw terrain
+  const NON_PROFILED = new Set([9, 13, 14]); // pedestrian, steps, track keep raw terrain; footway/path/cycleway get a graded bed like roads
   // Low-pass radius of the design grade, and the disc radius used to pin way
   // ends: big roads are smoothed hard and pinned to a wide terrain average so
   // neighbouring ways agree; small roads stay close to the ground.
   const profileRadius = (k) =>
-    [0, 1, 15, 16].includes(k) ? 120 : [2, 3, 17, 18].includes(k) ? 80 : 40;
+    [0, 1, 15, 16].includes(k) ? 120 : [2, 3, 17, 18].includes(k) ? 80 : [10, 11, 12].includes(k) ? 25 : 40;
   const profileTarget = (k) =>
-    [0, 1, 15, 16].includes(k) ? 250 : [2, 3, 17, 18].includes(k) ? 120 : 30;
+    [0, 1, 15, 16].includes(k) ? 250 : [2, 3, 17, 18].includes(k) ? 120 : [10, 11, 12].includes(k) ? 20 : 30;
   const bridgeFootprints = [
     ...roads
       .filter((r) => r.b > 0 && !r.tu)

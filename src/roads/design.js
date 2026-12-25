@@ -126,7 +126,7 @@ export async function designRoads(terrain, city, pre, opts = {}) {
     },
     heights,
     roadClasses: city.meta.roadClasses,
-    roadWays: roadWays.map((r) => ({ k: r.k, w: r.w, b: r.b, tu: r.tu, ow: r.ow, ln: r.ln, p: r.p })),
+    roadWays: roadWays.map((r) => ({ k: r.k, w: r.w, b: r.b, tu: r.tu, ow: r.ow, tw: r.tw, ln: r.ln, p: r.p })),
     bridgeDecks,
     nRoad,
     parkings: (city.parkings || []).map((l) => ({ p: l.p })),

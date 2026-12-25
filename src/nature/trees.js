@@ -196,7 +196,7 @@ export function treeColor(kind, hue, r, spring) {
 // old procedural leaf cards.
 
 function makeImpostorGeometries(v) {
-  if (v.loGeo && v.hiGeo) return { lo: v.loGeo, hi: v.hiGeo };
+  if (v.loGeo && v.hiGeo) return { lo: v.loGeo, hi: v.hiGeo, flat: v.flatGeo };
   const { side, baseY } = v;
   const planes = (angles) =>
     angles.map((a) => {
@@ -217,13 +217,15 @@ function makeImpostorGeometries(v) {
       : [Math.PI / 4, (3 * Math.PI) / 4];
   const lo = mergeGeometries(planes(loAngles));
   const hi = mergeGeometries(planes(hiAngles));
-  for (const g of [lo, hi]) {
+  const flat = mergeGeometries(planes([0])); // low-perf single billboard
+  for (const g of [lo, hi, flat]) {
     g.computeVertexNormals();
     g.computeBoundingSphere();
   }
   v.loGeo = lo;
   v.hiGeo = hi;
-  return { lo, hi };
+  v.flatGeo = flat;
+  return { lo, hi, flat };
 }
 
 function makeImpostorMat(v, detail) {
@@ -290,6 +292,64 @@ function makeImpostorMat(v, detail) {
     detail ? "tree-impostor-hi" : "tree-impostor-lo";
   v[key] = mat;
   return mat;
+}
+
+// Low-perf tier: one camera-facing plane, higher alpha cutoff, half the
+// instances. Attached to crown meshes so the quality toggle can swap.
+function makeFlatMat(v) {
+  if (v.flatMat) return v.flatMat;
+  const mat = new THREE.MeshLambertMaterial({
+    map: v.texture,
+    alphaTest: 0.6,
+    side: THREE.DoubleSide,
+    emissive: new THREE.Color(0x39402f),
+    emissiveIntensity: 0.24,
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+       #ifdef USE_INSTANCING
+         vec3 treeOrigin = (modelMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
+         vec2 treeToCam = cameraPosition.xz - treeOrigin.xz;
+         float treeLen = length(treeToCam);
+         treeToCam = treeLen > 0.001 ? treeToCam / treeLen : vec2(0.0, -1.0);
+         vec2 treeRight = vec2(treeToCam.y, -treeToCam.x);
+         float treeCos = instanceMatrix[0][0];
+         float treeSin = instanceMatrix[0][2];
+         float treeScale = length(instanceMatrix[0].xyz);
+         vec2 want = treeRight * position.x;
+         transformed.xz = vec2(
+           (want.x * treeCos - want.y * treeSin),
+           (want.x * treeSin + want.y * treeCos)) / max(treeScale, 0.001);
+       #endif`,
+    );
+  };
+  mat.customProgramCacheKey = () => "tree-flat-low";
+  v.flatMat = mat;
+  return mat;
+}
+
+function attachLowTier(mesh, v) {
+  if (!v) return;
+  const geos = makeImpostorGeometries(v);
+  mesh.userData.fullGeo = mesh.geometry;
+  mesh.userData.fullMat = mesh.material;
+  mesh.userData.fullCount = mesh.count;
+  mesh.userData.flatGeo = geos.flat;
+  mesh.userData.flatMat = makeFlatMat(v);
+}
+
+export function setTreeLowTier(root, low) {
+  if (root?.isGroup) root.userData.lowTier = low;
+  root?.traverse?.((o) => {
+    if (!o.isInstancedMesh || !o.userData.flatGeo) return;
+    o.geometry = low ? o.userData.flatGeo : o.userData.fullGeo;
+    o.material = low ? o.userData.flatMat : o.userData.fullMat;
+    o.count = low
+      ? Math.max(1, Math.floor(o.userData.fullCount / 2))
+      : o.userData.fullCount;
+  });
 }
 
 // Baked textures already carry the species' colour, so only apply subtle
@@ -371,6 +431,8 @@ function addImpostorKind(group, prefix, kind, arr, variants) {
       m.receiveShadow = false; // billboard crowns barely show shadows; skip the per-fragment shadow taps
       m.frustumCulled = true;
     }
+    attachLowTier(foliageLo, v);
+    attachLowTier(foliageHi, v);
     group.add(foliageLo, foliageHi);
     total += list.length;
   }
@@ -573,7 +635,7 @@ export function buildTrees(city, terrain, opts = {}) {
 
   const lineGrid = new Map();
   const addLine = (p, halfW) => {
-    const m = halfW + 1.4;
+    const m = halfW + 2.2; // trunk clearance beyond road/path edge
     for (let i = 0; i + 3 < p.length; i += 2) {
       const ax = p[i],
         az = p[i + 1],
@@ -1051,6 +1113,10 @@ export function buildTrees(city, terrain, opts = {}) {
         }
         lo.receiveShadow = false;
         lo.frustumCulled = true;
+        if (batch.variant) {
+          attachLowTier(lo, batch.variant);
+          if (group.userData.lowTier) setTreeLowTier(lo, true);
+        }
         group.add(lo);
         entry.meshes.push(lo);
         entry.count += list.length;
@@ -1259,6 +1325,46 @@ export function buildPointTrees(city, terrain, opts = {}) {
     return false;
   };
 
+  // Mapped point/row trees must not stand in a road/path either: OSM
+  // positions are approximate and tree rows often run along sidewalks.
+  const ptClasses = city.meta.roadClasses || [];
+  const ptLineGrid = new Map();
+  for (const r of city.roads || []) {
+    if (r.tu) continue;
+    const cls = ptClasses[r.k];
+    if (!cls) continue;
+    const m = (r.w || cls.width) / 2 + 0.6;
+    const p = r.p;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i], az = p[i + 1], bx = p[i + 2], bz = p[i + 3];
+      const cx0 = Math.floor((Math.min(ax, bx) - m) / TREE_CLEAR_CELL);
+      const cx1 = Math.floor((Math.max(ax, bx) + m) / TREE_CLEAR_CELL);
+      const cz0 = Math.floor((Math.min(az, bz) - m) / TREE_CLEAR_CELL);
+      const cz1 = Math.floor((Math.max(az, bz) + m) / TREE_CLEAR_CELL);
+      const seg = { ax, az, bx, bz, m };
+      for (let cz = cz0; cz <= cz1; cz++)
+        for (let cx = cx0; cx <= cx1; cx++) {
+          const k = cx + "," + cz;
+          if (!ptLineGrid.has(k)) ptLineGrid.set(k, []);
+          ptLineGrid.get(k).push(seg);
+        }
+    }
+  }
+  const blockedByRoad = (x, z) => {
+    const arr = ptLineGrid.get(
+      Math.floor(x / TREE_CLEAR_CELL) + "," + Math.floor(z / TREE_CLEAR_CELL));
+    if (!arr) return false;
+    for (const s of arr) {
+      const dx = s.bx - s.ax, dz = s.bz - s.az;
+      const l2 = dx * dx + dz * dz;
+      let t = l2 > 0 ? ((x - s.ax) * dx + (z - s.az) * dz) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const ex = s.ax + dx * t - x, ez = s.az + dz * t - z;
+      if (ex * ex + ez * ez <= s.m * s.m) return true;
+    }
+    return false;
+  };
+
   const clearings = towerClearings(city);
   const NON_FOREST_POINT_TREE_KEEP = 0.1;
   const rng = mulberry32(20260519);
@@ -1269,6 +1375,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
     if (inPitch(x, z)) continue;
     if (inClearing(clearings, x, z)) continue;
     if (blockedByBuilding(x, z)) continue;
+    if (blockedByRoad(x, z)) continue;
     // OSM point/row trees outside forest polygons render less frequently.
     if (!inForest(x, z) && rng() >= NON_FOREST_POINT_TREE_KEEP) continue;
     const r = rng();

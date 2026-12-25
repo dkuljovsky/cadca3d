@@ -391,7 +391,7 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
           m, ox: fox, oz: foz, hl: m.halfL, hw: m.halfW, ridgeY: flatTopY, inset: 0,
           P: (da, dp, y) => [fox + m.ax * da + m.px * dp, y, foz + m.az * da + m.pz * dp],
         };
-        addRooftopClutter(bDetail, flatFr, bi, fpArea, wallColArr, flatTopY);
+        addRooftopClutter(bDetail, flatFr, bi, fpArea, wallColArr, flatTopY, b.p);
       }
     }
 

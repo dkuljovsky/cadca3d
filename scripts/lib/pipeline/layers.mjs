@@ -598,14 +598,13 @@ export function buildOsmLayers(elements) {
       const width = Math.min(30, parseFloat(t.width) || 0) || null;
       const b = bridgeLayer(t);
       const ow =
-        t.oneway === "yes" ||
-        t.oneway === "1" ||
-        t.oneway === "true" ||
-        t.oneway === "-1"
-          ? 1
-          : 0;
+        t.oneway === "-1" ? -1
+        : t.oneway === "yes" || t.oneway === "1" || t.oneway === "true" ? 1
+        : 0;
       const tu = t.tunnel && t.tunnel !== "no" ? 1 : 0;
       const extra = { k: ROAD_INDEX.get(cls), w: width, b, ow };
+      // explicit two-way: residential etc. otherwise default to one lane
+      if (t.oneway === "no") extra.tw = 1;
       if (tu) extra.tu = 1;
       // tracktype drives the surface (gravel / dirt) the renderer picks
       if (hw === "track" && t.tracktype) {

@@ -8,7 +8,7 @@ import { makeGrassTexture, makePavingTexture, makePavingBump } from "../textures
 import { triangulateRing } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
 import { makeLodGroup, addChunkedGeometry, LOD } from "./lod.js";
-import { classifyPitch, buildPitchDetails } from "./pitches.js";
+import { classifyPitch, buildPitchDetails, pitchLevelY } from "./pitches.js";
 
 const OVERLAY_GREEN = {
   grass: 0x9bb48a,
@@ -73,6 +73,7 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
     const midCache = new Map();
     const uvScale = (isCemetery || isQuarry) ? 6 : 9;
     const yOff = isPitch ? 0.18 : (isQuarry ? 0.10 : 0.12);
+    const pitchY = isPitch ? pitchLevelY(g, terrain) + yOff : null;
     const addVert = (x, z) => {
       const key = Math.round(x * 100) + "," + Math.round(z * 100);
       let vi = vmap.get(key);
@@ -80,7 +81,7 @@ export async function buildGreens(city, terrain, anisotropy = 8) {
       vi = verts.length / 2;
       verts.push(x, z);
       vmap.set(key, vi);
-      P.push(x, terrain.heightAt(x, z) + yOff, z);
+      P.push(x, pitchY !== null ? pitchY : terrain.heightAt(x, z) + yOff, z);
       U.push(x / uvScale, z / uvScale);
       Cc.push(color[0], color[1], color[2]);
       return vi;

@@ -61,6 +61,7 @@ export class Player {
     this._eyeH = EYE;
     this._bobAmp = 0.045;
     this._lean = 0;
+    this._turnRate = 0; // rad/s EMA, for turn speed penalty
     this._landDip = 0;
     this._landDipV = 0;
     this._baseFov = camera.fov;
@@ -141,6 +142,7 @@ export class Player {
 
   look(dx, dy) {
     const sens = this.lookSens / (1 + this.zoom * 3.2);
+    this._turnRate = Math.min(12, this._turnRate + Math.abs(dx * sens) * 6);
     this.yaw -= dx * sens;
     this.pitch -= dy * sens;
     if (this.pitch > PITCH_LIMIT) this.pitch = PITCH_LIMIT;
@@ -283,6 +285,7 @@ export class Player {
 
   update(dt) {
     if (dt <= 0) return;
+    this._turnRate *= Math.exp(-dt * 3.2); // turn penalty recovers ~0.3 s
     // Binoculars: hold Z to zoom (circular vignette), release to return.
     const zoomTarget = this.keys.has("KeyZ") ? 1 : 0;
     this.zoom += (zoomTarget - this.zoom) * (1 - Math.exp(-dt * 7));
@@ -362,6 +365,9 @@ export class Player {
       // sprint only when moving mostly forward (no sprint-strafing/backpedal)
       const sprinting = sprintKey && f > 0 && !crouch;
       let targetSpeed = crouch ? 2.3 : sprinting ? SPRINT_SPEED : WALK_SPEED;
+      // Turning fast with the mouse gradually bleeds movement speed;
+      // it recovers as the turn slows (decay in update).
+      targetSpeed *= Math.max(0.45, 1 / (1 + this._turnRate * 0.22));
       if (f < 0) targetSpeed *= 0.72; // backpedalling is slower
       else if (f === 0 && s !== 0) targetSpeed *= 0.85; // pure strafe
       // wish direction in world space

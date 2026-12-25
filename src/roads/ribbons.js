@@ -380,13 +380,13 @@ export function addRibbon(
       for (let i = 0; i < n; i++) {
         const f = frameAt(p, i, n);
         const hw = (width / 2) * f.scale;
-        F[i] = lightSkirt
-          ? terrain.heightAt(f.x, f.z) + yOff // paths are tilted to the ground across their width, not raised onto it
+        F[i] = (lightSkirt
+          ? terrain.heightAt(f.x, f.z)
           : Math.max(
               terrain.heightAt(f.x, f.z),
               terrain.heightAt(f.x + f.nx * hw, f.z + f.nz * hw),
               terrain.heightAt(f.x - f.nx * hw, f.z - f.nz * hw),
-            ) + yOff;
+            )) + yOff;
       }
       let sp = 0;
       for (let i = 1; i < n; i++)
@@ -478,11 +478,13 @@ export function addRibbon(
         // Smoothed profile, but never below terrain at center or either edge.
         const edgeClamp = i > 0 && i < n - 1;
         const tc = terrain.heightAt(f.x, f.z);
-        const floor = lightSkirt ? tc + yOff : Math.max(
-          terrain.heightAt(f.x, f.z) + yOff,
-          terrain.heightAt(lx, lz) + yOff,
-          terrain.heightAt(rx, rz) + yOff,
-        );
+        const floor = lightSkirt
+          ? terrain.heightAt(f.x, f.z) + yOff
+          : Math.max(
+              terrain.heightAt(f.x, f.z) + yOff,
+              terrain.heightAt(lx, lz) + yOff,
+              terrain.heightAt(rx, rz) + yOff,
+            );
         y = edgeClamp
           ? Math.max(smoothY[i], floor)
           : Math.max(smoothY[i], terrain.heightAt(f.x, f.z) + yOff);
@@ -490,13 +492,9 @@ export function addRibbon(
       ly = y;
       ry = y;
       cy = y;
-      if (lightSkirt && !elevated) {
-        // follow the cross-slope: each edge keeps the ground's height difference to the centre
-        const tc = terrain.heightAt(f.x, f.z);
-        const cl = (v) => (v < -0.8 ? -0.8 : v > 0.8 ? 0.8 : v);
-        ly = y + cl(terrain.heightAt(lx, lz) - tc);
-        ry = y + cl(terrain.heightAt(rx, rz) - tc);
-      }
+      // Paths keep a level cross-section like roads: tilting edges to
+      // the cross-slope folded ribbons on steep banks. The skirt
+      // absorbs the height difference to the terrain instead.
     } else {
       ly = terrain.heightAt(lx, lz) + yOff;
       ry = terrain.heightAt(rx, rz) + yOff;
@@ -545,8 +543,8 @@ export function addRibbon(
     // Paths/tracks use a lighter profile (steeper, shorter, higher trigger) so they
     // don't grow heavy skirts just to cover mild terrain undulation.
     const BATTER = lightSkirt ? 1.05 : 1.4;
-    const maxRun = elevated ? 26 : lightSkirt ? 4.5 : 9;
-    const heightTrig = lightSkirt ? 0.7 : 0.45;
+    const maxRun = elevated ? 26 : lightSkirt ? 7 : 9;
+    const heightTrig = lightSkirt ? 0.3 : 0.45;
     const sampleColor = (x, z) => {
       const c = terrain?.colors;
       const nxg = terrain?.nx,

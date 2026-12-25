@@ -15,7 +15,7 @@ export const narrowRoadClass = (cls) =>
  * @param {Road} r
  * @param {RoadClass} cls
  * @returns {number} */
-export const roadLanesOf = (r, cls) => r.ln || (narrowRoadClass(cls) ? 1 : 0);
+export const roadLanesOf = (r, cls) => r.ln || (r.tw ? 2 : narrowRoadClass(cls) ? 1 : 0);
 
 const LINK_PARENT = {
   motorway_link: "motorway",

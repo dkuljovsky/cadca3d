@@ -1353,10 +1353,12 @@ export async function buildTrafficSignals(city, terrain) {
     if (inRoad) pole.scale.y = 1.65; // mast height for the arm
     g.add(pole);
 
-    const box = new THREE.Mesh(boxGeo, boxMat);
-    box.position.set(0, 3.1, 0.1);
-    box.castShadow = true;
-    g.add(box);
+    if (!inRoad) {
+      const box = new THREE.Mesh(boxGeo, boxMat);
+      box.position.set(0, 3.1, 0.1);
+      box.castShadow = true;
+      g.add(box);
+    }
     if (inRoad) {
       // arm from pole top toward the road centre (+local direction of
       // -n, expressed in the signal group's frame), head hung at its end
@@ -1364,7 +1366,7 @@ export async function buildTrafficSignals(city, terrain) {
       const localYaw = Math.atan2(-o.nx, -o.nz) - g.rotation.y;
       const arm = new THREE.Group();
       arm.rotation.y = localYaw;
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, armLen), poleMat);
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, armLen), poleMat);
       beam.position.set(0, 5.55, armLen / 2);
       beam.castShadow = true;
       arm.add(beam);
@@ -1385,6 +1387,14 @@ export async function buildTrafficSignals(city, terrain) {
     const detail = new THREE.Group();
     detail.position.copy(g.position);
     detail.rotation.copy(g.rotation);
+    if (inRoad) {
+      // lamps/hoods belong on the mast head over the road, not floating
+      // at the pole position in mid-air over the carriageway edge
+      const armLen = Math.max(1.2, o.hw - 0.4);
+      detail.position.x += -o.nx * armLen;
+      detail.position.z += -o.nz * armLen;
+      detail.position.y += 1.45;
+    }
 
     const state = hash01(idx * 7.3 + x * 0.021);
     const lit = state < 0.55 ? "green" : state < 0.92 ? "red" : "amber";

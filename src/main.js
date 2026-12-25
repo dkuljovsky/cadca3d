@@ -8,7 +8,7 @@ import { TIMES } from "./times.js";
 import { applyCustomOverlay, loadCustomModels } from "./customModels.js";
 import { createDprController, createStatsOverlay } from "./perf.js";
 import { qualityPreset } from "./quality.js";
-import { createTerrain, paintTerrain, buildTerrainMesh } from "./terrain.js";
+import { createTerrain, paintTerrain, buildTerrainMesh, flattenPitches } from "./terrain.js";
 import { buildBuildings } from "./buildings/index.js";
 import { buildRoads, prepareBridgeDecks, designRoads } from "./roads/index.js";
 import { PATH_CLASSES } from "./roads/ribbons.js";
@@ -21,6 +21,7 @@ import {
   buildWater,
   buildSurfaces,
   buildTrees,
+  setTreeLowTier,
   buildPointTrees,
   prepareTreeImpostors,
   buildLandmarkGrounds,
@@ -437,6 +438,7 @@ async function boot() {
       `[landmarks] ${chapelFixes} chapels normalised from church towers to chapel turrets`,
     );
   await levelLots(terrain, city, { planes: roadDesign?.lotPlanes });
+  flattenPitches(terrain, city);
   __mark("levelLots");
   if (roadDesign)
     console.info("road design", {
@@ -1360,6 +1362,8 @@ async function boot() {
     grass?.userData.setQuality?.(low);
     // Tree shadows are a full-quality extra: off in low-perf mode.
     if (trees) trees.userData.shadows = !low;
+    setTreeLowTier(trees, low);
+    setTreeLowTier(osmTrees, low);
     for (const root of [trees, osmTrees]) {
       root?.traverse?.((o) => {
         if (o.isInstancedMesh && /crowns|trunks/.test(o.name || "")) {

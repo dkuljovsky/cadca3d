@@ -1,6 +1,7 @@
 // Roof surfaces, trim and rooftop clutter: shape metrics, gable/hip/pyramid
 // surfaces, chimneys, skylights, parapets and HVAC clutter.
 
+import { pointInPoly } from "../geo.js";
 import * as THREE from "three";
 import { hash01 } from "../geo.js";
 import {
@@ -231,7 +232,7 @@ export function addParapet(detail, contour, yWallTop, yRoof, wallCol, height = 0
     flatQuad(detail, [ia.x, yP, ia.z], [ib.x, yP, ib.z], [ib.x, yRoof, ib.z], [ia.x, yRoof, ia.z], wallShade, -e.nx, 0, -e.nz);
   }
 }
-export function addRooftopClutter(detail, fr, bi, area, wallCol, baseY) {
+export function addRooftopClutter(detail, fr, bi, area, wallCol, baseY, footprint = null) {
   const { m, ox, oz, hl, hw, P } = fr;
   if (hl < 2.2 || hw < 2.2) return;
   let count = 0;
@@ -248,6 +249,9 @@ export function addRooftopClutter(detail, fr, bi, area, wallCol, baseY) {
     const da = (hA * 2 - 1) * innerL * 0.8;
     const dp = (hB * 2 - 1) * innerW * 0.8;
     const [cx, , cz] = P(da, dp, 0);
+    // Bbox frame placement can land outside an L-shaped footprint:
+    // that is the floating AC/chimney beside the building.
+    if (footprint && !pointInPoly(cx, cz, footprint)) continue;
     if (k === 2 && area >= 620) {
       // stair bulkhead / penthouse
       const hx = 1.1 + hC * 0.6, hz = 1.2 + hD * 0.7, hh = 2.0 + hC * 0.6;

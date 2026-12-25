@@ -705,7 +705,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       // Sidewalks sit 14 cm above the carriageway (curb); the ribbon
       // skirt forms the vertical curb face. Other paths stay below
       // carriageways so crossings hide under asphalt.
-      const yOff = r.sw ? 0.34 : isPath ? 0.07 : isService ? 0.22 : 0.2;
+      const yOff = r.sw ? 0.34 : isPath ? 0.16 : isService ? 0.22 : 0.2; // paths above park/green overlays (0.12), below carriageways (0.2)
       const lvl = elevatedLevel.get(idx) || null;
       // designed vertical profile (design.js): the terrain was graded to it, draw exactly on it
       const dprof = pre && pre.design ? pre.design.profile(idx) : null;
@@ -821,7 +821,10 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         let run = [], runArcs = [];
         const flush = () => { if (run.length >= 4) drawGround(run, null, 0, dprof && !lvl ? Float32Array.from(runArcs) : null); run = []; runArcs = []; };
         for (let i = 0; i < pp.length; i += 2) {
-          if (insideBuilding(pp[i], pp[i + 1])) flush();
+          // paths inside a carriageway are not rendered (crossings are
+          // the zebra's job); densified vertices make the cut clean
+          if (insideBuilding(pp[i], pp[i + 1]) ||
+              (isPath && !offCarriageway(pp[i], pp[i + 1], -0.7))) flush();
           else { run.push(pp[i], pp[i + 1]); runArcs.push(pa[i / 2]); }
         }
         flush();
