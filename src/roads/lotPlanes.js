@@ -1,18 +1,31 @@
+// @ts-check
 // One plane per parking lot (pure maths, shared by the road solver and the terrain grading):
 // the best-fit plane through the ground in the lot and the road nodes inside it, tilt clamped.
 // [cx, cz, a, b, c]: height(x,z) = c + a*(x-cx) + b*(z-cz)
 
+import { pointInPoly } from "../geo.js";
+
+/** @typedef {import("../types.js").Parking} Parking */
+/** @typedef {import("../types.js").LotPlane} LotPlane */
+
 export const LOT_MAX_TILT = 0.06;
 
-export function inPoly(p, x, z) {
-  let c = false;
-  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
-    const xi = p[i], zi = p[i + 1], xj = p[j], zj = p[j + 1];
-    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) c = !c;
-  }
-  return c;
-}
+/**
+ * Even-odd point-in-ring test (same maths as geo.js pointInPoly, argument order p, x, z).
+ * @param {number[]} p flat ring [x, z, ...]
+ * @param {number} x
+ * @param {number} z
+ * @returns {boolean}
+ */
+export const inPoly = (p, x, z) => pointInPoly(x, z, p);
 
+/**
+ * Distance from a point to the outline of a ring.
+ * @param {number[]} p flat ring [x, z, ...]
+ * @param {number} x
+ * @param {number} z
+ * @returns {number} metres
+ */
 export function edgeDist(p, x, z) {
   let best = Infinity;
   for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
@@ -25,9 +38,21 @@ export function edgeDist(p, x, z) {
 }
 /** a road node belongs to the lot when it is inside it or within a road's half width of its outline */
 export const LOT_ROAD_BUF = 4;
+/**
+ * @param {number[]} p lot ring
+ * @param {number} x
+ * @param {number} z
+ * @returns {boolean} inside the lot or within LOT_ROAD_BUF of its outline
+ */
 export function nodeInLot(p, x, z) { return inPoly(p, x, z) || edgeDist(p, x, z) <= LOT_ROAD_BUF; }
 
-/** parkings: city.parkings; heightAt(x,z); roadNodes: flat [x,z,...] of ground road nodes. Returns array (null = skipped). */
+/**
+ * Best-fit plane per parking lot (tilt clamped to LOT_MAX_TILT).
+ * @param {Parking[]} parkings city.parkings
+ * @param {(x: number, z: number) => number} heightAt terrain height sampler
+ * @param {ArrayLike<number>} roadNodes flat [x, z, ...] of ground road nodes
+ * @returns {(LotPlane | null)[]} one entry per lot (null = lot skipped: too small or too little data)
+ */
 export function fitLotPlanes(parkings, heightAt, roadNodes) {
   const CELL = 64, grid = new Map();
   const info = parkings.map((lot, li) => {

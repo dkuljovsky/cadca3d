@@ -1,6 +1,14 @@
+// @ts-check
 // Small 2D-geometry helpers shared by the world builders.
 // Rings are flat arrays [x0, z0, x1, z1, ...] whose last point repeats the first.
 
+/**
+ * Even-odd point-in-ring test.
+ * @param {number} x
+ * @param {number} z
+ * @param {number[]} p flat ring [x, z, ...]
+ * @returns {boolean}
+ */
 export function pointInPoly(x, z, p) {
   let inside = false;
   for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
@@ -11,6 +19,11 @@ export function pointInPoly(x, z, p) {
   return inside;
 }
 
+/**
+ * Signed area of a ring (positive = counter-clockwise in x/z).
+ * @param {number[]} p flat ring [x, z, ...]
+ * @returns {number}
+ */
 export function ringArea(p) {
   let a = 0;
   const n = p.length / 2;
@@ -92,4 +105,16 @@ export function inClearing(clearings, x, z) {
     if (dx * dx + dz * dz < c.r * c.r) return true;
   }
   return false;
+}
+
+/**
+ * Mean of the distinct vertices of a closed ring (the repeated last point is ignored).
+ * @param {number[]} p flat ring [x, z, ...]
+ * @returns {[number, number]} [x, z]
+ */
+export function centroidOf(p) {
+  const n = p.length / 2 - 1;
+  let x = 0, z = 0;
+  for (let i = 0; i < n; i++) { x += p[i * 2]; z += p[i * 2 + 1]; }
+  return [x / n, z / n];
 }

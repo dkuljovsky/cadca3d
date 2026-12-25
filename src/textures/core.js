@@ -31,16 +31,6 @@ export function canvasTex(
   t.needsUpdate = true;
   return t;
 }
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 export function wrapBlotch(ctx, S, rnd, n, color, rMin, rMax, alpha) {
   for (let i = 0; i < n; i++) {
     const px = rnd() * S,
@@ -74,3 +64,5 @@ export function mulberry(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+export { mulberry32 } from "../utils/random.js";

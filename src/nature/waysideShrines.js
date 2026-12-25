@@ -3,6 +3,8 @@ import { makeLodGroup, chunkItems } from "./lod.js";
 import { getRoadOrienter, roadsidePoint } from "./transport.js";
 import { createTimeSlicer } from "../coop.js";
 import { hash01 } from "../geo.js";
+import { addPart, buildParts } from "../utils/parts.js";
+import { shade } from "../utils/color.js";
 
 // Wayside shrines (kaplnky / božie muky): two variants — a pillar shrine
 // with a niche head and a small chapel shrine with an arched, grilled
@@ -14,56 +16,8 @@ const WALLS = [0xe8e0d0, 0xd8cfc0, 0xcbb9a0, 0xb8a894, 0xe2d4c4]; // whitewash/s
 const ROOFS = [0x7a3b2e, 0x5b4633, 0x4a4a4f, 0x8a4a34];
 const FLOWERS = [0xc4453c, 0xe8e4da, 0xd9821e, 0xb85c8a, 0xe8c84a];
 
-function shade(hex, f) {
-  const r = Math.min(255, ((hex >> 16) & 255) * f);
-  const g = Math.min(255, ((hex >> 8) & 255) * f);
-  const b = Math.min(255, (hex & 255) * f);
-  return (r << 16) | (g << 8) | b;
-}
 
-function addPart(parts, name, place, ox, oy, oz, opts = {}) {
-  const c = Math.cos(place.rot), s = Math.sin(place.rot);
-  let arr = parts.get(name);
-  if (!arr) parts.set(name, (arr = []));
-  arr.push({
-    x: place.x + c * ox + s * oz,
-    y: place.y + oy,
-    z: place.z - s * ox + c * oz,
-    rot: place.rot + (opts.yaw || 0),
-    pitch: opts.pitch || 0,
-    roll: opts.roll || 0,
-    sx: opts.sx ?? 1, sy: opts.sy ?? 1, sz: opts.sz ?? 1,
-    color: opts.color ?? null,
-  });
-}
 
-function buildParts(parts, defs, groupFor) {
-  const dummy = new THREE.Object3D();
-  dummy.rotation.order = "YXZ";
-  const col = new THREE.Color();
-  for (const [name, list] of parts) {
-    const def = defs[name];
-    if (!def || !list.length) continue;
-    const mesh = new THREE.InstancedMesh(def.geo, def.mat, list.length);
-    mesh.castShadow = def.shadow !== false;
-    mesh.receiveShadow = true;
-    let anyColor = false;
-    for (let i = 0; i < list.length; i++) {
-      const t = list[i];
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(t.pitch, t.rot, t.roll);
-      dummy.scale.set(t.sx, t.sy, t.sz);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      if (t.color != null) { anyColor = true; col.setHex(t.color); mesh.setColorAt(i, col); }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (anyColor && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    mesh.name = name;
-    groupFor(name).add(mesh);
-  }
-}
 
 const NEAR_PARTS = new Set(["statue", "head", "grille", "lantern", "flame", "flower", "soil"]);
 

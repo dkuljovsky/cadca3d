@@ -17,13 +17,12 @@
 // the water surface at exactly these levels.
 
 import { createTimeSlicer } from "../coop.js";
+import { clamp, smooth as sstep } from "../utils/math.js";
 
 const MARGIN = 0.8; // the visible water edge lies this far inside the nominal shore
 const BANK_SLOPE = 0.6; // rise per metre above the shore line
 const REACH = 12; // the bank profile blends back into natural ground over this distance
 
-const sstep = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 function ringStats(p) {
   const n = p.length / 2;

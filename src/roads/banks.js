@@ -3,6 +3,7 @@
 // hidden behind a skirt wall. Fills never rise into another road's footprint (they are capped just above
 // that road's bed), and cuts are not touched (the road design already clips the terrain down to the bed).
 
+// @ts-check
 import { createTimeSlicer } from "../coop.js";
 import { writeFineNodes } from "../nature/lots.js";
 import { roadWidthOf } from "./roadWidth.js";
@@ -13,6 +14,16 @@ const EDGE_PAD = 0.6;      // the road's own fine-cell fit covers hw + 0.4
 const MAX_FILL = 9;        // never raise a node by more than this
 const STEP = 2.5;          // sample spacing along the road
 
+/**
+ * Raise terrain beside designed ground roads into 1:2 embankments (never into another road's footprint, never
+ * through a road), so no skirt wall is needed where the ground falls away from the road bed.
+ * @param {import("../types.js").TerrainLike} terrain graded in place (fine cells)
+ * @param {import("../types.js").City} city
+ * @param {{ profile: (wayIdx: number) => import("../types.js").RoadProfile | null }} design result of designRoads
+ * @param {import("../types.js").RoadPre} pre
+ * @param {{ slice?: () => Promise<void> | void }} [opts] time slicer so the main thread stays responsive
+ * @returns {Promise<Object>} statistics (samples, nodes, cells, newCells, maxFill, ...)
+ */
 export async function fillRoadBanks(terrain, city, design, pre, opts = {}) {
   const slice = opts.slice || createTimeSlicer();
   const stats = { samples: 0, nodes: 0, cells: 0, newCells: 0, maxFill: 0 };

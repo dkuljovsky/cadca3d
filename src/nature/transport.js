@@ -10,6 +10,7 @@ import { surfaceMesh } from "./surfaces.js";
 import { createTimeSlicer } from "../coop.js";
 import { makeLodGroup, chunkKey, chunkCentre, addChunkedGeometry, LOD } from "./lod.js";
 import { makeSegmentMesh } from "./powerLines.js";
+import { addPart, buildParts } from "../utils/parts.js";
 
 export async function buildBusStationAreas(city, terrain, anisotropy = 8) {
   const items = (city.busStationAreas || []).map((p) => ({ p }));
@@ -824,58 +825,7 @@ function makeParts() {
   return new Map();
 }
 
-function addPart(parts, name, place, ox, oy, oz, opts = {}) {
-  const c = Math.cos(place.rot);
-  const s = Math.sin(place.rot);
-  let arr = parts.get(name);
-  if (!arr) parts.set(name, (arr = []));
-  arr.push({
-    x: place.x + c * ox + s * oz,
-    y: place.y + oy,
-    z: place.z - s * ox + c * oz,
-    rot: place.rot + (opts.yaw || 0),
-    pitch: opts.pitch || 0,
-    roll: opts.roll || 0,
-    sx: opts.sx ?? 1,
-    sy: opts.sy ?? 1,
-    sz: opts.sz ?? 1,
-    color: opts.color ?? null,
-  });
-}
 
-function buildParts(parts, defs, target) {
-  const groupFor = typeof target === "function" ? target : () => target;
-  const dummy = new THREE.Object3D();
-  dummy.rotation.order = "YXZ"; // yaw, then local pitch/roll
-  const col = new THREE.Color();
-  for (const [name, list] of parts) {
-    const def = defs[name];
-    if (!def || !list.length) continue;
-    const mesh = new THREE.InstancedMesh(def.geo, def.mat, list.length);
-    mesh.castShadow = def.shadow !== false;
-    mesh.receiveShadow = def.receive !== false;
-    if (def.renderOrder) mesh.renderOrder = def.renderOrder;
-    let anyColor = false;
-    for (let i = 0; i < list.length; i++) {
-      const t = list[i];
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(t.pitch, t.rot, t.roll);
-      dummy.scale.set(t.sx, t.sy, t.sz);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      if (t.color != null) {
-        anyColor = true;
-        col.setHex(t.color);
-        mesh.setColorAt(i, col);
-      }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (anyColor && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    mesh.name = name;
-    groupFor(name).add(mesh);
-  }
-}
 
 // LOD tiers for shelter/bus-stop parts: frame+roof+seat read at
 // distance; glass, rails, timetable, bin and supports are near detail.

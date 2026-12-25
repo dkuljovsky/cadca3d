@@ -3,6 +3,7 @@ import { makeLodGroup, chunkItems } from "./lod.js";
 import { getRoadOrienter, roadsidePoint } from "./transport.js";
 import { createTimeSlicer } from "../coop.js";
 import { hash01 } from "../geo.js";
+import { addPart, buildParts } from "../utils/parts.js";
 
 // Street furniture from OSM nodes: benches, litter bins, bicycle parking
 // (inverted-U stands), post boxes and information boards/guideposts.
@@ -12,49 +13,7 @@ import { hash01 } from "../geo.js";
 const WOOD = [0x8a6b4a, 0x7a5c3e, 0x6e5138, 0x5f7a52];
 const METAL = [0x3a4148, 0x2e4a3a, 0x54483a, 0x704838];
 
-function addPart(parts, name, place, ox, oy, oz, opts = {}) {
-  const c = Math.cos(place.rot), s = Math.sin(place.rot);
-  let arr = parts.get(name);
-  if (!arr) parts.set(name, (arr = []));
-  arr.push({
-    x: place.x + c * ox + s * oz,
-    y: place.y + oy,
-    z: place.z - s * ox + c * oz,
-    rot: place.rot + (opts.yaw || 0),
-    pitch: opts.pitch || 0,
-    roll: opts.roll || 0,
-    sx: opts.sx ?? 1, sy: opts.sy ?? 1, sz: opts.sz ?? 1,
-    color: opts.color ?? null,
-  });
-}
 
-function buildParts(parts, defs, groupFor) {
-  const dummy = new THREE.Object3D();
-  dummy.rotation.order = "YXZ";
-  const col = new THREE.Color();
-  for (const [name, list] of parts) {
-    const def = defs[name];
-    if (!def || !list.length) continue;
-    const mesh = new THREE.InstancedMesh(def.geo, def.mat, list.length);
-    mesh.castShadow = def.shadow !== false;
-    mesh.receiveShadow = true;
-    let anyColor = false;
-    for (let i = 0; i < list.length; i++) {
-      const t = list[i];
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(t.pitch, t.rot, t.roll);
-      dummy.scale.set(t.sx, t.sy, t.sz);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      if (t.color != null) { anyColor = true; col.setHex(t.color); mesh.setColorAt(i, col); }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (anyColor && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    mesh.name = name;
-    groupFor(name).add(mesh);
-  }
-}
 
 function mapTexture() {
   if (typeof document === "undefined") return null;

@@ -6,6 +6,7 @@
 // synthesised engine sound.
 
 import * as THREE from "three";
+import { clamp } from "./utils/math.js";
 
 // ---------------------------------------------------------------- car mesh
 // Corvette C6-inspired shape, built as smooth lofts rather than a plain
@@ -770,7 +771,6 @@ const SUS_ROLL_MAX = 0.1;
 
 // ---------------------------------------------------------------- helpers
 const G = 9.81;
-const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const smooth = (a, b, x) => {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);

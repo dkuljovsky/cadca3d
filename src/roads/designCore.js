@@ -11,7 +11,9 @@
 // Pure numeric core of designRoads(); runs in a Web Worker (design.worker.js) so the solver
 // never blocks the main thread. Expects the same (terrain, city, { roadWays, decks, nRoad })
 // shape as designRoads(); returns raw typed arrays + profile metadata instead of closures.
+// @ts-check
 import { PATH_CLASSES } from "./ribbons.js";
+import { clamp, smooth } from "../utils/math.js";
 import { roadWidthOf } from "./roadWidth.js";
 import { fitLotPlanes, nodeInLot as lotInPoly, LOT_ROAD_BUF } from "./lotPlanes.js";
 
@@ -19,6 +21,12 @@ const DS = 5; // node spacing along a road, m
 const W_TIE = 120; // junction / anchor tie weight
 const TIE_R = 3.0; // an end this close to another road is a junction
 const BED = 0.0;
+/** @typedef {import("../types.js").TerrainLike} TerrainLike */
+/** @typedef {import("../types.js").City} City */
+/** @typedef {import("../types.js").RoadPre} RoadPre */
+/** @typedef {import("../types.js").FineTerrain} FineTerrain */
+/** @typedef {import("../types.js").LotPlane} LotPlane */
+
 const FINE_S = 3; // road-refined terrain cells are split S x S
 const BED_T = -0.08; // terrain is graded to design + 0.08: just under the drawn surface (design + yOff 0.16..0.22), so no skirt/pedestal on flat ground
 
@@ -40,11 +48,27 @@ const GROUPS = {
   service: { wt: 1 / 150, g: 0.14 },
 };
 
+/**
+ * Solve one vertical profile for every ground road of the network, then grade the terrain to it.
+ *
+ * Phases: (1) resample ways into 5 m nodes, (2) assemble least-squares terms (curvature, pull to terrain,
+ * junction / overlap / parallel / parking-lot ties, bridge-head anchors), (3) iterate the grade limits and
+ * clearances with conjugate gradients, (4) pin feeder roads to the major road they join, (5) cut / fill the
+ * terrain to the profile and refine the cells along roads.
+ *
+ * NOTE: the CG solve is capped by an iteration budget and does not reach its tolerance, so the result
+ * depends on the exact order of floating point operations. Changing the solver changes the roads.
+ *
+ * @param {TerrainLike} terrain coarse height field; `terrain.heights` is graded IN PLACE
+ * @param {City} city only `meta.roadClasses` and `parkings` are read
+ * @param {RoadPre} pre ground + bridge ways and the solved bridge decks
+ * @param {((fraction: number) => void) | null} [onProgress] called with 0..1 after every solver round
+ * @returns {Object | null} null when there are no ground roads; otherwise
+ *   `{ heights, fine, fineRef, y, wayProfiles, lotPlanes, ...stats }` (typed arrays, transferable from a Worker)
+ */
 export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onProgress = null) {
   const { nx: NX, nz: NZ, x0, z0, stepX, stepZ, heights } = terrain;
   const classes = city.meta.roadClasses;
-  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-  const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 
   // ------------------------------------------------------------ ways -> nodes
   const ways = [];
@@ -253,10 +277,27 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
   // ------------------------------------------------------------ clearance under bridges
   const CLEAR = 5.9; // deck surface to road design level below (deck off 5.6 + road yOff 0.2 + margin)
   const ub = new Float64Array(N).fill(Infinity);
+  // bridge segments in a coarse grid (each registered in every cell its padded bounding box touches), so a node only
+  // tests the few bridges near it instead of all of them
+  const BC = 64, bGrid = new Map();
+  bridgeSegs.forEach((b, bi) => {
+    const pad = b.hw + 3;
+    const cx0 = Math.floor((Math.min(b.ax, b.bx) - pad) / BC), cx1 = Math.floor((Math.max(b.ax, b.bx) + pad) / BC);
+    const cz0 = Math.floor((Math.min(b.az, b.bz) - pad) / BC), cz1 = Math.floor((Math.max(b.az, b.bz) + pad) / BC);
+    for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) {
+      const key = cx + "," + cz;
+      let list = bGrid.get(key);
+      if (!list) bGrid.set(key, (list = []));
+      list.push(bi);
+    }
+  });
   for (const w of ways) {
     for (let k = 0; k < w.n; k++) {
       const x = w.xs[k], z = w.zs[k];
-      for (const b of bridgeSegs) {
+      const near = bGrid.get(Math.floor(x / BC) + "," + Math.floor(z / BC));
+      if (!near) continue;
+      for (const bi of near) {
+        const b = bridgeSegs[bi];
         if (x < Math.min(b.ax, b.bx) - b.hw - 3 || x > Math.max(b.ax, b.bx) + b.hw + 3 || z < Math.min(b.az, b.bz) - b.hw - 3 || z > Math.max(b.az, b.bz) + b.hw + 3) continue;
         const sx = b.bx - b.ax, sz = b.bz - b.az, l2 = sx * sx + sz * sz;
         const u = l2 > 0 ? clamp(((x - b.ax) * sx + (z - b.az) * sz) / l2, 0, 1) : 0;
@@ -322,16 +363,22 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
     let rz = 0;
     for (let i = 0; i < N; i++) { r[i] = rhs[i] - Ap[i]; z[i] = r[i] / diag[i]; p[i] = z[i]; rz += r[i] * z[i]; }
     let rr0 = 0; for (let i = 0; i < N; i++) rr0 += r[i] * r[i];
+    const stop = tol * tol * Math.max(1, rr0);
     for (let it = 0; it < iters; it++) {
       Mx(p, Ap);
       let pAp = 0; for (let i = 0; i < N; i++) pAp += p[i] * Ap[i];
       if (pAp <= 0) break;
       const al = rz / pAp;
-      let rr = 0;
-      for (let i = 0; i < N; i++) { y[i] += al * p[i]; r[i] -= al * Ap[i]; rr += r[i] * r[i]; }
-      if (rr < tol * tol * Math.max(1, rr0)) break;
-      let rzn = 0;
-      for (let i = 0; i < N; i++) { z[i] = r[i] / diag[i]; rzn += r[i] * z[i]; }
+      // one fused pass: x/residual update, |r|^2, preconditioned residual and r.z (each sum keeps its index order)
+      let rr = 0, rzn = 0;
+      for (let i = 0; i < N; i++) {
+        y[i] += al * p[i];
+        const ri = r[i] - al * Ap[i];
+        r[i] = ri; rr += ri * ri;
+        const zi = ri / diag[i];
+        z[i] = zi; rzn += ri * zi;
+      }
+      if (rr < stop) break;
       const be = rzn / rz; rz = rzn;
       for (let i = 0; i < N; i++) p[i] = z[i] + be * p[i];
     }

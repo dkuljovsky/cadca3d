@@ -3,23 +3,13 @@
 // plane, and surfaces.js draws the lot on the plane instead of draping it over the terrain.
 
 import { createTimeSlicer } from "../coop.js";
-import { fitLotPlanes, inPoly } from "../roads/lotPlanes.js";
+import { fitLotPlanes, inPoly, edgeDist } from "../roads/lotPlanes.js";
+import { smooth as sstep } from "../utils/math.js";
 
 const INSET = 0.03;      // terrain sits this far below the lot surface
 const MARGIN = 3.5;      // fully graded margin around the outline (covers the 4 m fine-cell spacing)
 const FADE = 9;          // then blend back into the natural terrain over this distance
-const sstep = (t) => { t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); };
 
-function edgeDist(p, x, z) {
-  let best = Infinity;
-  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
-    const ax = p[j], az = p[j + 1], dx = p[i] - ax, dz = p[i + 1] - az, l2 = dx * dx + dz * dz;
-    let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
-    const ex = ax + dx * t - x, ez = az + dz * t - z, d = ex * ex + ez * ez;
-    if (d < best) best = d;
-  }
-  return Math.sqrt(best);
-}
 
 export async function levelLots(terrain, city, opts = {}) {
   const lots = city.parkings || [];

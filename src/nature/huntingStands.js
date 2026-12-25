@@ -3,6 +3,8 @@ import { makeLodGroup } from "./lod.js";
 import { makeSegmentMesh } from "./powerLines.js";
 import { getRoadOrienter } from "./transport.js";
 import { hash01 } from "../geo.js";
+import { addPart, buildParts } from "../utils/parts.js";
+import { shade } from "../utils/color.js";
 
 // Hunting stands (posed): splayed pole legs with girts and cross-bracing,
 // a plank deck, a ladder up the back, and either an enclosed hide with
@@ -15,57 +17,8 @@ const CELL = 400;
 const WOOD = [0x8a6b4a, 0x7a5c3e, 0x96805e, 0x6e5138, 0x857463];
 const ROOF = [0x4a5244, 0x5b4633, 0x3f4448, 0x6b3f2e];
 
-function shade(hex, f) {
-  const r = Math.min(255, ((hex >> 16) & 255) * f);
-  const g = Math.min(255, ((hex >> 8) & 255) * f);
-  const b = Math.min(255, (hex & 255) * f);
-  return (r << 16) | (g << 8) | b;
-}
 
-// instanced-part collector (same pattern as transport.js)
-function addPart(parts, name, place, ox, oy, oz, opts = {}) {
-  const c = Math.cos(place.rot), s = Math.sin(place.rot);
-  let arr = parts.get(name);
-  if (!arr) parts.set(name, (arr = []));
-  arr.push({
-    x: place.x + c * ox + s * oz,
-    y: place.y + oy,
-    z: place.z - s * ox + c * oz,
-    rot: place.rot + (opts.yaw || 0),
-    pitch: opts.pitch || 0,
-    roll: opts.roll || 0,
-    sx: opts.sx ?? 1, sy: opts.sy ?? 1, sz: opts.sz ?? 1,
-    color: opts.color ?? null,
-  });
-}
 
-function buildParts(parts, defs, groupFor) {
-  const dummy = new THREE.Object3D();
-  dummy.rotation.order = "YXZ";
-  const col = new THREE.Color();
-  for (const [name, list] of parts) {
-    const def = defs[name];
-    if (!def || !list.length) continue;
-    const mesh = new THREE.InstancedMesh(def.geo, def.mat, list.length);
-    mesh.castShadow = def.shadow !== false;
-    mesh.receiveShadow = true;
-    let anyColor = false;
-    for (let i = 0; i < list.length; i++) {
-      const t = list[i];
-      dummy.position.set(t.x, t.y, t.z);
-      dummy.rotation.set(t.pitch, t.rot, t.roll);
-      dummy.scale.set(t.sx, t.sy, t.sz);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      if (t.color != null) { anyColor = true; col.setHex(t.color); mesh.setColorAt(i, col); }
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    if (anyColor && mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    mesh.name = name;
-    groupFor(name).add(mesh);
-  }
-}
 
 const NEAR_PARTS = new Set([
   "batten", "shutter", "sill", "handle", "baluster", "midRail", "seat", "rest",

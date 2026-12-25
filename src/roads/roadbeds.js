@@ -4,6 +4,7 @@
 // paintTerrain()/buildTerrainMesh().
 import { createProfiler } from "./profile.js";
 import { createTimeSlicer } from "../coop.js";
+import { clamp, smooth } from "../utils/math.js";
 
 const PATHS = new Set([9, 10, 11, 12, 13, 14]);
 const BIG = new Set([0, 1, 15, 16]);
@@ -13,8 +14,6 @@ export async function smoothRoadBeds(terrain, city) {
   const slice = createTimeSlicer();
   const { nx: NX, nz: NZ, x0, z0, stepX, stepZ, heights } = terrain;
   const orig = new Float32Array(heights);
-  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
-  const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
   const sampleOrig = (x, z) => {
     const fx = clamp((x - x0) / stepX, 0, NX - 1.001), fz = clamp((z - z0) / stepZ, 0, NZ - 1.001);
     const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, i = iz * NX + ix;

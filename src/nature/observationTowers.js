@@ -6,7 +6,7 @@
 // around communication towers (see towerClearings in geo.js).
 
 import * as THREE from "three";
-import { hash01 } from "../geo.js";
+import { hash01, centroidOf } from "../geo.js";
 import { makeSegmentMesh } from "./powerLines.js";
 import { makeLodGroup, chunkCentre, LOD } from "./lod.js";
 
@@ -14,12 +14,6 @@ export function isObservationTower(b) {
   return b.lm?.t === "observation";
 }
 
-function centroidOf(p) {
-  const n = p.length / 2 - 1;
-  let x = 0, z = 0;
-  for (let i = 0; i < n; i++) { x += p[i * 2]; z += p[i * 2 + 1]; }
-  return [x / n, z / n];
-}
 
 export function buildObservationTowers(city, terrain, collision = null) {
   const sites = [];

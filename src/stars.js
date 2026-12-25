@@ -7,6 +7,7 @@
 // plus a subtle scintillation that grows toward the horizon.
 
 import * as THREE from "three";
+import { mulberry32 } from "./utils/random.js";
 
 const TAU = Math.PI * 2;
 const RADIUS = 15000;
@@ -28,16 +29,6 @@ const PALETTE_COLORS = PALETTE.map(({ hex, w }) => ({
 }));
 const PALETTE_WEIGHT = PALETTE.reduce((sum, p) => sum + p.w, 0);
 
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function gaussian(rng) {
   const u = Math.max(rng(), 1e-7);

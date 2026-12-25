@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { clamp } from "../utils/math.js";
 
 // Overhead power infrastructure.
 //
@@ -15,7 +16,6 @@ const CELL = 320; // spatial chunk size (m)
 const DRAW_DIST = 1700; // hide chunks beyond this
 const DRAW_DIST_SQ = DRAW_DIST * DRAW_DIST;
 
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function keyFor(x, z) {
   return `${Math.floor(x / CELL)},${Math.floor(z / CELL)}`;

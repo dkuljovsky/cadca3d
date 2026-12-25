@@ -4,16 +4,10 @@
 // already emitted by the pipeline but never rendered.)
 
 import * as THREE from "three";
-import { pointInPoly, ringArea, hash01 } from "../geo.js";
+import { pointInPoly, ringArea, hash01, centroidOf } from "../geo.js";
 import { triangulateRing } from "./util.js";
 import { makeLodGroup, addChunkedGeometry, chunkCentre, LOD } from "./lod.js";
 
-function centroidOf(p) {
-  const n = p.length / 2 - 1;
-  let x = 0, z = 0;
-  for (let i = 0; i < n; i++) { x += p[i * 2]; z += p[i * 2 + 1]; }
-  return [x / n, z / n];
-}
 
 /** Pitch centres from the greens layer (for grandstand orientation). */
 function pitchCentres(city) {

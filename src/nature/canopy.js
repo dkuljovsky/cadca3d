@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { ringArea, hash01, towerClearings, inClearing } from "../geo.js";
+import { yieldToBrowser } from "../coop.js";
 
 export async function buildForestCanopy(
   city,
@@ -14,10 +15,6 @@ export async function buildForestCanopy(
   // run for ~30 ms so the page stays responsive and the loading bar moves.
   // scheduler.yield / setTimeout hand control back without waiting a whole
   // animation frame, so the build barely slows down.
-  const yieldToBrowser = () =>
-    globalThis.scheduler?.yield
-      ? globalThis.scheduler.yield()
-      : new Promise((r) => setTimeout(r, 0));
   const totalForest = Math.max(
     1,
     (city.greens || []).reduce(

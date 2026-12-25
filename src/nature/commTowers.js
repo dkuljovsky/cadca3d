@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { makeSegmentMesh } from "./powerLines.js";
 import { makeLodGroup, chunkItems, LOD } from "./lod.js";
 import { hash01 } from "../geo.js";
+import { clamp } from "../utils/math.js";
 
 // Communications towers: three-leg lattice, monopole and guyed mast
 // variants, all built from chunked instanced parts (beams, panels,
@@ -9,7 +10,6 @@ import { hash01 } from "../geo.js";
 // silhouette far, antennas mid, fence/cabinets/braces near. Previously
 // every tower was dozens of individual meshes with fresh geometries.
 
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 function towerKind(t, h) {
   const c = String(t.c || "").toLowerCase();

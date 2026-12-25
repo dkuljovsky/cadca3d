@@ -11,8 +11,21 @@
 // designRoads(terrain, city, { roadWays, decks, nRoad }) runs after smoothRoadBeds() and the
 // bridge deck solve, before paintTerrain()/buildTerrainMesh(). The heavy numeric solve lives in
 // designCore.js and runs in a Web Worker, so it never blocks the main thread.
+// @ts-check
 import { designRoadsCore } from "./designCore.js";
 
+/** @typedef {import("../types.js").TerrainLike} TerrainLike */
+/** @typedef {import("../types.js").City} City */
+/** @typedef {import("../types.js").RoadPre} RoadPre */
+/** @typedef {import("../types.js").RoadProfile} RoadProfile */
+
+/**
+ * Apply a raw solver result to the terrain and wrap the per-way profiles into lookup closures.
+ * @param {any} core result of designRoadsCore (or of the Worker)
+ * @param {TerrainLike} terrain
+ * @param {import("../types.js").BridgeDecks} decks bridge decks; ramps of the old bridge solver are dropped here
+ * @param {number} nRoad
+ */
 function buildResult(core, terrain, decks, nRoad) {
   const { heights, fine, fineRef, y, wayProfiles, ...stats } = core;
   if (heights && terrain.heights !== heights) terrain.heights.set(heights);
@@ -42,7 +55,12 @@ function buildResult(core, terrain, decks, nRoad) {
   };
 }
 
-/** Synchronous fallback (no Worker available, e.g. Node tooling). */
+/**
+ * Synchronous fallback (no Worker available, e.g. Node tooling).
+ * @param {TerrainLike} terrain
+ * @param {City} city
+ * @param {RoadPre} pre
+ */
 export function designRoadsSync(terrain, city, pre) {
   return buildResult(designRoadsCore(terrain, city, pre), terrain, pre.decks, pre.nRoad);
 }
@@ -82,6 +100,14 @@ function getDesignWorker() {
   return w;
 }
 
+/**
+ * Design all ground roads in a Web Worker (falls back to the main thread). Grades `terrain` in place.
+ * @param {TerrainLike} terrain
+ * @param {City} city
+ * @param {RoadPre} pre
+ * @param {{ onProgress?: (fraction: number) => void }} [opts]
+ * @returns {Promise<{ profile: (wayIdx: number) => RoadProfile | null, [stat: string]: any }>}
+ */
 export async function designRoads(terrain, city, pre, opts = {}) {
   if (typeof Worker === "undefined") return designRoadsSync(terrain, city, pre);
   const { roadWays, decks, nRoad } = pre;
@@ -100,7 +126,7 @@ export async function designRoads(terrain, city, pre, opts = {}) {
     },
     heights,
     roadClasses: city.meta.roadClasses,
-    roadWays: roadWays.map((r) => ({ k: r.k, w: r.w, b: r.b, tu: r.tu, p: r.p })),
+    roadWays: roadWays.map((r) => ({ k: r.k, w: r.w, b: r.b, tu: r.tu, ow: r.ow, ln: r.ln, p: r.p })),
     bridgeDecks,
     nRoad,
     parkings: (city.parkings || []).map((l) => ({ p: l.p })),
