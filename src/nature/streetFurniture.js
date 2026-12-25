@@ -357,7 +357,7 @@ export async function buildFences(city, terrain, opts = {}) {
   // runs along the edge). Short candidate runs are the edge band of a
   // bridge crossing over a ground fence, not a parapet, so they are
   // dropped unless they cover most of the fence.
-  const fenceLevels = (pts, allowDeck = true, type = 'fence') => {
+  const fenceLevels = (pts, allowDeck = true, type = 'fence', layered = false) => {
     const n = pts.length;
     const gy = pts.map(([x, z]) => terrain.heightAt(x, z));
     if (!deckYAt) {
@@ -377,7 +377,11 @@ export async function buildFences(city, terrain, opts = {}) {
         const e = deckEdgeAt && deckEdgeAt(x, z);
         return !!e && e.edge > -2.0 && e.edge < 2.5 && e.y - gy[i] > 0.8;
       }
-      return !(deckAt && deckAt(x, z, deckY[i]));
+      if (!(deckAt && deckAt(x, z, deckY[i]))) return true;
+      // A fence explicitly tagged layer>=1 that runs along the deck edge IS the parapet / guard rail of that
+      // bridge: its line lies inside the deck's outline, so the interior test above must not reject it.
+      const e = layered && deckEdgeAt && deckEdgeAt(x, z);
+      return !!e && e.edge > -2.0 && e.edge < 2.5 && e.y - gy[i] > 0.8;
     });
     // Drop short candidate runs; fill short gaps between candidates.
     for (let i = 0; i < n;) {
@@ -572,7 +576,8 @@ export async function buildFences(city, terrain, opts = {}) {
     // rather than climbing onto a deck it merely runs alongside.
     const allowDeck = type !== 'noise_barrier' ? true
       : (f.l || 0) >= 1 ? true : 'edge';
-    const { hs, onDeck } = fenceLevels(pts, allowDeck, type);
+    const layered = (f.l || 0) >= 1;
+    const { hs, onDeck } = fenceLevels(pts, allowDeck, type, layered);
     const MW = 2; // median window, points
     const med = hs.map((_, i) => {
       const a = hs
@@ -615,7 +620,7 @@ export async function buildFences(city, terrain, opts = {}) {
       const gNear = chunk.near;
 
       // don't draw a parapet across another bridge's roadway at deck level
-      if (deckAt && deckAt((ax + bx) / 2, (az + bz) / 2, (y0 + y1) / 2)) continue;
+      if (!(layered && onDeck[i] && onDeck[i + 1]) && deckAt && deckAt((ax + bx) / 2, (az + bz) / 2, (y0 + y1) / 2)) continue;
       // a bridge crossing over a noise barrier interrupts it: skip the
       // stretch where the deck underside is below the wall top
       if (type === 'noise_barrier' && !onDeck[i] && deckYAt) {
