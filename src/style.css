@@ -682,10 +682,10 @@ input[type="range"] {
 .drive-steer {
   display: flex;
   gap: clamp(6px, 1.5vw, 10px);
-  order: 2;
+  order: 1;
 
   body.driving & {
-    margin-left: auto;
+    margin-right: auto;
   }
 }
 .drive-btn {
@@ -697,10 +697,10 @@ input[type="range"] {
   display: flex;
   gap: clamp(6px, 1.5vw, 10px);
   align-items: flex-end;
-  order: 1;
+  order: 2;
 
   body.driving & {
-    margin-right: auto;
+    margin-left: auto;
   }
 }
 .pedal {
