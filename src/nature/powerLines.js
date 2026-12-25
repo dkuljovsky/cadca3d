@@ -361,6 +361,75 @@ export function buildPowerLines(city, terrain) {
   const group = new THREE.Group();
   group.name = "power-lines";
 
+  // Poles/towers mapped in a carriageway move beside the road: centre
+  // pushed to road edge + footprint clearance (tower base half-width,
+  // portal leg spread, pole radius). Line vertices snap to the moved
+  // pole below, so conductors follow.
+  {
+    const classes = city.meta?.roadClasses || [];
+    const PATH = new Set(["footway", "path", "cycleway", "steps", "pedestrian", "track"]);
+    const CELL_R = 32;
+    const grid = new Map();
+    for (const r of city.roads || []) {
+      if (r.b > 0 || r.tu) continue;
+      const cls = classes[r.k];
+      if (!cls || PATH.has(cls.name)) continue;
+      const hw = (r.w || cls.width || 3) / 2;
+      const rp = r.p || [];
+      for (let i = 0; i + 3 < rp.length; i += 2) {
+        const seg = { ax: rp[i], az: rp[i + 1], bx: rp[i + 2], bz: rp[i + 3], hw };
+        const pad = hw + 8;
+        const i0 = Math.floor((Math.min(seg.ax, seg.bx) - pad) / CELL_R);
+        const i1 = Math.floor((Math.max(seg.ax, seg.bx) + pad) / CELL_R);
+        const j0 = Math.floor((Math.min(seg.az, seg.bz) - pad) / CELL_R);
+        const j1 = Math.floor((Math.max(seg.az, seg.bz) + pad) / CELL_R);
+        for (let j = j0; j <= j1; j++)
+          for (let i = i0; i <= i1; i++) {
+            const k = i + "," + j;
+            let a = grid.get(k);
+            if (!a) grid.set(k, (a = []));
+            a.push(seg);
+          }
+      }
+    }
+    for (const p of poles) {
+      const spec = specFor(p);
+      const clear = spec.kind === "tower"
+        ? clamp(spec.h * 0.11, 1.9, 5.2) + 0.8
+        : spec.kind === "portal" ? 3.4 : 0.8;
+      const arr = grid.get(
+        Math.floor(p.x / CELL_R) + "," + Math.floor(p.z / CELL_R),
+      );
+      if (!arr) continue;
+      let best = null;
+      for (const s of arr) {
+        const dx = s.bx - s.ax, dz = s.bz - s.az;
+        const l2 = dx * dx + dz * dz || 1e-9;
+        let t = ((p.x - s.ax) * dx + (p.z - s.az) * dz) / l2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = s.ax + dx * t, pz = s.az + dz * t;
+        const ex = p.x - px, ez = p.z - pz;
+        const d2 = ex * ex + ez * ez;
+        if (!best || d2 < best.d2) best = { s, px, pz, d2, dx, dz };
+      }
+      if (!best) continue;
+      const dist = Math.sqrt(best.d2);
+      const need = best.s.hw + clear;
+      if (dist >= need) continue;
+      let nx, nz;
+      if (dist > 0.05) {
+        nx = (p.x - best.px) / dist;
+        nz = (p.z - best.pz) / dist;
+      } else {
+        const len = Math.hypot(best.dx, best.dz) || 1;
+        nx = -best.dz / len;
+        nz = best.dx / len;
+      }
+      p.x = best.px + nx * need;
+      p.z = best.pz + nz * need;
+    }
+  }
+
   for (const p of poles) p.y = terrain.heightAt(p.x, p.z);
 
   // Spatial index for snapping line vertices to pole/tower nodes.

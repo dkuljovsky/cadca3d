@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { pointInPoly, ringArea, buildPolyIndex, hash01, towerClearings, inClearing } from "../geo.js";
+import { pointInPoly, ringArea, buildPolyIndex, hash01, towerClearings, inClearing, powerCorridor, inPowerCorridor } from "../geo.js";
 import { mulberry32, polyCentroid, insideBuildingFootprint } from "./util.js";
 
 // ------------------------------------------------------------------ trees
@@ -550,6 +550,7 @@ export function buildTrees(city, terrain, opts = {}) {
   };
   const centre = city.meta.lookAt || [0, 0];
   const clearings = towerClearings(city);
+  const corridor = powerCorridor(city);
 
   // ---- Copernicus land-cover (lcm.bin, same grid as the terrain): 0 none / built-up,
   // 1 tree cover, 2 grass, 3 scrub, 4 cropland. It fills in what OSM misses (parks, gardens,
@@ -840,6 +841,7 @@ export function buildTrees(city, terrain, opts = {}) {
       if (inPitch(x, z)) continue;
       // Towers (observation + communication) keep a clearing.
       if (inClearing(clearings, x, z)) continue;
+      if (inPowerCorridor(corridor, x, z)) continue;
       if (rng() * TREE_MAX_DENSITY >= densityFor(ki)) continue;
       if (blockedByLine(x, z) || blockedByPoly(x, z) || blockedByBuilding(x, z))
         continue;

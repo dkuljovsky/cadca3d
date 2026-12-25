@@ -118,3 +118,61 @@ export function centroidOf(p) {
   for (let i = 0; i < n; i++) { x += p[i * 2]; z += p[i * 2 + 1]; }
   return [x / n, z / n];
 }
+
+/**
+ * Tree-free corridor under overhead power lines, sized by voltage the
+ * way real protective zones are: ~36 m wide for 220 kV+, ~20 m for
+ * 110 kV, ~12 m for 35 kV, ~8 m for local distribution. Poles/towers
+ * get a small disc. Underground cables clear nothing.
+ */
+export function powerCorridor(city) {
+  const CELL = 48;
+  const grid = new Map();
+  const add = (ax, az, bx, bz, m) => {
+    const seg = { ax, az, bx, bz, m };
+    const i0 = Math.floor((Math.min(ax, bx) - m) / CELL);
+    const i1 = Math.floor((Math.max(ax, bx) + m) / CELL);
+    const j0 = Math.floor((Math.min(az, bz) - m) / CELL);
+    const j1 = Math.floor((Math.max(az, bz) + m) / CELL);
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const k = i + "," + j;
+        let a = grid.get(k);
+        if (!a) grid.set(k, (a = []));
+        a.push(seg);
+      }
+  };
+  const kvOf = (v) => {
+    const n = parseFloat(String(v || "").split(/[;\/]/)[0]);
+    return Number.isFinite(n) ? (n > 1000 ? n / 1000 : n) : 0;
+  };
+  for (const l of city.powerLines || []) {
+    if (l.k === "cable" && l.loc !== "overhead") continue;
+    const kv = kvOf(l.v);
+    const half = kv >= 220 ? 18 : kv >= 110 ? 10 : kv >= 35 ? 6
+      : l.k === "line" ? 10 : 4;
+    const p = l.p || [];
+    for (let i = 0; i + 3 < p.length; i += 2)
+      add(p[i], p[i + 1], p[i + 2], p[i + 3], half);
+  }
+  for (const p of city.powerPoles || [])
+    add(p.x, p.z, p.x, p.z, p.k === "tower" ? 7 : 3);
+  return { grid, CELL };
+}
+
+export function inPowerCorridor(corridor, x, z) {
+  if (!corridor) return false;
+  const arr = corridor.grid.get(
+    Math.floor(x / corridor.CELL) + "," + Math.floor(z / corridor.CELL),
+  );
+  if (!arr) return false;
+  for (const s of arr) {
+    const dx = s.bx - s.ax, dz = s.bz - s.az;
+    const l2 = dx * dx + dz * dz;
+    let t = l2 > 0 ? ((x - s.ax) * dx + (z - s.az) * dz) / l2 : 0;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const ex = s.ax + dx * t - x, ez = s.az + dz * t - z;
+    if (ex * ex + ez * ez <= s.m * s.m) return true;
+  }
+  return false;
+}

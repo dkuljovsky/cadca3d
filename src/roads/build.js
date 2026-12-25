@@ -176,13 +176,13 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // walls.
   const DECK_CELL = 24;
   const deckGrid = new Map();
-  const addDeckSeg = (ax, az, bx, bz, ya, yb, hw) => {
+  const addDeckSeg = (ax, az, bx, bz, ya, yb, hw, layer = 0) => {
     const pad = hw + 2;
     const i0 = Math.floor((Math.min(ax, bx) - pad) / DECK_CELL),
       i1 = Math.floor((Math.max(ax, bx) + pad) / DECK_CELL);
     const j0 = Math.floor((Math.min(az, bz) - pad) / DECK_CELL),
       j1 = Math.floor((Math.max(az, bz) + pad) / DECK_CELL);
-    const seg = { ax, az, bx, bz, ya, yb, hw };
+    const seg = { ax, az, bx, bz, ya, yb, hw, layer };
     for (let j = j0; j <= j1; j++)
       for (let i = i0; i <= i1; i++) {
         const key = i + "," + j;
@@ -205,6 +205,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         bd.deck[i],
         bd.deck[i + 1],
         hw,
+        w.b || 0,
       );
   }
   // true when (x, z) is well inside a bridge roadway at height y
@@ -234,13 +235,14 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // edge (negative = over the roadway) + deck height there. Lets fence
   // placement tell a wall ON the deck edge from one on the ground
   // beside/under the bridge, which proximity alone cannot.
-  const deckEdgeAt = (x, z) => {
+  const deckEdgeAt = (x, z, maxLayer = Infinity) => {
     const arr = deckGrid.get(
       Math.floor(x / DECK_CELL) + "," + Math.floor(z / DECK_CELL),
     );
     if (!arr) return null;
     let best = null;
     for (const s of arr) {
+      if ((s.layer || 0) > maxLayer) continue;
       const dx = s.bx - s.ax, dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
       let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
@@ -666,6 +668,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         bp,
         bd.deck,
         width / 2 + (isPath ? 0.05 : 0.35),
+        r.b || 0,
       );
     } else if (isSteps) {
       const stepYOff = 0.16;
@@ -860,7 +863,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           },
           terrain,
         );
-      addDeckSegments(deckSegs, r.p, bd.deck, 2.45);
+      addDeckSegments(deckSegs, r.p, bd.deck, 2.45, r.b || 0);
     } else {
       const drawRailGround = (pp) => {
         addRibbon(ballast, pp, 2.8, 0.17, 3, terrain, 0, null, 4);

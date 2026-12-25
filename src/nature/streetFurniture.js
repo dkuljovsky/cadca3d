@@ -323,14 +323,14 @@ export async function buildFences(city, terrain, opts = {}) {
   const deckEdgeAt = opts.deckEdgeAt || null;
   // Sample a surface query at the point, then in rings around it:
   // barriers along a bridge/road are often just outside its width.
-  const sampleRing = (fn, x, z) => {
+  const sampleRing = (fn, x, z, maxLayer = Infinity) => {
     if (!fn) return -Infinity;
-    let best = fn(x, z, 9999);
+    let best = fn(x, z, 9999, maxLayer);
     if (best > -Infinity) return best;
     for (let rad = 2.5; rad <= 5; rad += 2.5) {
       for (let k = 0; k < 8; k++) {
         const a = (k / 8) * Math.PI * 2;
-        const v = fn(x + Math.cos(a) * rad, z + Math.sin(a) * rad, 9999);
+        const v = fn(x + Math.cos(a) * rad, z + Math.sin(a) * rad, 9999, maxLayer);
         if (v > best) best = v;
       }
       if (best > -Infinity) break;
@@ -357,7 +357,7 @@ export async function buildFences(city, terrain, opts = {}) {
   // runs along the edge). Short candidate runs are the edge band of a
   // bridge crossing over a ground fence, not a parapet, so they are
   // dropped unless they cover most of the fence.
-  const fenceLevels = (pts, allowDeck = true, type = 'fence', layered = false) => {
+  const fenceLevels = (pts, allowDeck = true, type = 'fence', layered = false, fenceLayer = 0) => {
     const n = pts.length;
     const gy = pts.map(([x, z]) => terrain.heightAt(x, z));
     if (!deckYAt) {
@@ -366,7 +366,7 @@ export async function buildFences(city, terrain, opts = {}) {
         onDeck: new Array(n).fill(false),
       };
     }
-    const deckY = pts.map(([x, z]) => sampleRing(deckYAt, x, z));
+    const deckY = pts.map(([x, z]) => sampleRing(deckYAt, x, z, layered ? fenceLayer : Infinity));
     const groundY = pts.map(([x, z]) => sampleRing(groundYAt, x, z));
     const cand = pts.map(([x, z], i) => {
       if (!allowDeck || deckY[i] === -Infinity || deckY[i] - gy[i] <= 0.8)
@@ -374,7 +374,7 @@ export async function buildFences(city, terrain, opts = {}) {
       if (allowDeck === 'edge') {
         // untagged noise wall: on the deck only if it runs along the
         // deck edge itself, not merely near/under the bridge
-        const e = deckEdgeAt && deckEdgeAt(x, z);
+        const e = deckEdgeAt && deckEdgeAt(x, z, layered ? fenceLayer : Infinity);
         return !!e && e.edge > -2.0 && e.edge < 2.5 && e.y - gy[i] > 0.8;
       }
       if (!(deckAt && deckAt(x, z, deckY[i]))) return true;
@@ -577,7 +577,7 @@ export async function buildFences(city, terrain, opts = {}) {
     const allowDeck = type !== 'noise_barrier' ? true
       : (f.l || 0) >= 1 ? true : 'edge';
     const layered = (f.l || 0) >= 1;
-    const { hs, onDeck } = fenceLevels(pts, allowDeck, type, layered);
+    const { hs, onDeck } = fenceLevels(pts, allowDeck, type, layered, f.l || 0);
     const MW = 2; // median window, points
     const med = hs.map((_, i) => {
       const a = hs

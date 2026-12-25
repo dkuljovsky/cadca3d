@@ -5,7 +5,7 @@
 
 let deckGroupSeq = 0;
 
-export function addDeckSegments(segs, p, deck, halfW) {
+export function addDeckSegments(segs, p, deck, halfW, layer = 0) {
   const g = ++deckGroupSeq;
   for (let i = 0; i < p.length / 2 - 1; i++) {
     segs.push({
@@ -16,6 +16,7 @@ export function addDeckSegments(segs, p, deck, halfW) {
       ya: deck[i],
       yb: deck[i + 1],
       hw: halfW,
+      layer,
       g,
     });
   }
@@ -42,7 +43,7 @@ function makeSegmentIndex(segs) {
   return { grid, CELL };
 }
 
-function querySegmentIndex(index, x, z, y, maxBelow) {
+function querySegmentIndex(index, x, z, y, maxBelow, maxLayer = Infinity) {
   if (!index) return -Infinity;
   const arr = index.grid.get(
     Math.floor(x / index.CELL) + "," + Math.floor(z / index.CELL),
@@ -57,6 +58,7 @@ function querySegmentIndex(index, x, z, y, maxBelow) {
   let fallbackGroups = null;
   for (let i = 0; i < arr.length; i++) {
     const s = arr[i];
+    if ((s.layer || 0) > maxLayer) continue;
     const dx = s.bx - s.ax,
       dz = s.bz - s.az;
     const len2 = dx * dx + dz * dz || 1e-9;
@@ -160,9 +162,9 @@ function queryGroundHeight(index, x, z, y, maxBelow) {
 export function makeRoadSurfaceAt(bridgeSegs, groundSegs) {
   const bridgeIdx = bridgeSegs.length ? makeSegmentIndex(bridgeSegs) : null;
   const groundIdx = groundSegs.length ? makeSegmentIndex(groundSegs) : null;
-  const roadSurfaceAt = function (x, z, y = Infinity) {
+  const roadSurfaceAt = function (x, z, y = Infinity, maxLayer = Infinity) {
     // Bridges: strict threshold so you can walk under them.
-    const by = querySegmentIndex(bridgeIdx, x, z, y, 0.75);
+    const by = querySegmentIndex(bridgeIdx, x, z, y, 0.75, maxLayer);
     // Ground roads: allow a modest step-up so smoothed roads are walkable.
     const gy = queryGroundHeight(groundIdx, x, z, y, 1.6);
     return by > gy ? by : gy;
