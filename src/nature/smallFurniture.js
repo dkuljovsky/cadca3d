@@ -160,6 +160,8 @@ export async function buildSmallFurniture(city, terrain) {
     atmBody: { geo: boxGeo, mat: metalMat },
     atmScreen: { geo: boxGeo, mat: screenMat, shadow: false },
     atmLight: { geo: boxGeo, mat: cardLightMat, shadow: false },
+    lampHead: { geo: boxGeo, mat: new THREE.MeshStandardMaterial({
+      color: 0xffe9b8, emissive: 0xffd98a, emissiveIntensity: 0.9, roughness: 0.4 }), shadow: false },
     ...Object.fromEntries(["stop","giveway","warning","noentry","priority","crossing","generic"].map((k) => [
       "sign_" + k,
       { geo: new THREE.PlaneGeometry(0.72, 0.72),
@@ -307,7 +309,7 @@ export async function buildSmallFurniture(city, terrain) {
       } else if (it.k === "lamp") {
         P("binBody", 0, 0, 0, { sx: 0.1, sy: 6.2, sz: 0.1, color: 0x6a7076 });
         P("finger", 0, 6.15, 0.75, { sx: 0.07, sy: 0.07, sz: 1.6, color: 0x6a7076 });
-        P("atmLight", 0, 6.05, 1.5, { sx: 0.34, sy: 0.1, sz: 0.62, color: 0xffe9b8 });
+        P("lampHead", 0, 6.05, 1.5, { sx: 0.34, sy: 0.1, sz: 0.62, color: 0xffe9b8 });
       } else if (it.k === "water_tower") {
         for (const [ox, oz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]])
           P("binBody", ox, 0, oz, { sx: 0.35, sy: 16, sz: 0.35, color: 0x8a8d90 });
