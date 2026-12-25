@@ -453,6 +453,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
   // run on to the centre line and lie on the asphalt, climbing above it). Vertex count is kept, only the end
   // vertex slides along its own segment; `off` = how far the start vertex moved (for the designed profile).
   const trimRoadEnds = (p, selfIdx, hwSelf) => {
+    const dirSelf = [0, 0]; // direction of the end being trimmed (only a continuation is exempt, see gap)
     const gap = (x, z) => {
       const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
       if (!arr) return Infinity;
@@ -463,7 +464,9 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
         // past the open end of a way there is no carriageway: a road continuing into another
         // (end to end) must not be cut back by the width of the other one
-        if ((t <= 1e-4 && s.first) || (t >= 1 - 1e-4 && s.last)) continue;
+        // (only a true continuation: the other way leaves the node in the direction we arrive from)
+        const cont = (dx * dirSelf[0] + dz * dirSelf[1]) / Math.sqrt(l2);
+        if ((t <= 1e-4 && s.first && cont > 0.3) || (t >= 1 - 1e-4 && s.last && cont < -0.3)) continue;
         t = t < 0 ? 0 : t > 1 ? 1 : t;
         const d = Math.hypot(x - (s.ax + dx * t), z - (s.az + dz * t)) - s.hw;
         if (d < best) best = d;
@@ -477,6 +480,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     for (const atEnd of [false, true]) {
       const e = atEnd ? n - 1 : 0, f = atEnd ? n - 2 : 1;
       const ex = q[e * 2], ez = q[e * 2 + 1], fx = q[f * 2], fz = q[f * 2 + 1];
+      const dl = Math.hypot(ex - fx, ez - fz) || 1;
+      dirSelf[0] = (ex - fx) / dl; dirSelf[1] = (ez - fz) / dl;
       if (gap(ex, ez) > -0.2 || gap(fx, fz) <= -0.2) continue;
       let lo = 0, hi = 1;
       for (let it = 0; it < 14; it++) {
