@@ -165,6 +165,7 @@ export function buildOsmLayers(elements) {
   const platforms = []; // public_transport/railway platforms (ground surfaces)
   const roofOnly = []; // building=roof structures (roof without walls)
   const busStationAreas = []; // amenity=bus_station ground areas
+  const marketplaces = []; // amenity=marketplace polygons
   const fences = []; // barrier=fence lines
   const powerLines = []; // overhead power lines
   const chimneys = []; // chimney ways (nodes handled in buildNodeLayers)
@@ -672,6 +673,17 @@ export function buildOsmLayers(elements) {
       if (!t.building || t.building === "no") continue;
     }
 
+    // ---- marketplaces (stall rows rendered inside)
+    if (t.amenity === "marketplace") {
+      const ring = ringFromWay(el);
+      if (ring) {
+        const simp = simplifyFlat(ring, 0.6);
+        if (simp.length >= 8 && Math.abs(ringArea(simp)) > 40)
+          marketplaces.push(simp.map((v) => Math.round(v * 10) / 10));
+      }
+      continue;
+    }
+
     // ---- parking lots (surface areas)
     if (t.amenity === "parking") {
       if (PARKING_IGNORED.test(t.parking || "")) continue;
@@ -828,5 +840,5 @@ export function buildOsmLayers(elements) {
     }
   }
 
-  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, fences, powerLines, chimneys, fountainAreas, shrineWays, skipped };
+  return { buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban, treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly, busStationAreas, marketplaces, fences, powerLines, chimneys, fountainAreas, shrineWays, skipped };
 }

@@ -1325,7 +1325,7 @@ export async function buildTrafficSignals(city, terrain) {
     greenOff: new THREE.MeshStandardMaterial({ color: 0x123a20, roughness: 0.4 }),
   };
 
-  const poleGeo = new THREE.CylinderGeometry(0.07, 0.09, 3.4, 8);
+  const poleGeo = new THREE.CylinderGeometry(0.11, 0.13, 3.4, 10);
   poleGeo.translate(0, 1.7, 0);
   const boxGeo = new THREE.BoxGeometry(0.36, 0.96, 0.3);
   const hoodGeo = new THREE.BoxGeometry(0.4, 0.05, 0.34);
@@ -1338,9 +1338,21 @@ export async function buildTrafficSignals(city, terrain) {
     // Signals mapped in the carriageway (centre of junction) belong on
     // a mast arm: pole at the roadside, head hung over the road.
     const inRoad = o.hit && o.dist < o.hw + 0.3;
-    const rp = roadsidePoint(o, it.x, it.z, 0.55);
+    // Always on the side: push out of every carriageway, not just the
+    // nearest — at a junction the first push can land in the crossing road.
+    let rp = roadsidePoint(o, it.x, it.z, 0.55);
+    for (let iter = 0; iter < 5; iter++) {
+      const oo = orient(rp.x, rp.z, { maxDist: 30, seed: idx + 3 });
+      if (!oo.hit || oo.dist >= oo.hw + 0.5) break;
+      rp = roadsidePoint(oo, rp.x, rp.z, 0.55);
+    }
     const x = rp.x, z = rp.z;
-    const y = terrain.heightAt(x, z);
+    // Highest ground in a small radius: a signal in a graded dip or
+    // beside an embankment otherwise ends up buried under the road.
+    let y = terrain.heightAt(x, z);
+    for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2], [4, 0], [-4, 0], [0, 4], [0, -4]])
+      y = Math.max(y, terrain.heightAt(x + dx, z + dz));
+    y += 0.18;
     const g = new THREE.Group();
     g.position.set(x, y, z);
     // Face approaching traffic: front is opposite the travel direction
@@ -1414,14 +1426,19 @@ export async function buildTrafficSignals(city, terrain) {
     }
 
     if (it.crossing) {
+      // pedestrian signal belongs on the pole, not up on the mast head
+      const pedGroup = new THREE.Group();
+      pedGroup.position.copy(g.position);
+      pedGroup.rotation.copy(g.rotation);
       const pbox = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.42, 0.16), boxMat);
       pbox.position.set(0.24, 1.35, 0.06);
       pbox.castShadow = true;
-      detail.add(pbox);
+      pedGroup.add(pbox);
       const pedMat = lit === "red" ? lampMats.greenOn : lampMats.redOn;
       const ped = new THREE.Mesh(new THREE.CircleGeometry(0.07, 10), pedMat);
       ped.position.set(0.24, 1.42, 0.145);
-      detail.add(ped);
+      pedGroup.add(ped);
+      tiersFor(x, z).near.add(pedGroup);
     }
 
     const tiers = tiersFor(x, z);

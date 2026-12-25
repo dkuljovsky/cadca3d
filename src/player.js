@@ -483,6 +483,13 @@ export class Player {
       this._lean += (leanTarget - this._lean) * (1 - Math.exp(-dt * 8));
     }
 
+    // World edge: never leave the terrain bounds (no texture beyond).
+    if (this.bounds) {
+      const b = this.bounds, m = 2;
+      this.pos.x = Math.max(b.x0 + m, Math.min(b.x1 - m, this.pos.x));
+      this.pos.z = Math.max(b.z0 + m, Math.min(b.z1 - m, this.pos.z));
+    }
+
     // landing dip spring (visual only)
     this._landDipV += (-90 * this._landDip - 11 * this._landDipV) * dt;
     this._landDip += this._landDipV * dt;

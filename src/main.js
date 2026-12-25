@@ -30,6 +30,7 @@ import {
   buildCemeteries,
   buildBusStops,
   buildFountains,
+  buildMarketplaces,
   buildMemorials,
   buildCrossings,
   buildShelters,
@@ -571,6 +572,30 @@ async function boot() {
   terrainMat.customProgramCacheKey = () => "cadca-terrain-blend";
   terrainMat.needsUpdate = true;
   scene.add(terrainMesh);
+  // World edge indicator: dashed orange border following the terrain,
+  // matching the minimap rectangle.
+  if (city.meta.bounds) {
+    const b = city.meta.bounds;
+    const pts = [];
+    const edge = (x0, z0, x1, z1) => {
+      const steps = 220;
+      for (let i = 0; i <= steps; i++) {
+        const x = x0 + ((x1 - x0) * i) / steps;
+        const z = z0 + ((z1 - z0) * i) / steps;
+        pts.push(new THREE.Vector3(x, terrain.heightAt(x, z) + 2.5, z));
+      }
+    };
+    edge(b.x0, b.z0, b.x1, b.z0); edge(b.x1, b.z0, b.x1, b.z1);
+    edge(b.x1, b.z1, b.x0, b.z1); edge(b.x0, b.z1, b.x0, b.z0);
+    const edgeGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    const edgeLine = new THREE.Line(
+      edgeGeo,
+      new THREE.LineDashedMaterial({ color: 0xffb454, dashSize: 26, gapSize: 18, linewidth: 2 }),
+    );
+    edgeLine.computeLineDistances();
+    edgeLine.frustumCulled = false;
+    scene.add(edgeLine);
+  }
 
   // far ground plane so the horizon is never empty in fly mode
   const farGround = new THREE.Mesh(
@@ -887,6 +912,7 @@ async function boot() {
   await addBuilt("signals", () => buildTrafficSignals(city, terrain));
   await addBuilt("bus stops", () => buildBusStops(city, terrain));
   await addBuilt("fountains", () => buildFountains(city, terrain));
+  await addBuilt("marketplaces", () => buildMarketplaces(city, terrain));
   await addBuilt("memorials", () => buildMemorials(city, terrain));
   await addBuilt("crossings", () =>
     buildCrossings(city, terrain, roads.roadAt),
@@ -1035,6 +1061,7 @@ async function boot() {
     bridgeAt: roads.bridgeAt,
     tunnelAt: roads.tunnelAt,
   });
+  player.bounds = city.meta.bounds;
   // touch joystick / buttons / drag-look (visible only on hover-less devices)
   const touchCtl = setupTouch({
     player,
@@ -1492,6 +1519,11 @@ async function boot() {
           (k.has("KeyA") || k.has("ArrowLeft") ? 1 : 0) -
           (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0),
       });
+      if (city.meta.bounds) {
+        const b = city.meta.bounds, m = 3;
+        car.position.x = Math.max(b.x0 + m, Math.min(b.x1 - m, car.position.x));
+        car.position.z = Math.max(b.z0 + m, Math.min(b.z1 - m, car.position.z));
+      }
       chaseCam.update(dt, car);
       carAudio.update(car, true);
     } else {

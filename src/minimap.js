@@ -401,6 +401,16 @@ export function createMinimap(
       ctx.stroke();
     }
 
+    // world edge indicator
+    if (city.meta.bounds) {
+      const b = city.meta.bounds;
+      ctx.strokeStyle = "#ffb454";
+      ctx.lineWidth = 2.5 / scale;
+      ctx.setLineDash([10 / scale, 7 / scale]);
+      ctx.strokeRect(b.x0, b.z0, b.x1 - b.x0, b.z1 - b.z0);
+      ctx.setLineDash([]);
+    }
+
     // ---- screen-space overlays
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = vignette;

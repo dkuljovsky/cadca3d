@@ -37,3 +37,4 @@ export { buildWaysideCrosses } from "./waysideCrosses.js";
 export { buildWaysideShrines } from "./waysideShrines.js";
 export { buildFirepits } from "./firepits.js";
 export { buildSmallFurniture } from "./smallFurniture.js";
+export { buildMarketplaces } from "./marketplace.js";

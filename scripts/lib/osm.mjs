@@ -10,7 +10,7 @@ import {
 } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 43; // bump when the parsed-extract shape changes
+const CACHE_V = 44; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",

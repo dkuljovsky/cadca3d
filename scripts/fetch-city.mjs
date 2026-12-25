@@ -51,7 +51,7 @@ async function main() {
   const {
     buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban,
     treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly,
-    busStationAreas, fences, powerLines, chimneys: chimneyWays, fountainAreas, shrineWays, skipped,
+    busStationAreas, marketplaces, fences, powerLines, chimneys: chimneyWays, fountainAreas, shrineWays, skipped,
   } = buildOsmLayers(osm.elements);
   const chimneys = [...chimneyNodes, ...chimneyWays];
   const fountains = [...fountainNodes, ...fountainAreas];
@@ -115,6 +115,22 @@ async function main() {
     : densestCluster(buildings);
   const lookAt = spawnHint.map(round1);
   const spawn = pickSpawn(roads, buildings, spawnHint);
+  const inB = (x, z) => x >= T_X0 && x <= T_X1 && z >= T_Z0 && z <= T_Z1;
+  const polyIn = (p) => {
+    for (let i = 0; i + 1 < p.length; i += 2) if (inB(p[i], p[i + 1])) return true;
+    return false;
+  };
+  const filt = (arr, getP) => arr.filter((it) => {
+    const p = getP(it);
+    return Array.isArray(p) ? polyIn(p) : inB(it.x, it.z);
+  });
+  const buildingsF = filt(buildings, (b) => b.p);
+  const roadsF = filt(roads, (r) => r.p);
+  const greensF = filt(greens, (g) => g.p);
+  const watersF = filt(waters, (w) => w.p || w);
+  const railsF = filt(rails, (r) => r.p);
+  const furnitureF = filt(furniture, () => null);
+  const treePointsF = treePoints.filter(([x, z]) => inB(x, z));
   writeCityJson(OUT_DIR, {
     meta: {
       name: CITY_NAME,
@@ -129,16 +145,16 @@ async function main() {
       greenTypes: GREEN_TYPES,
       attribution: ATTRIBUTION,
     },
-    buildings,
-    roads,
-    greens,
-    waters,
+    buildings: buildingsF,
+    roads: roadsF,
+    greens: greensF,
+    waters: watersF,
     waterLines,
-    rails,
+    rails: railsF,
     parkings,
     paved,
     urban,
-    treePoints,
+    treePoints: treePointsF,
     treeRows,
     fuelStations,
     trafficSignals,
@@ -149,6 +165,7 @@ async function main() {
     platforms,
     roofOnly,
     busStationAreas,
+    marketplaces,
     fences,
     stadiumAreas,
     runningTracks,
@@ -162,7 +179,7 @@ async function main() {
     huntingStands,
     waysideCrosses,
     waysideShrines: allShrines,
-    furniture,
+    furniture: furnitureF,
     firepits,
     cadastrals,
   });
