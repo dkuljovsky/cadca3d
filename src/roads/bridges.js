@@ -728,6 +728,35 @@ export async function bridgeDecks(items, kindOf, baseYOf, terrain, halfWOf = nul
       if (coveredBy(a, b)) lift(a, b);
       if (coveredBy(b, a)) lift(b, a);
     }
+    // Road bridges that run side by side on the same OSM level (opposite one-way ramps, say) are one
+    // structure even without a shared node: their footprints touch, so they must share a deck level.
+    {
+      const tied = new Set();
+      for (const q of pts) {
+        if (q.kind === "path" || q.kind === "rail" || anchored[q.v]) continue;
+        const cx = Math.floor(q.x / PC), cz = Math.floor(q.z / PC);
+        let best = y[q.v];
+        for (let dz = -1; dz <= 1; dz++)
+          for (let dx = -1; dx <= 1; dx++)
+            for (const o of pGrid.get(cx + dx + "," + (cz + dz)) || []) {
+              if (o.w === q.w || o.kind === "path" || o.kind === "rail" || o.layer !== q.layer) continue;
+              if (Math.abs(o.tx * q.tx + o.tz * q.tz) < 0.9) continue;
+              if (Math.hypot(o.x - q.x, o.z - q.z) > halfW(q.w) + halfW(o.w) + 1) continue;
+              if (y[o.v] > best) best = y[o.v];
+              tied.add(q.w);
+            }
+        y[q.v] = best;
+      }
+      // smooth the raised ways along their length so the lift has no steps
+      for (const i of tied) {
+        const ids = varOf[i];
+        for (let pass = 0; pass < 8; pass++) {
+          const orig = Array.from(ids, (v) => y[v]);
+          for (let k = 1; k < ids.length - 1; k++)
+            if (!anchored[ids[k]] && orig[k] >= y0[ids[k]]) y[ids[k]] = Math.max(y0[ids[k]], (orig[k - 1] + orig[k] * 2 + orig[k + 1]) / 4);
+        }
+      }
+    }
     for (const q of pts) {
       if (q.kind !== "path" || anchored[q.v]) continue;
       let best = y[q.v], tied = false;
