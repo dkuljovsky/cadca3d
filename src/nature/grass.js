@@ -26,10 +26,10 @@ import { createTimeSlicer } from "../coop.js";
 const CELL = 32;
 const HALF_DIAG = Math.SQRT2 * CELL * 0.5;
 const SAMPLE = 1.0; // classification lattice spacing in metres (CELL / SAMPLE cells per chunk)
-const BASE_DENSITY = 3.4; // tufts per m² at peak density (carpet: short + dense)
+const BASE_DENSITY = 2.2; // tufts per m² at peak density (carpet: short + dense)
 const MAX_CHUNKS = 110; // cached chunk cap; farthest hidden chunks are disposed first
 
-const FULL = { fadeStart: 18, fadeEnd: 58, density: 1.0 };
+const FULL = { fadeStart: 14, fadeEnd: 44, density: 1.0 };
 const LOW = { fadeStart: 10, fadeEnd: 36, density: 0.45 };
 
 // OSM green polygons that sit on grass (the overlay types drawn by greens.js)
@@ -496,7 +496,7 @@ export async function buildGrass(city, terrain, opts = {}) {
         // Carpet: much shorter, wider tufts that overlap into a mat
         // instead of standing up as separate clumps.
         const height = (0.16 + rng() * 0.14) * info.height;
-        const width = 0.62 + rng() * 0.34;
+        const width = 0.52 + rng() * 0.26;
         dummy.position.set(x, y, z);
         dummy.scale.set(width, height, width);
         dummy.updateMatrix();

@@ -707,19 +707,9 @@ async function boot() {
     lodUpdaters.push(greens);
   }
   __mark("greens");
-  setLoading(71, "rastiem trávu");
-  await pauseFrame();
-  const grass = await buildGrass(city, terrain, {
-    lcm,
-    anisotropy: maxAniso,
-    low: LOW || settings.quality === "low",
-    tunnelCutout: roads.tunnels?.isTerrainCut || null,
-    onProgress: (f) => setLoading(71 + f * 3, "rastiem trávu"),
-  });
-  if (grass) {
-    scene.add(grass);
-    lodUpdaters.push(grass);
-  }
+  // Grass tufts removed: alpha overdraw cost more frame time than the
+  // carpet was worth. buildGrass stays in nature/grass.js if revisited.
+  const grass = null;
   __mark("grass");
   const grandstands = buildGrandstands(city, terrain);
   if (grandstands) {
@@ -1368,6 +1358,16 @@ async function boot() {
     else if (!low) growCanopy(); // built in the background, added when ready
     trees?.userData.setLoadRadius?.(q.trees);
     grass?.userData.setQuality?.(low);
+    // Tree shadows are a full-quality extra: off in low-perf mode.
+    if (trees) trees.userData.shadows = !low;
+    for (const root of [trees, osmTrees]) {
+      root?.traverse?.((o) => {
+        if (o.isInstancedMesh && /crowns|trunks/.test(o.name || "")) {
+          o.userData.castFull ??= o.castShadow;
+          o.castShadow = low ? false : o.userData.castFull;
+        }
+      });
+    }
     car.setLowQuality(low);
     // the post chain is created lazily: it may never have existed in ?low=1
     if (!low && !postfx) {

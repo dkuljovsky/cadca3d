@@ -262,11 +262,6 @@ function makeImpostorMat(v, detail) {
       .replace(
         "#include <defaultnormal_vertex>",
         `#include <defaultnormal_vertex>
-         // View-space plane normal (for the edge-on fade) and a shared up
-         // normal for shading, so both crossed planes light identically and
-         // no seam shows where they intersect. transformedNormal already
-         // includes the per-instance rotation - objectNormal does not, which
-         // made the edge-on test discard the wrong planes on every tree.
          vTreePlaneN = normalize(transformedNormal);
          vTreeShadeN = normalize(normalMatrix * vec3(0.0, 1.0, 0.0));`,
       );
@@ -276,21 +271,20 @@ function makeImpostorMat(v, detail) {
         "#include <worldpos_vertex>\nvTreeDist = distance(cameraPosition, worldPosition.xyz);",
       );
     }
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <common>",
-      "#include <common>\nvarying vec3 vTreePlaneN;\nvarying vec3 vTreeShadeN;" +
-        (detail ? "\nvarying float vTreeDist;" : ""),
-    );
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <normal_fragment_maps>",
-      `#include <normal_fragment_maps>
-       // Hide crossed planes seen almost edge-on: they would only draw a thin
-       // vertical sliver across the crown. The other planes cover the tree.
-       float treePlaneNdv = abs(dot(normalize(vTreePlaneN), normalize(vViewPosition)));
-       if (treePlaneNdv < ${detail ? "0.32" : "0.45"}) discard;
-       normal = normalize(vTreeShadeN);
-       ${detail ? "if (vTreeDist > 100.0) discard;" : ""}`,
-    );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vTreePlaneN;\nvarying vec3 vTreeShadeN;" +
+          (detail ? "\nvarying float vTreeDist;" : ""),
+      )
+      .replace(
+        "#include <normal_fragment_maps>",
+        `#include <normal_fragment_maps>
+         float treePlaneNdv = abs(dot(normalize(vTreePlaneN), normalize(vViewPosition)));
+         if (treePlaneNdv < ${detail ? "0.32" : "0.45"}) discard;
+         normal = normalize(vTreeShadeN);
+         ${detail ? "if (vTreeDist > 100.0) discard;" : ""}`,
+      );
   };
   mat.customProgramCacheKey = () =>
     detail ? "tree-impostor-hi" : "tree-impostor-lo";
@@ -373,7 +367,7 @@ function addImpostorKind(group, prefix, kind, arr, variants) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       m.computeBoundingSphere();
-      m.castShadow = false;
+      m.castShadow = m === foliageHi; // near tier casts, far impostor doesn't
       m.receiveShadow = false; // billboard crowns barely show shadows; skip the per-fragment shadow taps
       m.frustumCulled = true;
     }
@@ -443,7 +437,7 @@ function makeFoliageMat(kind, detail, leafTex) {
         shader.fragmentShader = shader.fragmentShader.replace(
           "#include <alphatest_fragment>",
           `#include <alphatest_fragment>
-             if (vTreeDist > 100.0) discard;`,
+             if (vTreeDist > 145.0) discard;`,
         );
       } else {
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -664,7 +658,9 @@ export function buildTrees(city, terrain, opts = {}) {
         if (!arr) continue;
         for (let i = 0; i < arr.length; i++) {
           const s = shapes[arr[i]];
-          const aside = 1.2;
+          // Safe radius around buildings: no trunk within 4 m of a wall,
+          // so crowns don't swallow facades.
+          const aside = 4.0;
           if (
             x < s.minX - aside ||
             x > s.maxX + aside ||
@@ -672,12 +668,17 @@ export function buildTrees(city, terrain, opts = {}) {
             z > s.maxZ + aside
           )
             continue;
+          const diag = aside * 0.7071;
           if (
             insideBuildingFootprint(x, z, s) ||
             insideBuildingFootprint(x + aside, z, s) ||
             insideBuildingFootprint(x - aside, z, s) ||
             insideBuildingFootprint(x, z + aside, s) ||
-            insideBuildingFootprint(x, z - aside, s)
+            insideBuildingFootprint(x, z - aside, s) ||
+            insideBuildingFootprint(x + diag, z + diag, s) ||
+            insideBuildingFootprint(x - diag, z + diag, s) ||
+            insideBuildingFootprint(x + diag, z - diag, s) ||
+            insideBuildingFootprint(x - diag, z - diag, s)
           )
             return true;
         }
@@ -692,13 +693,13 @@ export function buildTrees(city, terrain, opts = {}) {
   const NON_FOREST_TREE_DENSITY = 10; // trees/ha for land-cover trees outside contiguous forest
   const densityFor = (k) =>
     k === 1
-      ? 110
+      ? 68
       : k === 0
-        ? 120
+        ? 72
         : k === 3
           ? 2.5
           : k === 5
-            ? 34
+            ? 22
             : k === 6
               ? 4
               : k === 7
@@ -778,6 +779,7 @@ export function buildTrees(city, terrain, opts = {}) {
     const seed = ((cx * 73856093) ^ (cz * 19349663) ^ 0x9e3779b9) >>> 0;
     const rng = mulberry32(seed || 1);
     const lists = { spruce: [], pine: [], deciduous: [], bush: [] };
+    const placed = new Map(); // 5 m cells -> accepted points, for min spacing
     const x0 = cx * TREE_CHUNK,
       z0 = cz * TREE_CHUNK;
     const tries = Math.round(
@@ -906,6 +908,24 @@ export function buildTrees(city, terrain, opts = {}) {
           kind === "deciduous" ? 0.8 + rng() * 0.2 : 0.98 + rng() * 0.18;
       }
       if (tunnelExclusion?.(x, z, 6.0)) continue;
+      // Minimum spacing: pure random scatter clumps several trees into
+      // the same square metre. Bushes may sit closer than trees.
+      const minD = scrubBush ? 2.2 : 5.0;
+      const gx = Math.floor(x / 5), gz = Math.floor(z / 5);
+      let tooClose = false;
+      for (let dz = -1; dz <= 1 && !tooClose; dz++)
+        for (let dx = -1; dx <= 1 && !tooClose; dx++) {
+          const cellPts = placed.get((gx + dx) + "," + (gz + dz));
+          if (!cellPts) continue;
+          for (const q of cellPts) {
+            const ddx = q.x - x, ddz = q.z - z;
+            if (ddx * ddx + ddz * ddz < minD * minD) { tooClose = true; break; }
+          }
+        }
+      if (tooClose) continue;
+      const pk = gx + "," + gz;
+      if (!placed.has(pk)) placed.set(pk, []);
+      placed.get(pk).push({ x, z });
       lists[scrubBush ? "bush" : kind].push({
         x,
         y: terrain.heightAt(x, z),
@@ -1017,7 +1037,18 @@ export function buildTrees(city, terrain, opts = {}) {
         lo.instanceMatrix.needsUpdate = true;
         if (lo.instanceColor) lo.instanceColor.needsUpdate = true;
         lo.computeBoundingSphere();
-        lo.castShadow = false;
+        lo.castShadow = true;
+        // Coarse alpha cutoff in the shadow pass: cheaper depth and
+        // stabler silhouettes than the beauty material's fringe.
+        if (batch.variant) {
+          const v = batch.variant;
+          v.depthMat ??= new THREE.MeshDepthMaterial({
+            depthPacking: THREE.RGBADepthPacking,
+            map: v.texture,
+            alphaTest: 0.65,
+          });
+          lo.customDepthMaterial = v.depthMat;
+        }
         lo.receiveShadow = false;
         lo.frustumCulled = true;
         group.add(lo);
@@ -1100,6 +1131,7 @@ export function buildTrees(city, terrain, opts = {}) {
         const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - l.radius;
         if (l.hi) l.hi.visible = d < (l.hi.visible ? 140 : 100);
         l.lo.visible = l.hi ? true : d < ringRadius;
+        l.lo.castShadow = d < 70 && group.userData.shadows !== false;
       }
     }
     group.userData.count = loadedTrees;
@@ -1314,7 +1346,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
             )
             .replace(
               "#include <alphatest_fragment>",
-              "#include <alphatest_fragment>\nif (vTreeDist > 100.0) discard;",
+              "#include <alphatest_fragment>\nif (vTreeDist > 145.0) discard;",
             );
         };
       }
@@ -1341,7 +1373,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
         )
         .replace(
           "#include <dithering_fragment>",
-          "#include <dithering_fragment>\nif (vTreeDist > 100.0) discard;",
+          "#include <dithering_fragment>\nif (vTreeDist > 145.0) discard;",
         );
     };
 
@@ -1387,7 +1419,7 @@ export function buildPointTrees(city, terrain, opts = {}) {
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
       m.computeBoundingSphere();
-      m.castShadow = false;
+      m.castShadow = m !== foliageLo;
       m.receiveShadow = false;
       m.frustumCulled = true;
     }
