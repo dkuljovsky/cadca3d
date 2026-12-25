@@ -818,6 +818,24 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         }
         pp.push(raw[raw.length - 2], raw[raw.length - 1]);
         pa.push(cum);
+        // a way pushed out of the carriageway no longer has r.p's arc lengths:
+        // project every vertex back onto r.p so the design profile is sampled where it was solved
+        if (dprof && walkPath !== r.p) {
+          const op = r.p, sa = [0];
+          for (let i = 0; i < op.length - 2; i += 2)
+            sa.push(sa[sa.length - 1] + Math.hypot(op[i + 2] - op[i], op[i + 3] - op[i + 1]));
+          for (let j = 0; j < pa.length; j++) {
+            const px = pp[j * 2], pz = pp[j * 2 + 1];
+            let best = Infinity, ba = pa[j];
+            for (let i = 0; i < op.length - 2; i += 2) {
+              const dx = op[i + 2] - op[i], dz = op[i + 3] - op[i + 1], l2 = dx * dx + dz * dz;
+              const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - op[i]) * dx + (pz - op[i + 1]) * dz) / l2)) : 0;
+              const d = Math.hypot(px - op[i] - t * dx, pz - op[i + 1] - t * dz);
+              if (d < best) { best = d; ba = sa[i / 2] + t * Math.sqrt(l2); }
+            }
+            pa[j] = ba;
+          }
+        }
         let run = [], runArcs = [];
         const flush = () => { if (run.length >= 4) drawGround(run, null, 0, dprof && !lvl ? Float32Array.from(runArcs) : null); run = []; runArcs = []; };
         for (let i = 0; i < pp.length; i += 2) {
