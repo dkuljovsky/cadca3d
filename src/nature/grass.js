@@ -102,7 +102,10 @@ function makeGrassMaterial(texture, uniforms) {
         "#include <common>",
         `#include <common>
          uniform float uFadeStart;
-         uniform float uFadeEnd;`,
+         uniform float uFadeEnd;
+         uniform float uTime;
+         varying float vGrassGust;
+         varying float vGrassDry;`,
       )
       .replace(
         "#include <begin_vertex>",
@@ -119,17 +122,45 @@ function makeGrassMaterial(texture, uniforms) {
            float grassLen = length(grassToCam);
            grassToCam = grassLen > 0.001 ? grassToCam / grassLen : vec2(0.0, -1.0);
            transformed.xz = vec2(grassToCam.y, -grassToCam.x) * position.x;
+           // Slowroads-style wind: gust bands travel across the field,
+           // bending tuft tops and lightening them at the crest.
+           vec2 windDir = normalize(vec2(0.8, 0.35));
+           float gustPhase = dot(grassOrigin.xz, windDir) * 0.055 - uTime * 1.15;
+           float gust = sin(gustPhase) * 0.5 + sin(gustPhase * 0.37 + 1.7) * 0.5;
+           float sway = (0.35 + 0.65 * smoothstep(-0.6, 1.0, gust));
+           float bendAmt = position.y * position.y * 0.16 * sway
+             * (0.75 + 0.5 * grassGrain);
+           transformed.xz += windDir * bendAmt;
+           transformed.y -= bendAmt * bendAmt * 0.6;
+           vGrassGust = smoothstep(0.1, 1.0, gust) * position.y;
+           // Static dry patchiness, low frequency in world space.
+           vGrassDry = smoothstep(0.25, 0.85,
+             sin(grassOrigin.x * 0.021 + sin(grassOrigin.z * 0.017) * 2.1)
+             * sin(grassOrigin.z * 0.019 + sin(grassOrigin.x * 0.013) * 1.7)
+             * 0.5 + 0.5);
            transformed *= grassKeep;
          #endif`,
       );
     // Our normals are authored straight up; stop DoubleSide from flipping
     // them on back faces (which made half the crossed cards render dark).
-    shader.fragmentShader = shader.fragmentShader.replace(
-      "#include <normal_fragment_begin>",
-      "#include <normal_fragment_begin>\n\tnormal = normalize( vNormal );",
-    );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying float vGrassGust;\nvarying float vGrassDry;",
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+         diffuseColor.rgb = mix(diffuseColor.rgb,
+           diffuseColor.rgb * vec3(1.18, 1.08, 0.72), vGrassDry * 0.45);
+         diffuseColor.rgb *= 1.0 + vGrassGust * 0.22;`,
+      )
+      .replace(
+        "#include <normal_fragment_begin>",
+        "#include <normal_fragment_begin>\n\tnormal = normalize( vNormal );",
+      );
   };
-  mat.customProgramCacheKey = () => "cadca-grass-tuft-v5";
+  mat.customProgramCacheKey = () => "cadca-grass-tuft-v6";
   return mat;
 }
 
@@ -339,6 +370,7 @@ export async function buildGrass(city, terrain, opts = {}) {
   const uniforms = {
     uFadeStart: { value: quality.fadeStart },
     uFadeEnd: { value: quality.fadeEnd },
+    uTime: { value: 0 },
   };
   let density = quality.density;
   const material = makeGrassMaterial(tuftTex, uniforms);
@@ -491,6 +523,7 @@ export async function buildGrass(city, terrain, opts = {}) {
   };
 
   const update = (camPos) => {
+    uniforms.uTime.value = performance.now() / 1000;
     if (!group.visible || !camPos) return;
     const px = camPos.x;
     const pz = camPos.z;
