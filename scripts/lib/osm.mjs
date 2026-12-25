@@ -4,10 +4,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import parseOSM from "osm-pbf-parser";
-import { BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR, log } from "./config.mjs";
+import {
+  BBOX, CACHE_DIR, PBF_FILE, PBF_URL, SCRIPTS_DIR,
+  T_X0, T_X1, T_Z0, T_Z1, project, log,
+} from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 42; // bump when the parsed-extract shape changes
+const CACHE_V = 43; // bump when the parsed-extract shape changes
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -105,6 +108,163 @@ function wantsWay(t) {
   if (t.power === "line" || t.power === "minor_line" || t.power === "cable") return true;
   if (t.man_made === "chimney") return true;
   return false;
+}
+
+// Streams the PBF through the parser and calls onItems for each decoded batch.
+function streamPbf(onItems) {
+  return new Promise((resolve, reject) => {
+    const stream = fs.createReadStream(PBF_FILE).pipe(parseOSM());
+    stream.on("data", onItems);
+    stream.on("end", resolve);
+    stream.on("error", reject);
+  });
+}
+
+// Joins open way node-ref runs into closed rings by matching endpoints.
+function stitchClosedRings(parts) {
+  const rings = [];
+  const remaining = parts.map((p) => p.slice());
+  while (remaining.length) {
+    let ring = remaining.shift();
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const head = ring[0],
+        tail = ring[ring.length - 1];
+      if (head === tail) break;
+      for (let i = 0; i < remaining.length; i++) {
+        const p = remaining[i];
+        const pHead = p[0],
+          pTail = p[p.length - 1];
+        if (pHead === tail) {
+          ring = ring.concat(p.slice(1));
+          remaining.splice(i, 1);
+          changed = true;
+          break;
+        }
+        if (pTail === tail) {
+          ring = ring.concat(p.slice(0, -1).reverse());
+          remaining.splice(i, 1);
+          changed = true;
+          break;
+        }
+        if (pTail === head) {
+          ring = p.slice(0, -1).concat(ring);
+          remaining.splice(i, 1);
+          changed = true;
+          break;
+        }
+        if (pHead === head) {
+          ring = p.slice(1).reverse().concat(ring);
+          remaining.splice(i, 1);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (ring.length >= 4 && ring[0] === ring[ring.length - 1])
+      rings.push(ring);
+  }
+  return rings;
+}
+
+// Cadastral community boundaries (boundary=cadastral relations) are not
+// emitted as renderable OSM elements: relations come after ways in the PBF,
+// so their member ways/nodes need dedicated passes. Only rings that touch
+// the terrain extent are kept, projected and rounded like other layers.
+async function parseCadastralRings() {
+  const relations = [];
+  await streamPbf((items) => {
+    for (const it of items) {
+      if (it.type !== "relation") continue;
+      const t = it.tags || {};
+      if (
+        t.boundary === "cadastral" ||
+        t.border_type === "cadastral_community"
+      ) {
+        relations.push({ id: it.id, tags: t, members: it.members || [] });
+      }
+    }
+  });
+  if (!relations.length) return [];
+
+  const memberWayIds = new Set();
+  for (const rel of relations)
+    for (const m of rel.members)
+      if (m.type === "way") memberWayIds.add(m.ref ?? m.id);
+  const wayRefs = new Map();
+  await streamPbf((items) => {
+    for (const it of items) {
+      if (it.type === "way" && memberWayIds.has(it.id))
+        wayRefs.set(it.id, it.refs);
+    }
+  });
+
+  const nodeIds = new Set();
+  for (const refs of wayRefs.values())
+    for (const ref of refs) nodeIds.add(ref);
+  const nodeCoords = new Map();
+  await streamPbf((items) => {
+    for (const it of items) {
+      if (it.type === "node" && nodeIds.has(it.id))
+        nodeCoords.set(it.id, [it.lat, it.lon]);
+    }
+  });
+
+  const projectRing = (ring) => {
+    const flat = [];
+    for (const id of ring) {
+      const c = nodeCoords.get(id);
+      if (!c) return null;
+      const [x, z] = project(c[0], c[1]);
+      flat.push(Math.round(x * 10) / 10, Math.round(z * 10) / 10);
+    }
+    return flat;
+  };
+  const ringBBox = (flat) => {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < flat.length; i += 2) {
+      const x = flat[i], z = flat[i + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return [minX, minZ, maxX, maxZ];
+  };
+
+  const out = [];
+  for (const rel of relations) {
+    const outerParts = [],
+      innerParts = [];
+    for (const m of rel.members) {
+      if (m.type !== "way") continue;
+      const refs = wayRefs.get(m.ref ?? m.id);
+      if (!refs || refs.length < 2) continue;
+      (m.role === "inner" ? innerParts : outerParts).push(refs);
+    }
+    const outerRings = stitchClosedRings(outerParts);
+    const innerFlats = stitchClosedRings(innerParts)
+      .map(projectRing)
+      .filter((f) => f && f.length >= 8);
+    for (const ring of outerRings) {
+      const p = projectRing(ring);
+      if (!p || p.length < 8) continue;
+      const b = ringBBox(p);
+      if (b[2] < T_X0 || b[0] > T_X1 || b[3] < T_Z0 || b[1] > T_Z1)
+        continue;
+      const rec = {
+        id: rel.id,
+        n: rel.tags.name || rel.tags["name:sk"] || "",
+        p,
+        b: b.map((v) => Math.round(v * 10) / 10),
+      };
+      const holes = innerFlats.filter((h) => pointInPolyFlat(h[0], h[1], p));
+      if (holes.length) rec.holes = holes;
+      out.push(rec);
+    }
+  }
+  return out;
 }
 
 async function ensurePbf() {
@@ -631,18 +791,19 @@ export async function fetchOsm() {
       cached.elements.length > 100
     ) {
       log(
-        `using cached parsed extract (${cached.elements.length} ways, ${(cached.treeNodes || []).length} tree nodes)`,
+        `using cached parsed extract (${cached.elements.length} ways, ${(cached.cadastrals || []).length} cadastral areas, ${(cached.treeNodes || []).length} tree nodes)`,
       );
       return cached;
     }
     log("parsed extract is outdated (cache version) — re-reading PBF");
   }
   const json = await parsePbf();
+  json.cadastrals = await parseCadastralRings();
   json.v = CACHE_V;
   fs.mkdirSync(CACHE_DIR, { recursive: true });
   fs.writeFileSync(cacheFile, JSON.stringify(json));
   log(
-    `parsed & cached extract (${json.elements.length} ways, ${(json.treeNodes || []).length} tree nodes)`,
+    `parsed & cached extract (${json.elements.length} ways, ${json.cadastrals.length} cadastral areas, ${(json.treeNodes || []).length} tree nodes)`,
   );
   return json;
 }

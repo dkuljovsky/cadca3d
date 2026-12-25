@@ -17,6 +17,7 @@ import { levelLots } from "./nature/lots.js";
 import { fillRoadBanks } from "./roads/banks.js";
 import {
   buildGreens,
+  buildGrass,
   buildWater,
   buildSurfaces,
   buildTrees,
@@ -53,6 +54,7 @@ import { buildObservationTowers } from "./nature/observationTowers.js";
 import { Player } from "./player.js";
 import { Car, ChaseCamera, CarAudio } from "./car.js";
 import { createMinimap } from "./minimap.js";
+import { createCadastralLocator } from "./cadastral.js";
 import {
   makePavementTexture,
   makeFarmlandTexture,
@@ -611,31 +613,8 @@ async function boot() {
   // Cut out terrain mesh inside tunnel corridors so portals & bores are never blocked by ground.
   // Sample the same smoothed floor profile as the tunnel mesh/query (coarsely enough to fit the
   // 256-segment shader buffer), so a dipping/curving floor never leaves terrain poking through it.
-  if (roads.tunnels?.records?.length) {
-    let segs = [];
-    let stride = 3; // rec.samples are ~3 m apart -> ~9 m cutout segments
-    for (;;) {
-      segs = [];
-      for (const rec of roads.tunnels.records) {
-        const sm = rec.samples;
-        for (let i = 0; i < sm.length - 1; i += stride) {
-          const a = sm[i],
-            b = sm[Math.min(sm.length - 1, i + stride)];
-          segs.push({
-            ax: a.x,
-            az: a.z,
-            yA: a.y,
-            bx: b.x,
-            bz: b.z,
-            yB: b.y,
-            halfW: rec.halfW,
-            ceil: rec.clearance,
-          });
-        }
-      }
-      if (segs.length <= 256) break;
-      stride++;
-    }
+  if (roads.tunnels?.cutoutSegments?.length) {
+    const segs = roads.tunnels.cutoutSegments;
     const maxSegs = Math.min(segs.length, 256);
     const data = new Float32Array(maxSegs * 8);
     for (let i = 0; i < maxSegs; i++) {
@@ -728,6 +707,20 @@ async function boot() {
     lodUpdaters.push(greens);
   }
   __mark("greens");
+  setLoading(71, "rastiem trávu");
+  await pauseFrame();
+  const grass = await buildGrass(city, terrain, {
+    lcm,
+    anisotropy: maxAniso,
+    low: LOW || settings.quality === "low",
+    tunnelCutout: roads.tunnels?.isTerrainCut || null,
+    onProgress: (f) => setLoading(71 + f * 3, "rastiem trávu"),
+  });
+  if (grass) {
+    scene.add(grass);
+    lodUpdaters.push(grass);
+  }
+  __mark("grass");
   const grandstands = buildGrandstands(city, terrain);
   if (grandstands) {
     scene.add(grandstands);
@@ -1226,6 +1219,32 @@ async function boot() {
   const overlay = $("#overlay");
   const hud = $("#hud");
   const mmWrap = $("#minimap-wrap");
+  const intertitle = $("#intertitle");
+  const intertitleName = $("#intertitle-name");
+
+  // Cadastral crossing: quiet on the initial territory, then briefly title the
+  // newly entered territory whenever a boundary=cadastral polygon changes.
+  let intertitleTimer = null;
+  function showIntertitle(name) {
+    if (!intertitle || !intertitleName || !name) return;
+    intertitleName.textContent = name;
+    intertitle.classList.add("show");
+    clearTimeout(intertitleTimer);
+    intertitleTimer = setTimeout(
+      () => intertitle.classList.remove("show"),
+      3200,
+    );
+  }
+  const cadastralAt = createCadastralLocator(city.cadastrals);
+  let currentCadastral = cadastralAt(player.pos.x, player.pos.z);
+  function updateCadastral() {
+    const focus = driveMode ? car.position : player.pos;
+    const next = cadastralAt(focus.x, focus.z);
+    if (next === currentCadastral) return;
+    currentCadastral = next;
+    if (next?.name && !paused && uiState === "playing")
+      showIntertitle(next.name);
+  }
 
   function showPlaying() {
     setUiState("playing");
@@ -1348,6 +1367,7 @@ async function boot() {
     if (forestCanopy) forestCanopy.visible = !low;
     else if (!low) growCanopy(); // built in the background, added when ready
     trees?.userData.setLoadRadius?.(q.trees);
+    grass?.userData.setQuality?.(low);
     car.setLowQuality(low);
     // the post chain is created lazily: it may never have existed in ?low=1
     if (!low && !postfx) {
@@ -1445,6 +1465,7 @@ async function boot() {
         () =>
           `trees ${(trees?.userData.count ?? 0).toLocaleString("en")} / ${trees?.userData.chunks ?? 0} chunks` +
           `\nbuildings near/far/hidden ${buildingNearCount}/${buildingFarCount}/${buildingHiddenCount}` +
+          `\ngrass ${grass?.userData.visibleChunks ?? 0}/${grass?.userData.builtChunks ?? 0} visible/cached chunks, ${(grass?.userData.visibleInstances ?? 0).toLocaleString("en")} tufts` +
           `\nterrain chunks ${terrainMesh.userData.chunkCount} · ${(terrainMesh.userData.triangleCount / 1e6).toFixed(2)}M tris`,
       )
     : null;
@@ -1473,6 +1494,7 @@ async function boot() {
       player.update(dt);
       car.fadeSkidMarks(dt);
     }
+    if (!paused) updateCadastral();
 
     // adaptive pixel ratio (paused while the manual quality toggle owns
     // the pixel ratio)
@@ -1601,8 +1623,11 @@ async function boot() {
     car,
     trees,
     treeImpostors,
+    grass,
     surfaces,
     postfx,
+    cadastralAt,
+    currentCadastral: () => currentCadastral,
     viewUrl,
   };
   const treeCount = trees ? trees.userData.count : 0;

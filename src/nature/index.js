@@ -1,6 +1,7 @@
 // Barrel for the nature feature builders. main.js imports everything from here.
 
 export { buildGreens } from "./greens.js";
+export { buildGrass } from "./grass.js";
 export { buildWater } from "./water.js";
 export { buildSurfaces } from "./surfaces.js";
 export { buildLandmarkGrounds } from "./landmarks.js";

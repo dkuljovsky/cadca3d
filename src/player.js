@@ -14,11 +14,12 @@ const LOOK_SENS = 0.0022;
 const PITCH_LIMIT = Math.PI / 2 - 0.02;
 // Pointer lock can deliver bogus giant movementX/Y spikes (cursor warp on lock
 // acquisition, browser edge jitter, tab-switch / focus artifacts) that snap the
-// view to a random direction. Drop events right after lock and reject
-// implausible single-event deltas. Normal mouse input arrives as many small
-// events; a real single-event jump this large is a spike, not intent.
+// view to a random direction. Drop events right after lock/focus changes and
+// reject absurd single-event deltas. Keep the cap far above a fast flick: a
+// quick turn coalesced into one frame can easily exceed 100 px, and dropping
+// those events made fast turns stutter.
 const LOCK_SETTLE_MS = 250;
-const MAX_LOOK_STEP = 100;
+const MAX_LOOK_STEP = 2000;
 
 export class Player {
   constructor({ camera, dom, terrain, collision, spawn, lookAt, bridgeAt = null, tunnelAt = null }) {
@@ -86,6 +87,7 @@ export class Player {
     };
     this._onKeyUp = (e) => this.keys.delete(e.code);
     this._onBlur = () => { this.keys.clear(); this.dragging = false; };
+    this._onFocus = () => { this._lockedAt = performance.now(); };
     this._onMouseMove = (e) => {
       const active = this.locked || (this.fallbackActive && this.dragging);
       if (!active) return;
@@ -94,10 +96,10 @@ export class Player {
       if (this.locked) {
         // ignore the cursor-warp events that arrive right as the lock engages
         if (performance.now() - this._lockedAt < LOCK_SETTLE_MS) return;
-        if (Math.abs(dx) > MAX_LOOK_STEP || Math.abs(dy) > MAX_LOOK_STEP) return;
       }
-      // in drag fallback the pointer stays visible, so giant jumps are bogus too
-      if (!this.locked && (Math.abs(dx) > MAX_LOOK_STEP || Math.abs(dy) > MAX_LOOK_STEP)) return;
+      // Reject only genuinely absurd single-event jumps (a real quick flick is
+      // a few hundred px per coalesced frame, not thousands).
+      if (Math.abs(dx) > MAX_LOOK_STEP || Math.abs(dy) > MAX_LOOK_STEP) return;
       this.look(dx, dy);
     };
     this._onMouseDown = (e) => {
@@ -128,6 +130,7 @@ export class Player {
     document.addEventListener("keydown", this._onKeyDown);
     document.addEventListener("keyup", this._onKeyUp);
     window.addEventListener("blur", this._onBlur);
+    window.addEventListener("focus", this._onFocus);
     document.addEventListener("mousemove", this._onMouseMove);
     this.dom.addEventListener("mousedown", this._onMouseDown);
     document.addEventListener("mouseup", this._onMouseUp);

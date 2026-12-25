@@ -193,6 +193,52 @@ kbd {
   }
 }
 
+/* ---------- cadastral crossing intertitle ---------- */
+#intertitle {
+  position: fixed;
+  left: 50%;
+  top: 26%;
+  width: min(92vw, 900px);
+  transform: translate(-50%, -50%) translateY(12px);
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  transition:
+    opacity 0.5s ease,
+    transform 0.5s ease;
+  z-index: 19;
+  text-shadow:
+    0 2px 24px rgba(0, 0, 0, 0.7),
+    0 1px 3px rgba(0, 0, 0, 0.85);
+
+  &.show {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+
+  .intertitle-kicker {
+    font:
+      700 11px/1 ui-monospace,
+      SFMono-Regular,
+      Menlo,
+      Consolas,
+      monospace;
+    letter-spacing: 0.34em;
+    text-transform: uppercase;
+    color: rgba(242, 242, 242, 0.8);
+    margin-bottom: 12px;
+  }
+
+  .intertitle-name {
+    font-size: clamp(34px, 5.6vw, 64px);
+    line-height: 1.02;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+  }
+}
+
 footer.author {
   margin-top: 16px;
   text-align: center;
@@ -801,7 +847,8 @@ body.ui-hidden {
   #hud,
   #minimap-wrap,
   #crosshair,
-  #toast {
+  #toast,
+  #intertitle {
     display: none !important;
   }
 }

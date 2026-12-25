@@ -56,6 +56,7 @@ async function main() {
   const chimneys = [...chimneyNodes, ...chimneyWays];
   const fountains = [...fountainNodes, ...fountainAreas];
   const allShrines = [...waysideShrines, ...shrineWays];
+  const cadastrals = osm.cadastrals || [];
 
   const bridgeWays =
     roads.filter((r) => r.b > 0).length + rails.filter((r) => r.b > 0).length;
@@ -163,11 +164,12 @@ async function main() {
     waysideShrines: allShrines,
     furniture,
     firepits,
+    cadastrals,
   });
   log(
     `city.json: ${buildings.length} buildings, ${roads.length} roads, ${rails.length} rails, ` +
     `${greens.length} greens, ${waters.length}+${waterLines.length} water, ${parkings.length} parkings, ` +
-    `${treePoints.length} tree points, ${fences.length} fences; spawn ${spawn.join(", ")}`,
+    `${treePoints.length} tree points, ${fences.length} fences, ${cadastrals.length} cadastral areas; spawn ${spawn.join(", ")}`,
   );
 
   await writeChm(grid, { x0, z0, stepX, stepZ });

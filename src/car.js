@@ -1375,7 +1375,14 @@ export class Car {
 
     const n = Math.max(1, Math.ceil(dt * 100));
     const h = dt / n;
-    const ctl = { thr: this.throttle, reverse, brake: this.brakeLevel, hand };
+    const ctl = {
+      thr: this.throttle,
+      thrPedal: reverse ? 0 : clamp(thr, 0, 1),
+      reverse,
+      brake: this.brakeLevel,
+      brakePedal: brake,
+      hand,
+    };
     for (let i = 0; i < n; i++) this.step(h, ctl);
 
     this.applyTransform(dt);
@@ -1412,8 +1419,17 @@ export class Car {
       else if (this.shiftTimer <= 0) {
         const ratios = this.gearRatios;
         const rpmNow = wheelRpm * ratios[this.gear];
-        if (this.gear < ratios.length - 1 && (rpmNow > (c.thr > 0.6 ? 6000 : 3900))) { this.gear++; this.shiftTimer = 0.42; }
-        else if (this.gear > 0 && (rpmNow < 1800 || (c.thr > 0.85 && wheelRpm * ratios[this.gear - 1] < 5600 && rpmNow < 3000))) { this.gear--; this.shiftTimer = 0.3; }
+        // Never upshift while braking: lifting off from high revs used to grab
+        // a taller gear, so the box climbed a gear while slowing and then sat
+        // there until revs dropped below the downshift point. Off-throttle
+        // coasting may still drop one gear to avoid droning at high revs, but
+        // only above a higher threshold.
+        const upRpm = c.thrPedal > 0.6 ? 6000 : c.thrPedal > 0.05 ? 3900 : 4800;
+        // Downshift sooner while braking so slow-downs get audible/visible
+        // downshifts instead of lugging a tall gear to near idle.
+        const downRpm = c.brakePedal > 0.1 ? 3000 : 2200;
+        if (this.gear < ratios.length - 1 && c.brakePedal < 0.05 && rpmNow > upRpm) { this.gear++; this.shiftTimer = 0.42; }
+        else if (this.gear > 0 && (rpmNow < downRpm || (c.thr > 0.85 && wheelRpm * ratios[this.gear - 1] < 5600 && rpmNow < 3000))) { this.gear--; this.shiftTimer = 0.3; }
       }
       const ratio = this.gear < 0 ? this.reverseRatio : this.gearRatios[this.gear];
       let rpm = wheelRpm * ratio;
@@ -1423,7 +1439,9 @@ export class Car {
 
       let Fd = 0;
       const cut = this.shiftTimer > 0.24 ? 0.1 : 1; // torque dip while shifting
-      if (c.thr > 0) {
+      // the smoothed throttle decays asymptotically, so check for a nearly
+      // closed pedal; otherwise engine braking was never reached
+      if (c.thr > 0.02) {
         if (this.gear < 0) {
           if (-u < 7) Fd = -this.torqueAt(this.rpm) * c.thr * 0.8 * ratio * this.finalDrive * 0.9 / this.wheelR;
         } else if (this.rpm < this.redRpm && u < this.vMax) {

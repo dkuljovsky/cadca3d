@@ -592,6 +592,63 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
     return best;
   }
 
+  // Cutout segments shared by the terrain shader and runtime queries. Keep
+  // the set <= 256 so it fits the shader's 2 x 256 float texture; the stride
+  // coarsens if the network ever exceeds that.
+  let cutStride = 3;
+  let cutGroups;
+  let cutoutSegments;
+  for (;;) {
+    cutGroups = records.map((rec) => {
+      const segs = [];
+      const sm = rec.samples;
+      for (let i = 0; i < sm.length - 1; i += cutStride) {
+        const a = sm[i], b = sm[Math.min(sm.length - 1, i + cutStride)];
+        segs.push({
+          ax: a.x, az: a.z, yA: a.y,
+          bx: b.x, bz: b.z, yB: b.y,
+          halfW: rec.halfW, ceil: rec.clearance,
+        });
+      }
+      return { bounds: rec.bounds, segs };
+    });
+    cutoutSegments = cutGroups.flatMap((g) => g.segs);
+    if (cutoutSegments.length <= 256) break;
+    cutStride++;
+  }
+
+  /** Whether the terrain shader discards the surface at (x, z, y) for a tunnel cutout. */
+  function isTerrainCut(x, z, y, pad = 0) {
+    for (let g = 0; g < cutGroups.length; g++) {
+      const grp = cutGroups[g];
+      const b = grp.bounds;
+      if (x < b.minX || x > b.maxX || z < b.minZ || z > b.maxZ) continue;
+      const segs = grp.segs;
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        const vx = s.bx - s.ax, vz = s.bz - s.az;
+        const l2 = vx * vx + vz * vz;
+        let t = l2 > 1e-9 ? ((x - s.ax) * vx + (z - s.az) * vz) / l2 : 0;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const dx = x - (s.ax + vx * t), dz = z - (s.az + vz * t);
+        const d2 = dx * dx + dz * dz;
+        const hw = s.halfW + pad;
+        if (d2 >= hw * hw) continue;
+        const roadY = s.yA + (s.yB - s.yA) * t;
+        // pad represents horizontal uncertainty of the sampled cell: the arch
+        // gets higher toward the centre, so test the ceiling at the closest
+        // point a tuft from this cell could occupy (d - pad), not just at d.
+        const de = Math.max(0, Math.sqrt(d2) - pad);
+        const nx = Math.min(1, de / s.halfW);
+        const archH = s.ceil * (0.45 + 0.55 * Math.sqrt(Math.max(0, 1 - nx * nx)));
+        // also widen the vertical band slightly for terrain slope within a cell
+        if (y <= roadY - 1.2 - pad) continue;
+        if (y < roadY + archH + pad) return true;
+      }
+    }
+    return false;
+  }
+
   const corridors = records.map((rec) => {
     const pad = rec.halfW + 7.5;
     const segs = [];
@@ -681,5 +738,13 @@ export function buildTunnels(city, terrain, classes, anisotropy = 8) {
   }
 
   console.info(`[tunnels] built ${records.length} records, boreTris=${boreBuf.idx.length / 3}, roadTris=${roadBuf.idx.length / 3}, portalTris=${portalBuf.idx.length / 3}`);
-  return { group, records, queryTunnelAt, isNearTunnel, addCollision };
+  return {
+    group,
+    records,
+    queryTunnelAt,
+    isNearTunnel,
+    isTerrainCut,
+    cutoutSegments,
+    addCollision,
+  };
 }
