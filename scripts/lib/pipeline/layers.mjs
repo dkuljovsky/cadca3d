@@ -619,6 +619,8 @@ export function buildOsmLayers(elements) {
       if (sf) extra.sf = sf;
       // lit roads get street lamps in the renderer
       if (t.lit === "yes") extra.lt = 1;
+      // sidewalks render raised with a curb edge
+      if (t.footway === "sidewalk") extra.sw = 1;
       // route ref ties parallel bridge carriageways of the same road together
       if (t.ref) extra.ref = String(t.ref).slice(0, 24);
       addLines(el, roads, extra);

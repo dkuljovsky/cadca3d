@@ -702,7 +702,10 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       const isMotorway =
         cls.name === "motorway" || cls.name === "motorway_link";
       const smooth = isPath ? 3 : isMotorway ? 10 : 5;
-      const yOff = isPath ? 0.07 : isService ? 0.22 : 0.2; // paths sit below carriageways (0.2) so crossings hide under asphalt
+      // Sidewalks sit 14 cm above the carriageway (curb); the ribbon
+      // skirt forms the vertical curb face. Other paths stay below
+      // carriageways so crossings hide under asphalt.
+      const yOff = r.sw ? 0.34 : isPath ? 0.07 : isService ? 0.22 : 0.2;
       const lvl = elevatedLevel.get(idx) || null;
       // designed vertical profile (design.js): the terrain was graded to it, draw exactly on it
       const dprof = pre && pre.design ? pre.design.profile(idx) : null;

@@ -356,7 +356,7 @@ export async function paintTerrain(terrain, city, opts = {}) {
     if ((j & 7) === 7) await slice();
   }
   const cellM = (SX + SZ) * 0.5;
-  const FOREST_FLOOR = lin(0x725c3d); // brown forest floor under the canopy
+  const FOREST_FLOOR = lin(0x565a40); // muted moss-brown floor under the canopy
   const forestBlend = (k) => {
     const t = Math.min(1, Math.max(0, (edgeDist[k] * cellM - 2) / 12));
     return t * t * (3 - 2 * t);
@@ -429,7 +429,7 @@ export async function paintTerrain(terrain, city, opts = {}) {
         let fr = entry.rgb[0], fg = entry.rgb[1], fb = entry.rgb[2];
         if (entry.forest) {
           // dark green rim blending into the brown floor a few metres in
-          const t = forestBlend(k);
+          const t = forestBlend(k) * 0.72;
           fr += (FOREST_FLOOR[0] - fr) * t;
           fg += (FOREST_FLOOR[1] - fg) * t;
           fb += (FOREST_FLOOR[2] - fb) * t;
