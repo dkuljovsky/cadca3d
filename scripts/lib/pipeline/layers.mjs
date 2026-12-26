@@ -187,15 +187,25 @@ export function buildOsmLayers(elements) {
   const addLines = (el, list, extra = null, simplifyTol = 0.8) => {
     for (const run of polylinesFromWay(el)) {
       const flat = [];
+      const nodeByXY = new Map();
       for (const p of run) {
         const [x, z] = project(p.lat, p.lon);
         flat.push(x, z);
+        if (p.id != null) nodeByXY.set(Math.round(x * 10) + "," + Math.round(z * 10), p.id);
       }
       const clipped = clipFlat(flat, CLIP);
       if (!clipped) continue;
       const s = simplifyTol > 0 ? simplifyFlat(clipped, simplifyTol) : clipped;
       if (s.length < 4) continue;
-      list.push({ ...extra, p: s.map((v) => Math.round(v * 10) / 10) });
+      const rec = { ...extra, p: s.map((v) => Math.round(v * 10) / 10) };
+      // Retain source OSM node identity for each retained road vertex.
+      // Clipped synthetic endpoints intentionally have no node id.
+      if (el.tags?.highway) {
+        rec.nd = [];
+        for (let i = 0; i + 1 < s.length; i += 2)
+          rec.nd.push(nodeByXY.get(Math.round(s[i] * 10) + "," + Math.round(s[i + 1] * 10)) ?? null);
+      }
+      list.push(rec);
     }
   };
 
