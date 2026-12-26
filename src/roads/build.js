@@ -985,7 +985,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const padDone = new Set();
     for (const end of junctionEnds) {
       let maxHw = end.hw, y = end.y, arms = 0;
-      const nodeArms = end.arms.map((a) => [a[0], a[1], end.idx]);
+      const nodeArms = end.arms.map((a) => [a[0], a[1], end.idx, end.hw]);
       for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) {
         const arr = vGrid.get(
           (Math.floor(end.x / 8) + gx) + "," + (Math.floor(end.z / 8) + gz));
@@ -994,7 +994,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           if (v.idx === end.idx) continue;
           if (Math.hypot(v.x - end.x, v.z - end.z) > 5) continue;
           arms++;
-          for (const a of v.arms) nodeArms.push([a[0], a[1], v.idx]);
+          for (const a of v.arms) nodeArms.push([a[0], a[1], v.idx, v.hw]);
           maxHw = Math.max(maxHw, v.hw);
           y = Math.min(y, v.y);
         }
@@ -1010,19 +1010,38 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       const key = Math.round(end.x / 4) + "," + Math.round(end.z / 4);
       if (padDone.has(key)) continue;
       padDone.add(key);
-      // never wider than the widest road, so the pad only fills gaps between ribbons and never shows as a bulge
-      const R = maxHw;
-      const SEG = 16;
-      const base = padBuf.pos.length / 3;
-      padBuf.pos.push(end.x, y - 0.06, end.z);
-      padBuf.uv.push(0.5, 0.5);
-      for (let i = 0; i <= SEG; i++) {
-        const a = (i / SEG) * Math.PI * 2;
-        padBuf.pos.push(end.x + Math.cos(a) * R, y - 0.06, end.z + Math.sin(a) * R);
-        padBuf.uv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
+      // Fill the wedge between every two angularly adjacent arms. Each arm's cap has a left and a
+      // right corner; the gap is closed by a quad centre - cornerA - miter - cornerB (or a triangle
+      // when the edges meet too far out), so the pad stays inside the road outline.
+      const cx = end.x, cz = end.z, yy = y - 0.06;
+      const sorted = nodeArms.map((q) => ({ dx: q[0], dz: q[1], hw: q[3], ang: Math.atan2(q[1], q[0]) })).sort((p, q) => p.ang - q.ang);
+      const push = (x, z) => { padBuf.pos.push(x, yy, z); padBuf.uv.push((x - cx) / (4.4 * maxHw) + 0.5, (z - cz) / (4.4 * maxHw) + 0.5); };
+      let made = false;
+      for (let i = 0; i < sorted.length; i++) {
+        const A = sorted[i], B = sorted[(i + 1) % sorted.length];
+        let gap = B.ang - A.ang;
+        if (gap <= 0) gap += Math.PI * 2;
+        if (sorted.length < 2 || gap < 0.15 || gap > 3.05) continue; // overlapping arms / straight side
+        // gap lies CCW from A (towards B): in x-z plane with atan2(z,x) the CCW normal of A is (-dz, dx)
+        const p1x = cx + (-A.dz) * A.hw, p1z = cz + A.dx * A.hw;
+        const p2x = cx + B.dz * B.hw, p2z = cz + (-B.dx) * B.hw;
+        // miter: intersection of the two edge lines p1 + t*A and p2 + u*B
+        const det = A.dx * B.dz - A.dz * B.dx;
+        let mx = null, mz = 0;
+        if (Math.abs(det) > 1e-3) {
+          const t = ((p2x - p1x) * B.dz - (p2z - p1z) * B.dx) / det;
+          const mxx = p1x + A.dx * t, mzz = p1z + A.dz * t;
+          if (t > 0 && Math.hypot(mxx - cx, mzz - cz) < 2.2 * Math.max(A.hw, B.hw)) { mx = mxx; mz = mzz; }
+        }
+        const base = padBuf.pos.length / 3;
+        push(cx, cz); push(p1x, p1z);
+        if (mx !== null) push(mx, mz);
+        push(p2x, p2z);
+        const n = mx !== null ? 4 : 3;
+        for (let k = 1; k < n - 1; k++) padBuf.idx.push(base, base + k + 1, base + k);
+        made = true;
       }
-      for (let i = 0; i < SEG; i++)
-        padBuf.idx.push(base, base + 2 + i, base + 1 + i);
+      if (!made) continue;
       pads++;
     }
     console.info(`[roads] junction pads: ${pads}`);
