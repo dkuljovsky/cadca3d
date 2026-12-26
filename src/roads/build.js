@@ -667,7 +667,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         const x = r.p[vi * 2], z = r.p[vi * 2 + 1];
         if (vi) arc += Math.hypot(x - r.p[vi * 2 - 2], z - r.p[vi * 2 - 1]);
         const rec = {
-          x, z, hw: width / 2, idx,
+          x, z, hw: width / 2, idx,\n          nodeId: r.nd?.[vi] ?? null,
           y: bd ? bd.deck[vi] : prof ? prof(arc) + 0.2 : terrain.heightAt(x, z) + 0.2,
         };
         // unit directions leaving this vertex along the way (used to tell a real junction from a straight run)
@@ -1047,7 +1047,11 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         if (!arr) continue;
         for (const v of arr) {
           if (v.idx === end.idx) continue;
-          if (Math.hypot(v.x - end.x, v.z - end.z) > 5) continue;
+          // Exact OSM node identity is authoritative when both ways retain it.
+          // Keep the proximity fallback for clipped endpoints and legacy data.
+          if (end.nodeId != null && v.nodeId != null) {
+            if (end.nodeId !== v.nodeId) continue;
+          } else if (Math.hypot(v.x - end.x, v.z - end.z) > 5) continue;
           arms++;
           for (const a of v.arms) nodeArms.push([a[0], a[1], v.idx, v.hw]);
           maxHw = Math.max(maxHw, v.hw);
