@@ -6,6 +6,7 @@ import { makeParkingTexture, makePathTexture, makePathBump } from "../textures/i
 import { triangulateRing } from "./util.js";
 import { createTimeSlicer } from "../coop.js";
 import { makeLodGroup, addChunkedGeometry, LOD } from "./lod.js";
+import { inPoly } from "../roads/lotPlanes.js";
 
 // ------------------------------------------------------------------ parking lots & paved squares
 
@@ -124,9 +125,34 @@ export async function buildSurfaces(city, terrain, anisotropy = 8) {
     polygonOffsetUnits: -2,
   });
 
+  const LOT_Y_OFF = 0.2; // same lift the parking mesh is drawn with
+  // Drawn surface height of a parking lot (what the car and the walker must stand on, the terrain
+  // below it is graded 0.2 m lower), or -Infinity outside every lot / when the lot is above yRef.
+  const lotGrid = new Map();
+  for (const lot of city.parkings || []) {
+    const p = lot.p; if (!p || p.length < 6) continue;
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+    for (let i = 0; i < p.length; i += 2) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); z0 = Math.min(z0, p[i + 1]); z1 = Math.max(z1, p[i + 1]); }
+    for (let gz = Math.floor(z0 / 64); gz <= Math.floor(z1 / 64); gz++)
+      for (let gx = Math.floor(x0 / 64); gx <= Math.floor(x1 / 64); gx++) {
+        const k = gx + "," + gz; let a = lotGrid.get(k); if (!a) lotGrid.set(k, (a = [])); a.push(lot);
+      }
+  }
+  group.lotAt = (x, z, yRef = Infinity) => {
+    const arr = lotGrid.get(Math.floor(x / 64) + "," + Math.floor(z / 64));
+    if (!arr) return -Infinity;
+    for (const lot of arr) {
+      if (!inPoly(lot.p, x, z)) continue;
+      const pl = lot.pl;
+      const y = (pl ? pl[4] + pl[2] * (x - pl[0]) + pl[3] * (z - pl[1]) : terrain.heightAt(x, z)) + LOT_Y_OFF;
+      if (y <= yRef + 0.5) return y;
+    }
+    return -Infinity;
+  };
+
   if (city.parkings && city.parkings.length) {
     await surfaceMesh(
-      city.parkings, terrain, 0.2,
+      city.parkings, terrain, LOT_Y_OFF,
       (x, z, lot) => {
         const a = lot.a || 0, ca = Math.cos(a), sa = Math.sin(a);
         return [(x * ca + z * sa) / STALL_W, (-x * sa + z * ca) / PARK_TILE];
