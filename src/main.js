@@ -67,6 +67,7 @@ import { Player } from "./player.js";
 import { Car, ChaseCamera, CarAudio } from "./car.js";
 import { createMinimap } from "./minimap.js";
 import { createCadastralLocator } from "./cadastral.js";
+import { buildPlaceIndex, searchPlaces } from "./search.js";
 import {
   makePavementTexture,
   makeFarmlandTexture,
@@ -278,6 +279,7 @@ function setUiState(state) {
     progressEl.classList.remove("hidden");
     if (fineEl) fineEl.textContent = "Generujem budovy, ulice, lesy a terén.";
   } else if (state === "ready") {
+    $("#place-search").classList.remove("hidden");
     startBtn.textContent = "Vstúpiť";
     startBtn.disabled = false;
     progressEl.classList.add("hidden");
@@ -287,6 +289,7 @@ function setUiState(state) {
         : "Kurzor myši sa uzamkne. Esc otvorí menu.";
     if (TOUCH_UI) setTimeout(() => game?.resume(), 60);
   } else if (state === "paused") {
+    $("#place-search").classList.remove("hidden");
     eyebrowEl.textContent = "Pozastavené";
     startBtn.textContent = "Pokračovať";
     startBtn.disabled = false;
@@ -308,6 +311,49 @@ function setUiState(state) {
 settingsBtn.addEventListener("click", () => {
   const open = settingsEl.classList.toggle("hidden") === false;
   settingsBtn.setAttribute("aria-expanded", String(open));
+});
+
+// --- place search: index is built in boot() from the city data; choosing a
+// result teleports there and resumes. Diacritics-insensitive ("oscadnica").
+// A native <datalist> renders the suggestions as a browser overlay, so the
+// menu panel never reflows/resizes while typing. Options are repopulated
+// from our ranked matches on each keystroke; the option value carries the
+// type label so same-name places stay distinguishable.
+const searchInput = $("#place-search-input");
+const searchList = $("#place-search-list");
+let searchMatches = [];
+const searchOptionValue = (place) => `${place.name} — ${place.label}`;
+function chooseSearchPlace(place) {
+  if (!place || !game) return;
+  searchMatches = [];
+  searchList.innerHTML = "";
+  searchInput.value = "";
+  game.teleportTo(place);
+  game.resume();
+}
+searchInput.addEventListener("input", () => {
+  // Picking a datalist option sets the input to its exact value.
+  const picked = searchMatches.find(
+    (place) => searchOptionValue(place) === searchInput.value,
+  );
+  if (picked) {
+    chooseSearchPlace(picked);
+    return;
+  }
+  searchMatches = game ? game.searchPlaces(searchInput.value) : [];
+  searchList.innerHTML = "";
+  for (const place of searchMatches) {
+    const opt = document.createElement("option");
+    opt.value = searchOptionValue(place);
+    searchList.appendChild(opt);
+  }
+});
+searchInput.addEventListener("keydown", (e) => {
+  if (e.code === "Enter") {
+    e.preventDefault();
+    chooseSearchPlace(searchMatches[0]);
+  }
+  e.stopPropagation();
 });
 
 // --- settings controls
@@ -1346,6 +1392,27 @@ async function boot() {
     }
   }
 
+  // Place search: index the named places in the data, teleport above the
+  // chosen one in fly mode looking down at it (ground level would often
+  // land inside the building itself).
+  const placeIndex = buildPlaceIndex(city);
+  function teleportTo(place) {
+    if (driveMode) toggleDrive();
+    const back = 45;
+    player.pos.x = place.x;
+    player.pos.z = place.z + back;
+    player.pos.y =
+      Math.max(
+        terrain.heightAt(place.x, place.z),
+        terrain.heightAt(player.pos.x, player.pos.z),
+      ) + 35;
+    player.yaw = 0;
+    player.pitch = -0.65;
+    player.fly = true;
+    player.vy = 0;
+    toast(place.name);
+  }
+
   // optional URL overrides: ?x=..&z=..&h=..&yaw=..&pitch=..&fly=1&t=0|1|2
   // Invalid values fall back to the spawn/default instead of NaN-poisoning
   // the player position, and coordinates are clamped to the map bounds.
@@ -1541,6 +1608,8 @@ async function boot() {
     isLowQuality: () => lowQuality,
     timeIndex: () => timeIndex,
     resume: () => player.requestLock(),
+    searchPlaces: (q) => searchPlaces(placeIndex, q),
+    teleportTo,
     qualityReady: false, // applyQuality needs the DPR controller (below)
   };
   applySettings();

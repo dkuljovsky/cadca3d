@@ -868,3 +868,21 @@ body.ui-hidden {
     top: var(--touch-edge-top);
   }
 }
+
+/* place search (menu / pause) */
+#place-search {
+  position: relative;
+  margin: 0 0 0.75rem;
+  text-align: left;
+}
+#place-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.6rem;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+}

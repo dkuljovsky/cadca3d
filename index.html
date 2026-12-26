@@ -132,6 +132,18 @@
           <div id="loading-detail">Staviame mesto…</div>
         </div>
 
+        <div id="place-search" class="hidden">
+          <input
+            id="place-search-input"
+            type="search"
+            placeholder="Hľadať miesto… (napr. Oščadnica, nemocnica)"
+            aria-label="Hľadať miesto"
+            autocomplete="off"
+            list="place-search-list"
+          />
+          <datalist id="place-search-list"></datalist>
+        </div>
+
         <button id="start-btn">Štart</button>
         <button id="settings-btn" class="ghost" aria-expanded="false">
           Nastavenia
@@ -205,7 +217,7 @@
           <div><kbd>U</kbd><span>Skryť rozhranie</span></div>
           <div><kbd>H</kbd><span>Stavový riadok</span></div>
           <div><kbd>P</kbd><span>Kopírovať odkaz na pozíciu</span></div>
-          <div><kbd>Esc</kbd><span>Menu</span></div>
+          <div><kbd>Esc</kbd><span>Menu + hľadanie miesta</span></div>
         </div>
         <div class="controls-grid controls-touch">
           <div><kbd>Páčka</kbd><span>Pohyb · plný posun = šprint</span></div>
