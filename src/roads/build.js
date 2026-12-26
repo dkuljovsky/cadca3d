@@ -496,6 +496,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         if (s.isPath || s.isRail || s.wi === selfIdx || s.hw <= hwSelf + 0.4) continue;
         const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
         let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+        // an interior vertex is covered by its neighbouring segment, only the way's own ends are caps
+        if ((t < 0 && !s.first) || (t > 1 && !s.last)) continue;
         // past the open end of a way there is no carriageway: a road continuing into another
         // (end to end) must not be cut back by the width of the other one
         // (only a true continuation: the other way leaves the node in the direction we arrive from)
