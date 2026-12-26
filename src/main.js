@@ -8,9 +8,19 @@ import { TIMES } from "./times.js";
 import { applyCustomOverlay, loadCustomModels } from "./customModels.js";
 import { createDprController, createStatsOverlay } from "./perf.js";
 import { qualityPreset } from "./quality.js";
-import { createTerrain, paintTerrain, buildTerrainMesh, flattenPitches } from "./terrain.js";
+import {
+  createTerrain,
+  paintTerrain,
+  buildTerrainMesh,
+  flattenPitches,
+} from "./terrain.js";
 import { buildBuildings } from "./buildings/index.js";
-import { buildRoads, prepareBridgeDecks, designRoads, settleRailBeds } from "./roads/index.js";
+import {
+  buildRoads,
+  prepareBridgeDecks,
+  designRoads,
+  settleRailBeds,
+} from "./roads/index.js";
 import { PATH_CLASSES } from "./roads/ribbons.js";
 import { carveWater } from "./nature/riverbed.js";
 import { levelLots } from "./nature/lots.js";
@@ -75,6 +85,110 @@ const params = new URLSearchParams(location.search);
 const SHOT = params.has("shot"); // debug/screenshot mode: no overlay, no pointer lock
 const LOW = params.get("low") === "1"; // low-performance mode: drop the expensive extras
 const POST = params.get("post") !== "0" && !LOW; // ?post=0 disables the post chain
+const DEBUG = params.has("debug") || SHOT || import.meta.env.DEV;
+if (!DEBUG) {
+  // Keep the production console clean; warnings/errors still surface.
+  // Add ?debug to the URL for the full log and window.__city.
+  console.log = console.info = console.debug = () => {};
+}
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+function finiteParam(name, fallback, lo = -Infinity, hi = Infinity) {
+  if (!params.has(name)) return fallback;
+  const v = Number(params.get(name));
+  return Number.isFinite(v) ? clamp(v, lo, hi) : fallback;
+}
+
+// Dataset manifest: written last by scripts/fetch-city.mjs after every data
+// file is in place. It versions the generated files (cache-busting via ?v=)
+// and lets the loader verify byte length / SHA-256, so a stale or partial
+// deploy fails loudly instead of mixing city/terrain/raster generations.
+async function sha256Hex(buffer) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await crypto.subtle.digest("SHA-256", buffer);
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+async function loadDataManifest() {
+  let r;
+  try {
+    r = await fetch("data/data-manifest.json", { cache: "no-store" });
+  } catch {
+    return null; // offline without a service-worker copy: legacy paths below
+  }
+  if (r.status === 404) return null; // dataset generated before manifests
+  if (!r.ok) throw new Error("data/data-manifest.json: HTTP " + r.status);
+  const m = await r.json();
+  if (
+    !m ||
+    typeof m !== "object" ||
+    typeof m.datasetId !== "string" ||
+    !m.datasetId ||
+    !m.files ||
+    typeof m.files !== "object" ||
+    !m.files["city.json"] ||
+    !m.files["terrain.bin"]
+  )
+    throw new Error("data/data-manifest.json: invalid manifest");
+  return m;
+}
+function dataUrl(manifest, name) {
+  return manifest
+    ? `data/${name}?v=${encodeURIComponent(manifest.datasetId)}`
+    : `data/${name}`;
+}
+async function fetchDataBuffer(manifest, name) {
+  const r = await fetch(dataUrl(manifest, name));
+  if (!r.ok) throw new Error(`data/${name}: HTTP ` + r.status);
+  const buf = await r.arrayBuffer();
+  const expected = manifest?.files?.[name];
+  if (expected?.bytes != null && buf.byteLength !== expected.bytes)
+    throw new Error(
+      `data/${name}: expected ${expected.bytes} bytes, got ${buf.byteLength} (stale or partial dataset?)`,
+    );
+  if (expected?.sha256) {
+    const actual = await sha256Hex(buf);
+    if (actual && actual !== expected.sha256)
+      throw new Error(
+        `data/${name}: checksum mismatch (stale or partial dataset?)`,
+      );
+  }
+  return buf;
+}
+function validateCityData(city) {
+  const meta = city?.meta;
+  const t = meta?.terrain;
+  const finitePair = (a) =>
+    Array.isArray(a) && a.length >= 2 && a.every((v) => Number.isFinite(v));
+  if (!meta || typeof meta.name !== "string" || !meta.name)
+    throw new Error("data/city.json: missing meta.name");
+  if (
+    !t ||
+    !Number.isInteger(t.nx) ||
+    t.nx < 2 ||
+    !Number.isInteger(t.nz) ||
+    t.nz < 2 ||
+    ![t.x0, t.z0, t.stepX, t.stepZ, t.base, t.scale].every(Number.isFinite) ||
+    t.stepX <= 0 ||
+    t.stepZ <= 0 ||
+    t.scale === 0
+  )
+    throw new Error("data/city.json: invalid terrain metadata");
+  if (!finitePair(meta.spawn))
+    throw new Error("data/city.json: invalid spawn point");
+  for (const key of ["buildings", "roads", "greens", "waters"])
+    if (!Array.isArray(city[key]))
+      throw new Error(`data/city.json: missing ${key} array`);
+  const b = meta.bounds;
+  if (
+    b &&
+    (![b.x0, b.z0, b.x1, b.z1].every(Number.isFinite) ||
+      b.x1 <= b.x0 ||
+      b.z1 <= b.z0)
+  )
+    throw new Error("data/city.json: invalid bounds");
+}
 
 const loadingFill = $("#loading-fill");
 const loadingDetail = $("#loading-detail");
@@ -112,10 +226,19 @@ const settings = {
   sound: true,
 };
 try {
-  Object.assign(
-    settings,
-    JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"),
-  );
+  const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    // Validate every persisted value: an old schema or a hand-edited /
+    // corrupted entry must never turn into NaN FOV, sensitivity or time.
+    if (raw.quality === "full" || raw.quality === "low")
+      settings.quality = raw.quality;
+    if (Number.isFinite(raw.time))
+      settings.time = clamp(Math.trunc(raw.time), 0, TIMES.length - 1);
+    if (Number.isFinite(raw.sens)) settings.sens = clamp(raw.sens, 50, 200);
+    if (Number.isFinite(raw.fov)) settings.fov = clamp(raw.fov, 60, 90);
+    for (const key of ["minimap", "status", "sound"])
+      if (typeof raw[key] === "boolean") settings[key] = raw[key];
+  }
 } catch {
   /* private mode etc: defaults are fine */
 }
@@ -173,6 +296,10 @@ function setUiState(state) {
       fineEl.textContent = TOUCH_UI
         ? "V hre ťuknite na MENU a vrátite sa sem."
         : "V hre stlačte Esc a vrátite sa sem.";
+  } else if (state === "error") {
+    eyebrowEl.textContent = "Načítanie zlyhalo";
+    startBtn.textContent = "Skúsiť znova";
+    startBtn.disabled = false;
   } else if (state === "playing") {
     eyebrowEl.textContent = "3D mapa · OpenStreetMap";
   }
@@ -298,7 +425,16 @@ window.addEventListener("keydown", (e) => {
 });
 
 startBtn.addEventListener("click", () => {
-  if (uiState === "menu") {
+  if (uiState === "error") {
+    // A failed boot may have half-built the scene and registered listeners,
+    // so retry from a clean page; the flag re-enters boot automatically.
+    try {
+      sessionStorage.setItem("cadca3d-autostart-once", "1");
+    } catch {
+      /* reload still works, user just presses Start again */
+    }
+    location.reload();
+  } else if (uiState === "menu") {
     setUiState("building");
     startBoot();
   } else if ((uiState === "ready" || uiState === "paused") && game) {
@@ -359,11 +495,14 @@ async function boot() {
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0xd3dde4, 0.00024);
 
+  // Near/far are adjusted at runtime (updateCameraPlanes): a fixed
+  // 0.2..20000 range wastes depth precision and invites z-fighting on
+  // roads/markings at ground level, where most of the game is played.
   const camera = new THREE.PerspectiveCamera(
     70,
     window.innerWidth / window.innerHeight,
-    0.2,
-    20000,
+    0.25,
+    9000,
   );
 
   let postfx = null;
@@ -377,16 +516,28 @@ async function boot() {
 
   // ---------------------------------------------------------- load data
   setLoading(6, "načítavam dáta mapy");
-  const [city, tbuf] = await Promise.all([
-    fetch("data/city.json").then((r) => {
-      if (!r.ok) throw new Error("data/city.json: HTTP " + r.status);
-      return r.json();
-    }),
-    fetch("data/terrain.bin").then((r) => {
-      if (!r.ok) throw new Error("data/terrain.bin: HTTP " + r.status);
-      return r.arrayBuffer();
-    }),
+  // Start downloading/baking tree impostors now, in parallel with the map
+  // data and scene build, instead of serially at 78% of the loading bar.
+  // The bake yields between variants, so it doesn't freeze the build.
+  const treeImpostorsPromise = prepareTreeImpostors({
+    maxAnisotropy: maxAniso,
+    size: LOW ? 256 : 512,
+  }).catch((err) => {
+    console.warn("[trees] impostor bake failed, using procedural trees:", err);
+    return null;
+  });
+  const manifest = await loadDataManifest();
+  const [cityBuf, tbuf] = await Promise.all([
+    fetchDataBuffer(manifest, "city.json"),
+    fetchDataBuffer(manifest, "terrain.bin"),
   ]);
+  let city;
+  try {
+    city = JSON.parse(new TextDecoder().decode(cityBuf));
+  } catch {
+    throw new Error("data/city.json: invalid JSON");
+  }
+  validateCityData(city);
   try {
     const r = await fetch("data/custom.json", { cache: "no-store" });
     if (r.ok) {
@@ -457,9 +608,8 @@ async function boot() {
     });
   let chm = null;
   try {
-    const r = await fetch("data/chm.bin", { cache: "no-store" });
-    if (r.ok) {
-      const buf = await r.arrayBuffer();
+    if (manifest?.files?.["chm.bin"]) {
+      const buf = await fetchDataBuffer(manifest, "chm.bin");
       const { nx, nz, x0, z0, stepX, stepZ } = terrain;
       const data = new Float32Array(buf);
       if (data.length === nx * nz) {
@@ -491,9 +641,8 @@ async function boot() {
   }
   let lcm = null;
   try {
-    const r = await fetch("data/lcm.bin", { cache: "no-store" });
-    if (r.ok) {
-      const buf = await r.arrayBuffer();
+    if (!manifest || manifest.files?.["lcm.bin"]) {
+      const buf = await fetchDataBuffer(manifest, "lcm.bin");
       const { nx, nz } = terrain;
       const data = new Uint8Array(buf);
       if (data.length === nx * nz) {
@@ -591,12 +740,19 @@ async function boot() {
         pts.push(new THREE.Vector3(x, terrain.heightAt(x, z) + 2.5, z));
       }
     };
-    edge(b.x0, b.z0, b.x1, b.z0); edge(b.x1, b.z0, b.x1, b.z1);
-    edge(b.x1, b.z1, b.x0, b.z1); edge(b.x0, b.z1, b.x0, b.z0);
+    edge(b.x0, b.z0, b.x1, b.z0);
+    edge(b.x1, b.z0, b.x1, b.z1);
+    edge(b.x1, b.z1, b.x0, b.z1);
+    edge(b.x0, b.z1, b.x0, b.z0);
     const edgeGeo = new THREE.BufferGeometry().setFromPoints(pts);
     const edgeLine = new THREE.Line(
       edgeGeo,
-      new THREE.LineDashedMaterial({ color: 0xffb454, dashSize: 26, gapSize: 18, linewidth: 2 }),
+      new THREE.LineDashedMaterial({
+        color: 0xffb454,
+        dashSize: 26,
+        gapSize: 18,
+        linewidth: 2,
+      }),
     );
     edgeLine.computeLineDistances();
     edgeLine.frustumCulled = false;
@@ -823,12 +979,7 @@ async function boot() {
   __mark("firepits");
   setLoading(78, "pripravujem textúry stromov");
   await pauseFrame();
-  let treeImpostors = null;
-  try {
-    treeImpostors = await prepareTreeImpostors({ maxAnisotropy: maxAniso });
-  } catch (err) {
-    console.warn("[trees] impostor bake failed, using procedural trees:", err);
-  }
+  const treeImpostors = await treeImpostorsPromise;
   __mark("prepareTreeImpostors");
   setLoading(80, "generujem lesy");
   await pauseFrame();
@@ -967,7 +1118,28 @@ async function boot() {
 
   // ---------------------------------------------------------- sky & lights
   const sky = new Sky();
-  sky.scale.setScalar(8000);
+  sky.scale.setScalar(4000);
+
+  // Keep the depth range as tight as the view allows: near grows and far
+  // shrinks at ground level (where z-fighting bites), both relax when
+  // flying high. The sky dome scales with far so it never clips.
+  function updateCameraPlanes() {
+    const h = Math.max(
+      0,
+      camera.position.y - terrain.heightAt(camera.position.x, camera.position.z),
+    );
+    const near = Math.min(2, Math.max(0.25, h / 400));
+    const far = Math.min(18000, Math.max(9000, 9000 + h * 4));
+    if (
+      Math.abs(camera.near - near) / near > 0.1 ||
+      Math.abs(camera.far - far) / far > 0.05
+    ) {
+      camera.near = near;
+      camera.far = far;
+      camera.updateProjectionMatrix();
+      sky.scale.setScalar(far * 0.45);
+    }
+  }
   scene.add(sky);
   const skyU = sky.material.uniforms;
   skyU.mieCoefficient.value = 0.006;
@@ -1065,7 +1237,11 @@ async function boot() {
     spawn: city.meta.spawn,
     lookAt: city.meta.lookAt,
     // road decks and ground roads, plus the drawn surface of parking lots (the terrain is graded below it)
-    bridgeAt: (x, z, yRef) => Math.max(roads.bridgeAt(x, z, yRef), surfaces?.lotAt ? surfaces.lotAt(x, z, yRef) : -Infinity),
+    bridgeAt: (x, z, yRef) =>
+      Math.max(
+        roads.bridgeAt(x, z, yRef),
+        surfaces?.lotAt ? surfaces.lotAt(x, z, yRef) : -Infinity,
+      ),
     tunnelAt: roads.tunnelAt,
   });
   player.bounds = city.meta.bounds;
@@ -1171,18 +1347,34 @@ async function boot() {
   }
 
   // optional URL overrides: ?x=..&z=..&h=..&yaw=..&pitch=..&fly=1&t=0|1|2
-  if (params.has("x")) player.pos.x = parseFloat(params.get("x"));
-  if (params.has("z")) player.pos.z = parseFloat(params.get("z"));
+  // Invalid values fall back to the spawn/default instead of NaN-poisoning
+  // the player position, and coordinates are clamped to the map bounds.
+  const bounds = city.meta.bounds;
+  player.pos.x = finiteParam(
+    "x",
+    player.pos.x,
+    bounds?.x0 ?? -Infinity,
+    bounds?.x1 ?? Infinity,
+  );
+  player.pos.z = finiteParam(
+    "z",
+    player.pos.z,
+    bounds?.z0 ?? -Infinity,
+    bounds?.z1 ?? Infinity,
+  );
   if (params.has("h")) {
     player.pos.y =
       terrain.heightAt(player.pos.x, player.pos.z) +
-      parseFloat(params.get("h"));
+      finiteParam("h", 0, 0, 3000);
     player.fly = true;
+  } else if (params.has("x") || params.has("z")) {
+    player.pos.y = terrain.heightAt(player.pos.x, player.pos.z);
   }
-  if (params.has("yaw")) player.yaw = parseFloat(params.get("yaw"));
-  if (params.has("pitch")) player.pitch = parseFloat(params.get("pitch"));
+  player.yaw = finiteParam("yaw", player.yaw);
+  player.pitch = finiteParam("pitch", player.pitch, -1.55, 1.55);
   if (params.get("fly") === "1") player.fly = true;
-  if (params.has("t")) applyTime(parseInt(params.get("t"), 10) || 0);
+  if (params.has("t"))
+    applyTime(clamp(Math.trunc(finiteParam("t", 0)), 0, TIMES.length - 1));
   else applyTime(settings.time);
   if (player.fly && !params.has("h")) player.pos.y += 40;
 
@@ -1537,7 +1729,8 @@ async function boot() {
           (k.has("KeyD") || k.has("ArrowRight") ? 1 : 0),
       });
       if (city.meta.bounds) {
-        const b = city.meta.bounds, m = 3;
+        const b = city.meta.bounds,
+          m = 3;
         car.position.x = Math.max(b.x0 + m, Math.min(b.x1 - m, car.position.x));
         car.position.z = Math.max(b.z0 + m, Math.min(b.z1 - m, car.position.z));
       }
@@ -1552,6 +1745,8 @@ async function boot() {
     // adaptive pixel ratio (paused while the manual quality toggle owns
     // the pixel ratio)
     dpr.update(dt, ADAPTIVE_DPR && !lowQuality);
+
+    updateCameraPlanes();
 
     // sky dome and star field follow the camera
     sky.position.copy(camera.position);
@@ -1665,7 +1860,9 @@ async function boot() {
       await pauseFrame();
     }
     camera.rotation.y = yaw0;
-  } catch { /* warm-up is best-effort */ }
+  } catch {
+    /* warm-up is best-effort */
+  }
 
   // ---------------------------------------------------------- done
   setLoading(100, "hotovo");
@@ -1678,8 +1875,8 @@ async function boot() {
   }
   await pauseFrame();
 
-  // expose for debugging / console tinkering
-  window.__city = {
+  // expose for debugging / console tinkering (?debug, ?shot, or dev server)
+  if (DEBUG) window.__city = {
     city,
     terrain,
     player,
@@ -1715,20 +1912,29 @@ function startBoot() {
   bootStarted = true;
   boot().catch((err) => {
     console.error(err);
+    bootStarted = false;
+    overlayEl.classList.remove("hidden");
     progressEl.classList.remove("hidden");
     const detail = $("#loading-detail");
     if (detail) {
-      detail.textContent = "Načítanie zlyhalo: " + err.message;
+      detail.textContent =
+        "Načítanie zlyhalo: " + (err?.message || String(err));
       detail.style.color = "#f2f2f2";
       detail.style.fontWeight = "700";
     }
-    startBtn.textContent = "Zlyhalo – obnovte stránku";
-    startBtn.disabled = true;
+    setUiState("error");
   });
 }
 // Screenshot/debug and explicit autostart skip the menu; otherwise the
 // town is only built after the user presses Start.
-if (SHOT || params.has("autostart")) {
+let retryAutostart = false;
+try {
+  retryAutostart = sessionStorage.getItem("cadca3d-autostart-once") === "1";
+  if (retryAutostart) sessionStorage.removeItem("cadca3d-autostart-once");
+} catch {
+  /* private mode: no retry flag */
+}
+if (SHOT || params.has("autostart") || retryAutostart) {
   if (!SHOT) setUiState("building");
   startBoot();
 }

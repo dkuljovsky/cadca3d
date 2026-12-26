@@ -9,6 +9,7 @@
 
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { yieldToBrowser } from "../coop.js";
 
 const DEFAULT_URL = "models/trees.glb";
@@ -261,7 +262,11 @@ export async function prepareTreeImpostors(opts = {}) {
   camera.lookAt(0, 0, 0);
 
   const loadAndBake = async (modelUrl, pick) => {
-    const gltf = await new GLTFLoader().loadAsync(modelUrl);
+    const loader = new GLTFLoader();
+    // trees.glb is meshopt-compressed by scripts/optimize-trees.mjs;
+    // the decoder also passes uncompressed GLBs through unchanged.
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const gltf = await loader.loadAsync(modelUrl);
     const root = gltf.scene || gltf.scenes?.[0];
     if (!root) return;
     root.updateMatrixWorld(true);

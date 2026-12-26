@@ -1,8 +1,8 @@
-﻿// Builds the ÄŒadca dataset from OpenStreetMap + LiDAR elevation:
-//   1. downloads the Å½ilina-region OSM extract (.pbf) if not cached
-//   2. streams it and keeps only the tags/ways we render inside the ÄŒadca bbox
+// Builds the Čadca dataset from OpenStreetMap + LiDAR elevation:
+//   1. downloads the Žilina-region OSM extract (.pbf) if not cached
+//   2. streams it and keeps only the tags/ways we render inside the Čadca bbox
 //   3. projects everything to local metres, simplifies and rounds
-//   4. samples the ÃšGKK SR DMR 5.0 LiDAR terrain (WCS, cached 5 m mosaic)
+//   4. samples the ÚGKK SR DMR 5.0 LiDAR terrain (WCS, cached 5 m mosaic)
 //   5. writes compact files into public/data/
 //
 //   npm run fetch
@@ -11,18 +11,38 @@
 //   public/data/city.json    buildings, roads, water, green areas, rail, meta
 //   public/data/terrain.bin  int16 height grid (0.1 m units), little endian
 
-
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  NX, NZ, T_X0, T_Z0, T_X1, T_Z1, OUT_DIR, BBOX, CITY_NAME, SPAWN_HINT,
-  lat0, lon0, M_PER_DEG_LAT, M_PER_DEG_LON, project, log,
+  NX,
+  NZ,
+  T_X0,
+  T_Z0,
+  T_X1,
+  T_Z1,
+  OUT_DIR,
+  BBOX,
+  CITY_NAME,
+  SPAWN_HINT,
+  lat0,
+  lon0,
+  M_PER_DEG_LAT,
+  M_PER_DEG_LON,
+  project,
+  log,
 } from "./lib/config.mjs";
 import { fetchOsm } from "./lib/osm.mjs";
 import { fetchLidar, makeLidarSampler } from "./lib/lidar.mjs";
 import { ringArea } from "./lib/geo.mjs";
 import { ROAD_CLASSES, GREEN_TYPES } from "./lib/classify.mjs";
-import { ATTRIBUTION, densestCluster, pickSpawn, round1, writeCityJson } from "./lib/export.mjs";
+import {
+  ATTRIBUTION,
+  densestCluster,
+  pickSpawn,
+  round1,
+  writeCityJson,
+} from "./lib/export.mjs";
 import { buildNodeLayers, buildOsmLayers } from "./lib/pipeline/layers.mjs";
 import { sculptTerrain } from "./lib/pipeline/sculpt.mjs";
 import { writeChm, writeLcm } from "./lib/pipeline/rasters.mjs";
@@ -46,12 +66,50 @@ async function main() {
   const stepZ = (z1 - z0) / (NZ - 1);
 
   // ---- feature layers from the OSM extract
-  const { treePoints, fuelStations, trafficSignals, busStops, fountains: fountainNodes, crossings, shelters, memorials, powerPoles, chimneys: chimneyNodes, commTowers, observationTowers, huntingStands, waysideCrosses, waysideShrines, furniture, firepits, marketplaceAreas } =
-    buildNodeLayers(osm);
   const {
-    buildings, roads, greens, waters, waterLines, rails, parkings, paved, urban,
-    treeRows, stadiumAreas, runningTracks, swimmingPools, platforms, roofOnly,
-    busStationAreas, marketplaces, fences, powerLines, chimneys: chimneyWays, fountainAreas, shrineWays, skipped,
+    treePoints,
+    fuelStations,
+    trafficSignals,
+    busStops,
+    fountains: fountainNodes,
+    crossings,
+    shelters,
+    memorials,
+    powerPoles,
+    chimneys: chimneyNodes,
+    commTowers,
+    observationTowers,
+    huntingStands,
+    waysideCrosses,
+    waysideShrines,
+    furniture,
+    firepits,
+    marketplaceAreas,
+  } = buildNodeLayers(osm);
+  const {
+    buildings,
+    roads,
+    greens,
+    waters,
+    waterLines,
+    rails,
+    parkings,
+    paved,
+    urban,
+    treeRows,
+    stadiumAreas,
+    runningTracks,
+    swimmingPools,
+    platforms,
+    roofOnly,
+    busStationAreas,
+    marketplaces,
+    fences,
+    powerLines,
+    chimneys: chimneyWays,
+    fountainAreas,
+    shrineWays,
+    skipped,
   } = buildOsmLayers(osm.elements);
   const chimneys = [...chimneyNodes, ...chimneyWays];
   const fountains = [...fountainNodes, ...fountainAreas];
@@ -66,9 +124,11 @@ async function main() {
   );
   const urbanArea = urban.reduce((a, p) => a + Math.abs(ringArea(p)), 0);
   log(
-    `parkings ${parkings.length}, paved areas ${paved.length}, gates ${furniture.filter((f) => f.k === "gate").length}, urban areas ${urban.length} (${(urbanArea / 1e6).toFixed(2)} kmÂ²), bridge ways ${bridgeWays}`,
+    `parkings ${parkings.length}, paved areas ${paved.length}, gates ${furniture.filter((f) => f.k === "gate").length}, urban areas ${urban.length} (${(urbanArea / 1e6).toFixed(2)} km²), bridge ways ${bridgeWays}`,
   );
-  log(`power: ${powerPoles.length} poles/towers, ${powerLines.length} line ways, chimneys ${chimneys.length}, comm towers ${commTowers.length}, hunting stands ${huntingStands.length}, wayside crosses ${waysideCrosses.length}, wayside shrines ${allShrines.length}, street furniture ${furniture.length}, firepits ${firepits.length}`);
+  log(
+    `power: ${powerPoles.length} poles/towers, ${powerLines.length} line ways, chimneys ${chimneys.length}, comm towers ${commTowers.length}, hunting stands ${huntingStands.length}, wayside crosses ${waysideCrosses.length}, wayside shrines ${allShrines.length}, street furniture ${furniture.length}, firepits ${firepits.length}`,
+  );
 
   const grid = new Float32Array(NX * NZ);
   let minH = Infinity,
@@ -86,10 +146,19 @@ async function main() {
     }
   }
   log(
-    `terrain grid ${NX}Ã—${NZ} from DMR 5.0 (${stepX.toFixed(1)}Ã—${stepZ.toFixed(1)} m), elevation ${minH.toFixed(0)}â€“${maxH.toFixed(0)} m`,
+    `terrain grid ${NX}×${NZ} from DMR 5.0 (${stepX.toFixed(1)}×${stepZ.toFixed(1)} m), elevation ${minH.toFixed(0)}–${maxH.toFixed(0)} m`,
   );
 
-  const sculptStats = sculptTerrain(grid, { roads, rails, waters, waterLines, x0, z0, stepX, stepZ });
+  const sculptStats = sculptTerrain(grid, {
+    roads,
+    rails,
+    waters,
+    waterLines,
+    x0,
+    z0,
+    stepX,
+    stepZ,
+  });
   minH = Infinity;
   maxH = -Infinity;
   for (let i = 0; i < grid.length; i++) {
@@ -97,16 +166,17 @@ async function main() {
     if (grid[i] > maxH) maxH = grid[i];
   }
   log(
-    `sculpted terrain: ${sculptStats.graded} graded road nodes, ${sculptStats.carved} carved channel nodes (up to ${sculptStats.deepest} m deep); final elevation ${minH.toFixed(0)}â€“${maxH.toFixed(0)} m`,
+    `sculpted terrain: ${sculptStats.graded} graded road nodes, ${sculptStats.carved} carved channel nodes (up to ${sculptStats.deepest} m deep); final elevation ${minH.toFixed(0)}–${maxH.toFixed(0)} m`,
   );
 
   const scale = 0.1;
   const ints = new Int16Array(grid.length);
   for (let i = 0; i < grid.length; i++)
     ints[i] = Math.round((grid[i] - minH) / scale);
-  fs.writeFileSync(
-    path.join(OUT_DIR, "terrain.bin"),
-    Buffer.from(ints.buffer, ints.byteOffset, ints.byteLength),
+  const terrainBuffer = Buffer.from(
+    ints.buffer,
+    ints.byteOffset,
+    ints.byteLength,
   );
 
   // ---- full city dataset: meta (projection, terrain grid, class tables) plus
@@ -118,13 +188,15 @@ async function main() {
   const spawn = pickSpawn(roads, buildings, spawnHint);
   const inB = (x, z) => x >= T_X0 && x <= T_X1 && z >= T_Z0 && z <= T_Z1;
   const polyIn = (p) => {
-    for (let i = 0; i + 1 < p.length; i += 2) if (inB(p[i], p[i + 1])) return true;
+    for (let i = 0; i + 1 < p.length; i += 2)
+      if (inB(p[i], p[i + 1])) return true;
     return false;
   };
-  const filt = (arr, getP) => arr.filter((it) => {
-    const p = getP(it);
-    return Array.isArray(p) ? polyIn(p) : inB(it.x, it.z);
-  });
+  const filt = (arr, getP) =>
+    arr.filter((it) => {
+      const p = getP(it);
+      return Array.isArray(p) ? polyIn(p) : inB(it.x, it.z);
+    });
   // Drop every feature lying entirely outside the terrain bounds, in
   // every layer: ways touching the extract bbox can sit kilometres past
   // the textured edge. Node layers are already bounds-checked and line
@@ -156,10 +228,11 @@ async function main() {
   const shrinesF = filt(allShrines, () => null);
   const furnitureF = filt(furniture, () => null);
   const treePointsF = treePoints.filter(([x, z]) => inB(x, z));
-  writeCityJson(OUT_DIR, {
+  const generated = new Date().toISOString();
+  const cityData = {
     meta: {
       name: CITY_NAME,
-      generated: new Date().toISOString(),
+      generated,
       origin: { lat: lat0, lon: lon0 },
       bbox: BBOX,
       bounds: { x0: T_X0, z0: T_Z0, x1: T_X1, z1: T_Z1 },
@@ -207,16 +280,62 @@ async function main() {
     furniture: furnitureF,
     firepits,
     cadastrals,
-  });
+  };
   log(
     `city.json: ${buildingsF.length} buildings, ${roadsF.length} roads, ${railsF.length} rails, ` +
-    `${greensF.length} greens, ${watersF.length}+${waterLinesF.length} water, ${parkingsF.length} parkings, ` +
-    `${marketplacesF.length} marketplaces, ${treePointsF.length} tree points, ${fencesF.length} fences, ` +
-    `${cadastrals.length} cadastral areas; spawn ${spawn.join(", ")}`,
+      `${greensF.length} greens, ${watersF.length}+${waterLinesF.length} water, ${parkingsF.length} parkings, ` +
+      `${marketplacesF.length} marketplaces, ${treePointsF.length} tree points, ${fencesF.length} fences, ` +
+      `${cadastrals.length} cadastral areas; spawn ${spawn.join(", ")}`,
   );
 
-  await writeChm(grid, { x0, z0, stepX, stepZ });
-  await writeLcm({ x0, z0, stepX, stepZ });
+  // Stage the whole dataset, then commit it file by file with the manifest
+  // LAST. The manifest is the commit marker: it versions every generated
+  // file (runtime cache-busting) and carries byte lengths + SHA-256 hashes
+  // the loader verifies, so a partial/interrupted bake or deploy can never
+  // silently mix city/terrain/raster generations. Optional rasters that
+  // were not produced this run are removed, not left stale.
+  const staging = path.join(OUT_DIR, `.staging-${process.pid}-${Date.now()}`);
+  fs.mkdirSync(staging, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(staging, "terrain.bin"), terrainBuffer);
+    writeCityJson(staging, cityData);
+    const present = {
+      "city.json": true,
+      "terrain.bin": true,
+      "chm.bin": await writeChm(grid, { x0, z0, stepX, stepZ }, staging),
+      "lcm.bin": await writeLcm({ x0, z0, stepX, stepZ }, staging),
+    };
+    const files = {};
+    for (const [name, isPresent] of Object.entries(present)) {
+      if (!isPresent) continue;
+      const data = fs.readFileSync(path.join(staging, name));
+      files[name] = {
+        bytes: data.byteLength,
+        sha256: crypto.createHash("sha256").update(data).digest("hex"),
+      };
+    }
+    const datasetId =
+      generated.replace(/[^0-9A-Za-z]+/g, "-") +
+      "-" +
+      files["city.json"].sha256.slice(0, 12);
+    fs.writeFileSync(
+      path.join(staging, "data-manifest.json"),
+      JSON.stringify({ schema: 1, datasetId, generated, files }, null, 2) +
+        "\n",
+    );
+    for (const [name, isPresent] of Object.entries(present)) {
+      const dest = path.join(OUT_DIR, name);
+      if (isPresent) fs.renameSync(path.join(staging, name), dest);
+      else fs.rmSync(dest, { force: true });
+    }
+    fs.renameSync(
+      path.join(staging, "data-manifest.json"),
+      path.join(OUT_DIR, "data-manifest.json"),
+    );
+    log(`dataset ${datasetId}: ${Object.keys(files).join(", ")}`);
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
 
   log(`wrote terrain outputs in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 }

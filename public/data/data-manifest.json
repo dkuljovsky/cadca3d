@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "datasetId": "2026-12-26T12-43-24-236Z-fc2c11f3f039",
+  "generated": "2026-12-26T12:43:24.236Z",
+  "files": {
+    "city.json": {
+      "bytes": 4800369,
+      "sha256": "fc2c11f3f03979ba67524e363500cbbb71b41ba7586b1d7d1192985652e55e1c"
+    },
+    "terrain.bin": {
+      "bytes": 2097152,
+      "sha256": "27971297278cc8fbf1f462a5e0ac66ac052532724e50ee30ba529bab00f206c0"
+    },
+    "lcm.bin": {
+      "bytes": 1048576,
+      "sha256": "6aa86ff107ded43db78f4ddef1f1c0d11276f5c4a644a97a6fff103144b66fff"
+    }
+  }
+}

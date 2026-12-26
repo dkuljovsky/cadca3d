@@ -62,7 +62,11 @@ function growGreen(lcm, nx, nz, stepX, stepZ) {
   return added;
 }
 
-export async function writeChm(grid, { x0, z0, stepX, stepZ }) {
+export async function writeChm(
+  grid,
+  { x0, z0, stepX, stepZ },
+  outDir = OUT_DIR,
+) {
   // ---- optional canopy height model (CHM = DSM - DTM) for lidar tree heights
   // Provide either:
   //  - .cache/dsm-mosaic.bin + .cache/dsm-mosaic.json (same format as DMR mosaic), or
@@ -125,20 +129,21 @@ export async function writeChm(grid, { x0, z0, stepX, stepZ }) {
       }
     }
     fs.writeFileSync(
-      path.join(OUT_DIR, "chm.bin"),
+      path.join(outDir, "chm.bin"),
       Buffer.from(chm.buffer, chm.byteOffset, chm.byteLength),
     );
     log(
       `chm: wrote ${NX}×${NZ} canopy-height grid (${chmFilled} cells > 0.5m) -> chm.bin`,
     );
-  } else {
-    log(
-      "chm: no DSM source found (.cache/dsm.tif or .cache/dsm-mosaic.bin+json). Trees will use procedural heights until a DSM/DMP source is provided.",
-    );
+    return true;
   }
+  log(
+    "chm: no DSM source found (.cache/dsm.tif or .cache/dsm-mosaic.bin+json). Trees will use procedural heights until a DSM/DMP source is provided.",
+  );
+  return false;
 }
 
-export async function writeLcm({ x0, z0, stepX, stepZ }) {
+export async function writeLcm({ x0, z0, stepX, stepZ }, outDir = OUT_DIR) {
   // ---- optional land-cover import (Copernicus/WorldCover-style RGB GeoTIFF)
   // Drop a classified RGB GeoTIFF (e.g. coverage.tiff) in .cache/ to bake green coverage.
   // Writes public/data/lcm.bin (Uint8, NX*NZ) with classes: 0 none,1 forest,2 grass,3 scrub,4 farmland.
@@ -232,16 +237,18 @@ export async function writeLcm({ x0, z0, stepX, stepZ }) {
         }
       }
       fs.writeFileSync(
-        path.join(OUT_DIR, "lcm.bin"),
+        path.join(outDir, "lcm.bin"),
         Buffer.from(lcm.buffer, lcm.byteOffset, lcm.byteLength),
       );
       log(
         `lcm: wrote ${NX}×${NZ} land-cover grid (${filled} green cells, +${grown} grown; forest=${classCounts[1]} grass=${classCounts[2]} scrub=${classCounts[3]} farmland=${classCounts[4]}) -> lcm.bin`,
       );
+      return true;
     } catch (e) {
       log(`lcm: failed: ${e.message}`);
+      return false;
     }
-  } else {
-    log("lcm: no land-cover GeoTIFF found in .cache (coverage.tiff/lcm.tif).");
   }
+  log("lcm: no land-cover GeoTIFF found in .cache (coverage.tiff/lcm.tif).");
+  return false;
 }

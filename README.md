@@ -1,4 +1,4 @@
-﻿# Čadca 3D — walkable map
+# Čadca 3D — walkable map
 
 A first-person, walkable 3D map of **Čadca, Slovakia**, generated from real OpenStreetMap geometry and real elevation data. Built with [Three.js](https://threejs.org/) and [Vite](https://vite.dev/).
 
@@ -30,20 +30,26 @@ Open the page, click **Click to explore**, and walk around. (If the browser bloc
 | `F`                      | Toggle fly mode                                                                           |
 | `V`                      | Toggle drive mode (arcade car: W/S throttle & brake, A/D steer, Space handbrake)          |
 | `R`                      | Teleport the car to the nearest drivable road (drive mode)                                |
+| `C`                      | Toggle chase / hood camera (drive mode)                                                   |
+| `B`                      | Mute / unmute car sound (drive mode)                                                      |
 | Mouse wheel              | Fly speed (in fly mode)                                                                   |
 | `N`                      | Cycle time of day (Day → Sunset → Night → Sunrise)                                        |
 | `L`                      | Toggle low performance mode                                                               |
 | `P`                      | Copy a shareable link to the current view (position, height, look direction, time of day) |
-| `H`                      | Hide / show the controls panel                                                            |
-| `M`                      | Hide / show the minimap                                                                   |
+| `H`                      | Hide / show the status panel                                                              |
+| `M`                      | Open / close the full map                                                                 |
+| `U`                      | Hide / show all UI                                                                       |
 | `Esc`                    | Release the mouse                                                                         |
 
 ## How the map is made
 
-All scene data is pre-baked into two static files in `public/data/`, so the app boots without any runtime API calls:
+All scene data is pre-baked into static files in `public/data/`, so the app boots without any runtime API calls:
 
 - `city.json` — projected local-metre geometry for buildings, roads, rails, water, green areas, and `meta`
 - `terrain.bin` — 1024 × 1024 height grid of `Int16` values (0.1 m units, little endian), ~12.6 × 13.7 m spacing
+- `lcm.bin` / `chm.bin` — optional land-cover and canopy-height grids (when their sources are available)
+- `data-manifest.json` — dataset id plus per-file byte length and SHA-256; written last by the pipeline as the commit marker, so a partial bake can never mix data generations. The app fetches data files versioned by dataset id and verifies them against the manifest
+- `custom.json` — hand-maintained overlay (see below), never touched by the pipeline
 
 ### Regenerating the data
 
@@ -80,6 +86,19 @@ The PBF source (Žilina region) is `PBF_URL` in the same file. For a city in a d
 
 Then run `npm run fetch` and restart (or let Vite reload) the dev server.
 
+### Custom overlay and landmark models
+
+`public/data/custom.json` can add or override buildings and place custom GLB models (put the `.glb` in `public/models/` and reference it from the overlay). It is fetched fresh on every boot and applied on top of the generated dataset, so hand-placed landmarks survive data regeneration.
+
+### Tree impostor model
+
+`public/models/trees.glb` holds the extracted tree/shrub models that are baked into billboard textures at startup. Regenerate and re-optimize it with:
+
+```bash
+npm run trees            # extract from .cache/vegetation.glb, then optimize
+npm run optimize:trees   # just re-optimize (1024px WebP textures + meshopt geometry)
+```
+
 ## Project structure
 
 ```
@@ -87,11 +106,20 @@ index.html              overlay, HUD, minimap, loading markup
 src/
   main.js               boot, renderer, lighting presets, HUD, URL debug params, frame loop
   terrain.js            height sampler + terrain mesh + vertex-color land cover
-  buildings.js          merged wall/roof meshes, facade UVs, collision spatial hash
+  buildings/            merged wall/roof meshes, facade UVs, collision spatial hash
   player.js             first-person controller: walk, sprint, jump, fly, collision, mouse look
-  minimap.js            vector top-down minimap drawn live around the player
-  textures.js           procedural asphalt, facade, window emissive textures
+  car.js                arcade driving: physics, chase camera, engine audio
+  minimap.js            vector top-down minimap + full map drawn live around the player
+  customModels.js       custom.json overlay and landmark GLB placement
+  postfx.js             bloom / FXAA / colour-grade chain
+  touch.js              touch controls
+  times.js / sun.js     time-of-day presets and solar position
+  stars.js              night sky
+  cadastral.js          cadastral parcel lookup for the status panel
+  quality.js / perf.js  quality presets, adaptive resolution, stats overlay
+  textures/             procedural asphalt, facade, window emissive textures
   geo.js                point-in-polygon, polyline helpers, spatial indices
+  coop.js               cooperative yielding so loading stays responsive
   style.css             UI styling
   nature/               vegetation, water, surfaces and street furniture
     index.js            barrel re-exporting every nature builder
@@ -99,6 +127,7 @@ src/
     water.js            water polygons + stream ribbons
     surfaces.js         parking lots and paved squares
     trees.js            instanced forest and OSM-point trees
+    treeImpostors.js    bakes trees.glb models into billboard textures
     landmarks.js        landmark ground dressing
     grounds.js          pools, running tracks, roof-only structures, stadiums
     transport.js        platforms, bus stops/stations, crossings, shelters, signals
@@ -112,6 +141,8 @@ src/
     build.js            assembles the road, rail and bridge meshes
 scripts/
   fetch-city.mjs        pipeline orchestrator: OSM + LiDAR → public/data/
+  extract-trees.mjs     extracts tree/shrub species from the source pack GLB
+  optimize-trees.mjs    shrinks trees.glb (WebP textures, meshopt geometry)
   download-pbf.mjs      parallel-chunk downloader for the OSM extract
   road-profile.mjs      smoothed design-grade profiles for roads/rails
   lib/
@@ -125,7 +156,8 @@ scripts/
       layers.mjs        OSM elements → buildings/roads/greens/... layers
       sculpt.mjs        road & rail bed grading, river channel carving
       aux.mjs           optional canopy-height (CHM) and land-cover (LCM) grids
-public/data/            generated dataset (city.json, terrain.bin, ...)
+public/data/            generated dataset (city.json, terrain.bin, data-manifest.json, ...)
+public/models/          trees.glb and custom landmark models
 .cache/                 cached OSM extract and LiDAR mosaic (created by the fetch script)
 ```
 
@@ -153,8 +185,9 @@ Useful for screenshots and jumping around:
 | `?low=1`                 | Low-performance mode: no post-fx, 1× pixel ratio, no shadows, fewer trees, shorter draw distances |
 | `?adaptive=0`            | Disable adaptive resolution scaling                                                               |
 | `?stats=1`               | Performance overlay: frame-time graph, draw calls, triangles, streamed tree counts                |
+| `?debug`                 | Verbose console logging and the `window.__city` debug handle (also on in dev and `?shot`)         |
 
-`window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, trees, surfaces, viewUrl }` for console tinkering. `viewUrl()` returns the same link that pressing `P` copies to the clipboard.
+With `?debug`, `window.__city` exposes `{ city, terrain, player, scene, camera, renderer, applyTime, bld, roads, car, trees, surfaces, viewUrl }` for console tinkering. `viewUrl()` returns the same link that pressing `P` copies to the clipboard.
 
 ## Attribution
 

@@ -17,9 +17,14 @@ export function densestCluster(buildings, cell = 100) {
   for (const b of buildings) {
     const p = b.p || [];
     const n = Math.max(1, Math.floor(p.length / 2) - 1);
-    let cx = 0, cz = 0;
-    for (let i = 0; i < n; i++) { cx += p[i * 2]; cz += p[i * 2 + 1]; }
-    cx /= n; cz /= n;
+    let cx = 0,
+      cz = 0;
+    for (let i = 0; i < n; i++) {
+      cx += p[i * 2];
+      cz += p[i * 2 + 1];
+    }
+    cx /= n;
+    cz /= n;
     const key = Math.floor(cx / cell) + "," + Math.floor(cz / cell);
     let a = cells.get(key);
     if (!a) cells.set(key, (a = []));
@@ -45,17 +50,29 @@ export function pickSpawn(roadWays, buildings, hint) {
   const grid = new Map();
   for (let bi = 0; bi < buildings.length; bi++) {
     const p = buildings[bi].p;
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let minX = Infinity,
+      maxX = -Infinity,
+      minZ = Infinity,
+      maxZ = -Infinity;
     for (let i = 0; i < p.length; i += 2) {
-      const x = p[i], z = p[i + 1];
+      const x = p[i],
+        z = p[i + 1];
       if (x < minX) minX = x;
       if (x > maxX) maxX = x;
       if (z < minZ) minZ = z;
       if (z > maxZ) maxZ = z;
     }
     const rec = { p, holes: buildings[bi].holes || null };
-    for (let cz = Math.floor(minZ / CELL); cz <= Math.floor(maxZ / CELL); cz++) {
-      for (let cx = Math.floor(minX / CELL); cx <= Math.floor(maxX / CELL); cx++) {
+    for (
+      let cz = Math.floor(minZ / CELL);
+      cz <= Math.floor(maxZ / CELL);
+      cz++
+    ) {
+      for (
+        let cx = Math.floor(minX / CELL);
+        cx <= Math.floor(maxX / CELL);
+        cx++
+      ) {
         const key = cx + "," + cz;
         let a = grid.get(key);
         if (!a) grid.set(key, (a = []));
@@ -74,23 +91,39 @@ export function pickSpawn(roadWays, buildings, hint) {
     return false;
   };
 
-  let nearest = null, nearestD = Infinity;
-  let open = null, openD = Infinity;
+  let nearest = null,
+    nearestD = Infinity;
+  let open = null,
+    openD = Infinity;
   for (const r of roadWays) {
     const p = r.p;
     for (let i = 0; i < p.length; i += 2) {
-      const x = p[i], z = p[i + 1];
+      const x = p[i],
+        z = p[i + 1];
       const d = (x - hint[0]) ** 2 + (z - hint[1]) ** 2;
-      if (d < nearestD) { nearestD = d; nearest = [x, z]; }
-      if (d < openD && !blocked(x, z)) { openD = d; open = [x, z]; }
+      if (d < nearestD) {
+        nearestD = d;
+        nearest = [x, z];
+      }
+      if (d < openD && !blocked(x, z)) {
+        openD = d;
+        open = [x, z];
+      }
     }
   }
   return (open || nearest || hint).map(round1);
 }
 
+/** Write a file via a temp sibling + rename, so readers never see a partial file. */
+export function writeFileAtomic(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, data);
+  fs.renameSync(tmp, file);
+  return file;
+}
+
 /** Write the full city dataset. Returns the file path. */
 export function writeCityJson(outDir, city) {
-  const file = path.join(outDir, "city.json");
-  fs.writeFileSync(file, JSON.stringify(city));
-  return file;
+  return writeFileAtomic(path.join(outDir, "city.json"), JSON.stringify(city));
 }
