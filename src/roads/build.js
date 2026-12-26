@@ -41,9 +41,19 @@ export async function prepareBridgeDecks(city, terrain) {
   for (let i = 0; i < city.roads.length; i++) {
     await slice();
     const r = city.roads[i];
+    const p = subdivideFlat(r.p, 5);
+    const nodeByXY = new Map();
+    if (r.nd) for (let j = 0; j + 1 < r.p.length; j += 2)
+      if (r.nd[j / 2] != null)
+        nodeByXY.set(Math.round(r.p[j] * 10) + "," + Math.round(r.p[j + 1] * 10), r.nd[j / 2]);
+    const nd = r.nd ? p.reduce((ids, value, j) => {
+      if ((j & 1) === 0) ids.push(nodeByXY.get(Math.round(value * 10) + "," + Math.round(p[j + 1] * 10)) ?? null);
+      return ids;
+    }, []) : undefined;
     roadWays[i] = {
       ...r,
-      p: subdivideFlat(r.p, 5),
+      p,
+      ...(nd ? { nd } : {}),
       isSteps: classes[r.k]?.name === "steps",
     };
   }
