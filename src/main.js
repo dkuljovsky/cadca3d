@@ -10,7 +10,7 @@ import { createDprController, createStatsOverlay } from "./perf.js";
 import { qualityPreset } from "./quality.js";
 import { createTerrain, paintTerrain, buildTerrainMesh, flattenPitches } from "./terrain.js";
 import { buildBuildings } from "./buildings/index.js";
-import { buildRoads, prepareBridgeDecks, designRoads } from "./roads/index.js";
+import { buildRoads, prepareBridgeDecks, designRoads, settleRailBeds } from "./roads/index.js";
 import { PATH_CLASSES } from "./roads/ribbons.js";
 import { carveWater } from "./nature/riverbed.js";
 import { levelLots } from "./nature/lots.js";
@@ -441,6 +441,10 @@ async function boot() {
   await levelLots(terrain, city, { planes: roadDesign?.lotPlanes });
   flattenPitches(terrain, city);
   __mark("levelLots");
+  // Final railway bed pass: terrain under rails is smoothed and kept below
+  // fixed rail decks/ramps; ground rails are then drawn on this exact profile.
+  await settleRailBeds(terrain, city, roadPre);
+  __mark("railBeds");
   if (roadDesign)
     console.info("road design", {
       ways: roadDesign.ways,
