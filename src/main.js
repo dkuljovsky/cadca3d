@@ -1094,6 +1094,15 @@ async function boot() {
   const chaseCam = new ChaseCamera(camera, (x, z, yRef) =>
     player.surfaceAt(x, z, yRef),
   );
+  // In drive mode, mouse/touch look orbits the chase camera around the car
+  // instead of rotating the on-foot player. After inactivity the camera eases
+  // back behind the car (handled inside ChaseCamera).
+  player.onLook = (dx, dy) => {
+    if (!driveMode) return false;
+    const sens = player.lookSens / (1 + player.zoom * 3.2);
+    chaseCam.orbitBy(-dx * sens, -dy * sens);
+    return true;
+  };
   const carAudio = new CarAudio();
   let driveMode = false;
   function resetCarToRoad() {
@@ -1138,6 +1147,7 @@ async function boot() {
     const rot =
       dir >= 0 ? Math.atan2(best.dx, best.dz) : Math.atan2(-best.dx, -best.dz);
     car.reset(best.x, y, best.z, rot);
+    chaseCam.resetOrbit();
     chaseCam.snap();
     toast("Auto presunuté na najbližšiu cestu");
   }

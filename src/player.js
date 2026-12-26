@@ -71,6 +71,7 @@ export class Player {
     this._zoomEl = null;
     this.onAction = null;
     this.onLockChange = null;
+    this.onLook = null; // (dx, dy) => true if consumed
 
     camera.rotation.order = "YXZ";
     camera.position.set(this.pos.x, this.pos.y + EYE, this.pos.z);
@@ -149,6 +150,7 @@ export class Player {
   }
 
   look(dx, dy) {
+    if (this.onLook?.(dx, dy)) return;
     const sens = this.lookSens / (1 + this.zoom * 3.2);
     this._turnRate = Math.min(12, this._turnRate + Math.abs(dx * sens) * 6);
     this.yaw -= dx * sens;

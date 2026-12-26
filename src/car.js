@@ -1793,6 +1793,24 @@ export class ChaseCamera {
     this.roll = 0;
     this.baseFov = camera.fov;
     this.ready = false;
+    // Manual orbit around the car (mouse/touch drag while driving).
+    // After a short idle period it eases back to the default chase view.
+    this.orbitYaw = 0;
+    this.orbitPitch = 0;
+    this.orbitIdle = 999;
+    this.orbitReturnDelay = 1.8;
+  }
+
+  orbitBy(yawDelta, pitchDelta) {
+    this.orbitYaw = angDiff(this.orbitYaw + yawDelta, 0);
+    this.orbitPitch = clamp(this.orbitPitch + pitchDelta, -0.45, 0.75);
+    this.orbitIdle = 0;
+  }
+
+  resetOrbit() {
+    this.orbitYaw = 0;
+    this.orbitPitch = 0;
+    this.orbitIdle = 999;
   }
 
   toggle() {
@@ -1809,6 +1827,16 @@ export class ChaseCamera {
     const speed = car.speedMs;
     const k = (rate) => 1 - Math.exp(-dt * rate);
 
+    // Return manual orbit to the default view after inactivity.
+    this.orbitIdle += dt;
+    if (this.orbitIdle > this.orbitReturnDelay) {
+      const t = k(2.5);
+      this.orbitYaw += angDiff(0, this.orbitYaw) * t;
+      this.orbitPitch += (0 - this.orbitPitch) * t;
+      if (Math.abs(this.orbitYaw) < 0.0005) this.orbitYaw = 0;
+      if (Math.abs(this.orbitPitch) < 0.0005) this.orbitPitch = 0;
+    }
+
     // Direction the camera looks along: blend heading toward velocity direction
     // smoothly (no hard speed threshold, which caused snaps around ~2 m/s).
     const velYaw = Math.atan2(car.velocity.x, car.velocity.z);
@@ -1824,12 +1852,15 @@ export class ChaseCamera {
     }
     this.yaw += angDiff(targetYaw, this.yaw) * k(this.mode === "hood" ? 10 : 3.2);
 
-    const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
+    const camYaw = this.yaw + this.orbitYaw;
+    const sy = Math.sin(camYaw), cy = Math.cos(camYaw);
+    const fy = Math.sin(this.yaw), fcy = Math.cos(this.yaw);
+    const pitchOff = this.orbitPitch;
     let camPos, lookAt;
     if (this.mode === "hood") {
       const sn = Math.sin(car.rotation), cs = Math.cos(car.rotation);
       camPos = new THREE.Vector3(car.position.x + sn * 0.55 + cs * 0.38, car.position.y + 1.2 + car.bounce, car.position.z + cs * 0.55 - sn * 0.38);
-      lookAt = new THREE.Vector3(camPos.x + sy * 30, camPos.y - 0.4 + Math.tan(car.pitchS) * 30, camPos.z + cy * 30);
+      lookAt = new THREE.Vector3(camPos.x + sy * 30, camPos.y - 0.4 + Math.tan(car.pitchS) * 30 - pitchOff * 8, camPos.z + cy * 30);
     } else {
       const dist = 6.4 + Math.min(speed, 45) * 0.03;
       const height = 2.15 + Math.min(speed, 45) * 0.012;
@@ -1838,8 +1869,13 @@ export class ChaseCamera {
       this.pos.x += (car.position.x - this.pos.x) * posK;
       this.pos.z += (car.position.z - this.pos.z) * posK;
       this.pos.y += (car.position.y - this.pos.y) * (this.ready ? k(4) : 1);
-      camPos = new THREE.Vector3(this.pos.x - sy * dist, this.pos.y + height, this.pos.z - cy * dist);
-      lookAt = new THREE.Vector3(this.pos.x + sy * 7, this.pos.y + 1.1 + Math.min(speed, 40) * 0.01, this.pos.z + cy * 7);
+      const lift = pitchOff * 2.2;
+      camPos = new THREE.Vector3(this.pos.x - sy * dist, this.pos.y + height + lift, this.pos.z - cy * dist);
+      // While orbited, keep the car centered; otherwise look down the road.
+      const orbitAmt = Math.min(1, Math.abs(this.orbitYaw) / 0.6);
+      const lookDist = 7 * (1 - orbitAmt);
+      const lookY = this.pos.y + 1.1 + Math.min(speed, 40) * 0.01 - pitchOff * 1.8;
+      lookAt = new THREE.Vector3(this.pos.x + fy * lookDist, lookY, this.pos.z + fcy * lookDist);
       // keep above the ground / road / deck
       const gy = this.surfaceAt(camPos.x, camPos.z, camPos.y + 0.5);
       if (camPos.y < gy + 0.9) camPos.y = gy + 0.9;
@@ -1873,6 +1909,7 @@ export class ChaseCamera {
       this.camera.updateProjectionMatrix();
     }
     this.ready = false;
+    this.resetOrbit();
   }
 }
 
