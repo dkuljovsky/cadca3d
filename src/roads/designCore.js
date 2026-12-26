@@ -530,7 +530,20 @@ export function designRoadsCore(terrain, city, { roadWays, decks, nRoad }, onPro
       if (t >= 0.999) { pin[k] = 1; any = true; nFeed++; }
     }
     if (!any) continue;
-    const lim = (k) => w.grp.g * (w.arc[k + 1] - w.arc[k]) * 0.97;
+    // between two pinned nodes the road has to climb whatever the grade limit says: spread the unavoidable
+    // excess evenly over the span instead of letting the sweeps below dump it as a step next to one pin
+    const spread = new Float64Array(w.n).fill(1);
+    let prev = -1;
+    for (let k = 0; k < w.n; k++) {
+      if (!pin[k]) continue;
+      if (prev >= 0 && k - prev > 1) {
+        const need = Math.abs(y[w.v0 + k] - y[w.v0 + prev]) / (w.arc[k] - w.arc[prev]);
+        const f = need / (w.grp.g * 0.97);
+        if (f > 1) for (let q = prev; q < k; q++) spread[q] = f * 1.02;
+      }
+      prev = k;
+    }
+    const lim = (k) => w.grp.g * (w.arc[k + 1] - w.arc[k]) * 0.97 * spread[k];
     for (let pass = 0; pass < 2; pass++) {
       for (let k = 1; k < w.n; k++) if (!pin[k]) { const l = lim(k - 1), a0 = y[w.v0 + k - 1]; y[w.v0 + k] = clamp(y[w.v0 + k], a0 - l, a0 + l); }
       for (let k = w.n - 2; k >= 0; k--) if (!pin[k]) { const l = lim(k), a1 = y[w.v0 + k + 1]; y[w.v0 + k] = clamp(y[w.v0 + k], a1 - l, a1 + l); }
