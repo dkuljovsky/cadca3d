@@ -552,6 +552,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     return out;
   };
 
+  const tunnelWay = (r) => !!r.tu;
   const junctionEnds = []; // {x,z,hw,y,idx}
   const roadVerts = [];    // {x,z,hw,y,idx} every vehicle-road vertex
   for (let idx = 0; idx < roadWays.length; idx++) {
@@ -623,13 +624,17 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
               : skirtPath
       : skirt;
     const bd = decks.get(idx);
-    if (!isPath && !isService) {
+    if (!isPath && !tunnelWay(r)) {
       const nPts = r.p.length / 2;
+      // pads must sit on the designed road surface, not on the terrain (a cut or fill leaves them buried)
+      const prof = !bd && pre && pre.design ? pre.design.profile(idx) : null;
+      let arc = 0;
       for (let vi = 0; vi < nPts; vi++) {
         const x = r.p[vi * 2], z = r.p[vi * 2 + 1];
+        if (vi) arc += Math.hypot(x - r.p[vi * 2 - 2], z - r.p[vi * 2 - 1]);
         const rec = {
           x, z, hw: width / 2, idx,
-          y: bd ? bd.deck[vi] : terrain.heightAt(x, z) + 0.2,
+          y: bd ? bd.deck[vi] : prof ? prof(arc) + 0.2 : terrain.heightAt(x, z) + 0.2,
         };
         roadVerts.push(rec);
         if (vi === 0 || vi === nPts - 1) junctionEnds.push(rec);
@@ -975,7 +980,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       let maxHw = end.hw, y = end.y, arms = 0;
       for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) {
         const arr = vGrid.get(
-          Math.floor(end.x / 8) + gx + "," + Math.floor(end.z / 8) + gz);
+          (Math.floor(end.x / 8) + gx) + "," + (Math.floor(end.z / 8) + gz));
         if (!arr) continue;
         for (const v of arr) {
           if (v.idx === end.idx) continue;
@@ -989,7 +994,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       const key = Math.round(end.x / 4) + "," + Math.round(end.z / 4);
       if (padDone.has(key)) continue;
       padDone.add(key);
-      const R = maxHw * 1.45;
+      const R = maxHw * 1.15;
       const SEG = 16;
       const base = padBuf.pos.length / 3;
       padBuf.pos.push(end.x, y + 0.03, end.z);
@@ -1000,7 +1005,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         padBuf.uv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
       }
       for (let i = 0; i < SEG; i++)
-        padBuf.idx.push(base, base + 1 + i, base + 2 + i);
+        padBuf.idx.push(base, base + 2 + i, base + 1 + i);
       pads++;
     }
     console.info(`[roads] junction pads: ${pads}`);
