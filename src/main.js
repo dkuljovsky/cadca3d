@@ -64,6 +64,7 @@ import {
   makeRubbleTexture,
 } from "./textures/index.js";
 import { smoothRoadBeds } from "./roads/roadbeds.js";
+import { demoteTrivialTunnels } from "./roads/tunnels.js";
 import { createPostFX } from "./postfx.js";
 import { solarPosition, sunVector, CADCA } from "./sun.js";
 import { setupTouch } from "./touch.js";
@@ -402,6 +403,7 @@ async function boot() {
   await pauseFrame();
   const terrain = createTerrain(city.meta, tbuf);
   __mark("createTerrain");
+  demoteTrivialTunnels(city, terrain);
   await smoothRoadBeds(terrain, city);
   __mark("smoothRoadBeds");
   // network-wide road design: smooth, grade-limited profiles; terrain is cut/filled to match.

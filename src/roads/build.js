@@ -496,6 +496,8 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         if (s.isPath || s.isRail || s.wi === selfIdx || s.hw <= hwSelf + 0.4) continue;
         const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
         let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
+        // an interior vertex is covered by its neighbouring segment, only the way's own ends are caps
+        if ((t < 0 && !s.first) || (t > 1 && !s.last)) continue;
         // past the open end of a way there is no carriageway: a road continuing into another
         // (end to end) must not be cut back by the width of the other one
         // (only a true continuation: the other way leaves the node in the direction we arrive from)
@@ -1054,7 +1056,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           y = Math.min(y, v.y);
         }
       }
-      if (!arms || maxHw < 3.2) continue;
+      if (!arms || maxHw < 1.0) continue;
       // a straight run (arms of different ways pointing in opposite directions) leaves no wedge to fill
       let maxDot = -1;
       for (let i = 0; i < nodeArms.length; i++)
@@ -1076,14 +1078,14 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         const A = sorted[i], B = sorted[(i + 1) % sorted.length];
         let gap = B.ang - A.ang;
         if (gap <= 0) gap += Math.PI * 2;
-        if (sorted.length < 2 || gap < 0.15 || gap > 3.05) continue; // overlapping arms / straight side
+        if (sorted.length < 2 || gap < 0.15 || gap > 4.2) continue; // overlapping arms; a reflex gap is the outer wedge of a slight bend
         // gap lies CCW from A (towards B): in x-z plane with atan2(z,x) the CCW normal of A is (-dz, dx)
         const p1x = cx + (-A.dz) * A.hw, p1z = cz + A.dx * A.hw;
         const p2x = cx + B.dz * B.hw, p2z = cz + (-B.dx) * B.hw;
         // miter: intersection of the two edge lines p1 + t*A and p2 + u*B
         const det = A.dx * B.dz - A.dz * B.dx;
         let mx = null, mz = 0;
-        if (Math.abs(det) > 1e-3) {
+        if (gap < 3.05 && Math.abs(det) > 1e-3) {
           const t = ((p2x - p1x) * B.dz - (p2z - p1z) * B.dx) / det;
           const mxx = p1x + A.dx * t, mzz = p1z + A.dz * t;
           if (t > 0 && Math.hypot(mxx - cx, mzz - cz) < 2.2 * Math.max(A.hw, B.hw)) { mx = mxx; mz = mzz; }

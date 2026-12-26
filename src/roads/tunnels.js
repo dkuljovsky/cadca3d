@@ -46,6 +46,24 @@ function archPoint(x, z, nx, nz, y0, halfW, wallH, crownH, t) {
   return [x + nx * lat, y, z + nz * lat];
 }
 
+/**
+ * OSM marks some short or shallow ways tunnel=yes (an underpass below a railway bridge, say) that
+ * buildTunnelRecord rejects, and a rejected tunnel leaves a hole in the road network. Those ways are
+ * demoted to ordinary surface ways; call before anything reads `tu`.
+ * @returns {number} number of ways demoted
+ */
+export function demoteTrivialTunnels(city, terrain) {
+  let n = 0;
+  for (const [list, kind] of [[city.roads, "road"], [city.rails, "rail"]]) {
+    for (const r of list || []) {
+      if (!r.tu || !r.p) continue;
+      if (buildTunnelRecord(r, kind, r.w || 8, terrain)) continue;
+      r.tu = 0; n++;
+    }
+  }
+  return n;
+}
+
 function buildTunnelRecord(item, kind, width, terrain) {
   const pts = toPairs(item.p);
   if (pts.length < 2) return null;
