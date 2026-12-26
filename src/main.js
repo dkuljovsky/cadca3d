@@ -68,6 +68,9 @@ import { Car, ChaseCamera, CarAudio } from "./car.js";
 import { createMinimap } from "./minimap.js";
 import { createCadastralLocator } from "./cadastral.js";
 import { buildPlaceIndex, searchPlaces } from "./search.js";
+import { installHeightFog } from "./heightFog.js";
+
+installHeightFog();
 import {
   makePavementTexture,
   makeFarmlandTexture,

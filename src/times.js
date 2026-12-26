@@ -80,13 +80,16 @@ export const TIMES = [
     hemiGround: 0x736d66,
     amb: 0.18,
     ambCol: 0xd9d5ec,
-    fog: 0xdfdbe2,
-    fogD: 0.00032,
+    // Morning valley fog: much denser than the other presets, pale and
+    // slightly warm where the low sun catches it. Nearby streets stay
+    // clear, hills across the valley fade into layers.
+    fog: 0xe8e2da,
+    fogD: 0.00105,
     emissive: 0.3,
     treeEmissive: 0.18,
     exposure: 0.88,
     rayleigh: 1.8,
-    turbidity: 7.5,
+    turbidity: 11,
     lamp: 0.5,
     stars: 0,
   },
