@@ -1058,7 +1058,8 @@ async function boot() {
     collision: bld.collision,
     spawn: city.meta.spawn,
     lookAt: city.meta.lookAt,
-    bridgeAt: roads.bridgeAt,
+    // road decks and ground roads, plus the drawn surface of parking lots (the terrain is graded below it)
+    bridgeAt: (x, z, yRef) => Math.max(roads.bridgeAt(x, z, yRef), surfaces?.lotAt ? surfaces.lotAt(x, z, yRef) : -Infinity),
     tunnelAt: roads.tunnelAt,
   });
   player.bounds = city.meta.bounds;
