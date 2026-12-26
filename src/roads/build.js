@@ -636,6 +636,13 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           x, z, hw: width / 2, idx,
           y: bd ? bd.deck[vi] : prof ? prof(arc) + 0.2 : terrain.heightAt(x, z) + 0.2,
         };
+        // unit directions leaving this vertex along the way (used to tell a real junction from a straight run)
+        rec.arms = [];
+        for (const k of [vi - 1, vi + 1]) {
+          if (k < 0 || k >= nPts) continue;
+          const ddx = r.p[k * 2] - x, ddz = r.p[k * 2 + 1] - z, dl = Math.hypot(ddx, ddz) || 1;
+          rec.arms.push([ddx / dl, ddz / dl]);
+        }
         roadVerts.push(rec);
         if (vi === 0 || vi === nPts - 1) junctionEnds.push(rec);
       }
@@ -978,6 +985,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const padDone = new Set();
     for (const end of junctionEnds) {
       let maxHw = end.hw, y = end.y, arms = 0;
+      const nodeArms = end.arms.map((a) => [a[0], a[1], end.idx]);
       for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) {
         const arr = vGrid.get(
           (Math.floor(end.x / 8) + gx) + "," + (Math.floor(end.z / 8) + gz));
@@ -986,22 +994,31 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           if (v.idx === end.idx) continue;
           if (Math.hypot(v.x - end.x, v.z - end.z) > 5) continue;
           arms++;
+          for (const a of v.arms) nodeArms.push([a[0], a[1], v.idx]);
           maxHw = Math.max(maxHw, v.hw);
-          y = Math.max(y, v.y);
+          y = Math.min(y, v.y);
         }
       }
       if (!arms || maxHw < 3.2) continue;
+      // a straight run (arms of different ways pointing in opposite directions) leaves no wedge to fill
+      let maxDot = -1;
+      for (let i = 0; i < nodeArms.length; i++)
+        for (let j = i + 1; j < nodeArms.length; j++)
+          if (nodeArms[i][2] !== nodeArms[j][2])
+            maxDot = Math.max(maxDot, nodeArms[i][0] * nodeArms[j][0] + nodeArms[i][1] * nodeArms[j][1]);
+      if (maxDot < -0.94) continue;
       const key = Math.round(end.x / 4) + "," + Math.round(end.z / 4);
       if (padDone.has(key)) continue;
       padDone.add(key);
-      const R = maxHw * 1.15;
+      // never wider than the widest road, so the pad only fills gaps between ribbons and never shows as a bulge
+      const R = maxHw;
       const SEG = 16;
       const base = padBuf.pos.length / 3;
-      padBuf.pos.push(end.x, y + 0.03, end.z);
+      padBuf.pos.push(end.x, y - 0.06, end.z);
       padBuf.uv.push(0.5, 0.5);
       for (let i = 0; i <= SEG; i++) {
         const a = (i / SEG) * Math.PI * 2;
-        padBuf.pos.push(end.x + Math.cos(a) * R, y + 0.03, end.z + Math.sin(a) * R);
+        padBuf.pos.push(end.x + Math.cos(a) * R, y - 0.06, end.z + Math.sin(a) * R);
         padBuf.uv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
       }
       for (let i = 0; i < SEG; i++)
