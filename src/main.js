@@ -69,6 +69,7 @@ import { createMinimap } from "./minimap.js";
 import { createCadastralLocator } from "./cadastral.js";
 import { buildPlaceIndex, searchPlaces } from "./search.js";
 import { installHeightFog } from "./heightFog.js";
+import { buildTrains } from "./trains.js";
 
 installHeightFog();
 import {
@@ -1142,6 +1143,7 @@ async function boot() {
   await addBuilt("catenary", () =>
     buildCatenary(city, terrain, roads.deckEdgeAt),
   );
+  const trains = buildTrains(city, terrain, scene);
   await addBuilt("bus station areas", () =>
     buildBusStationAreas(city, terrain),
   );
@@ -1324,8 +1326,12 @@ async function boot() {
   // back behind the car (handled inside ChaseCamera).
   player.onLook = (dx, dy) => {
     if (!driveMode) return false;
-    const sens = player.lookSens / (1 + player.zoom * 3.2);
-    chaseCam.orbitBy(-dx * sens, -dy * sens);
+    const sens = (player.lookSens * 0.55) / (1 + player.zoom * 3.2); // orbit is calmer than FPS look
+    // FPS convention, same as walking: mouse right = look right (camera
+    // swings left around the car), mouse up = look up. The previous
+    // negated signs orbited the camera the way the mouse moved, which
+    // pans the view the opposite way and feels inverted.
+    chaseCam.orbitBy(dx * sens, dy * sens);
     return true;
   };
   const carAudio = new CarAudio();
@@ -1819,6 +1825,7 @@ async function boot() {
     dpr.update(dt, ADAPTIVE_DPR && !lowQuality);
 
     updateCameraPlanes();
+    trains?.update(dt);
 
     // sky dome and star field follow the camera
     sky.position.copy(camera.position);

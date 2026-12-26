@@ -1797,19 +1797,23 @@ export class ChaseCamera {
     // After a short idle period it eases back to the default chase view.
     this.orbitYaw = 0;
     this.orbitPitch = 0;
+    this.orbitYawT = 0; // targets: mouse writes these, update() eases to them
+    this.orbitPitchT = 0;
     this.orbitIdle = 999;
     this.orbitReturnDelay = 1.8;
   }
 
   orbitBy(yawDelta, pitchDelta) {
-    this.orbitYaw = angDiff(this.orbitYaw + yawDelta, 0);
-    this.orbitPitch = clamp(this.orbitPitch + pitchDelta, -0.45, 0.75);
+    this.orbitYawT = angDiff(this.orbitYawT + yawDelta, 0);
+    this.orbitPitchT = clamp(this.orbitPitchT + pitchDelta, -0.45, 0.75);
     this.orbitIdle = 0;
   }
 
   resetOrbit() {
     this.orbitYaw = 0;
     this.orbitPitch = 0;
+    this.orbitYawT = 0; // targets: mouse writes these, update() eases to them
+    this.orbitPitchT = 0;
     this.orbitIdle = 999;
   }
 
@@ -1830,12 +1834,18 @@ export class ChaseCamera {
     // Return manual orbit to the default view after inactivity.
     this.orbitIdle += dt;
     if (this.orbitIdle > this.orbitReturnDelay) {
+      // ease the targets home; the smoothing below follows
       const t = k(2.5);
-      this.orbitYaw += angDiff(0, this.orbitYaw) * t;
-      this.orbitPitch += (0 - this.orbitPitch) * t;
-      if (Math.abs(this.orbitYaw) < 0.0005) this.orbitYaw = 0;
-      if (Math.abs(this.orbitPitch) < 0.0005) this.orbitPitch = 0;
+      this.orbitYawT += angDiff(0, this.orbitYawT) * t;
+      this.orbitPitchT += (0 - this.orbitPitchT) * t;
+      if (Math.abs(this.orbitYawT) < 0.0005) this.orbitYawT = 0;
+      if (Math.abs(this.orbitPitchT) < 0.0005) this.orbitPitchT = 0;
     }
+    // smooth mouse orbit (raw pointer-lock deltas are jittery); fast
+    // enough to feel direct, slow enough to kill steppiness
+    const ok = k(18);
+    this.orbitYaw += angDiff(this.orbitYawT, this.orbitYaw) * ok;
+    this.orbitPitch += (this.orbitPitchT - this.orbitPitch) * ok;
 
     // Direction the camera looks along: blend heading toward velocity direction
     // smoothly (no hard speed threshold, which caused snaps around ~2 m/s).

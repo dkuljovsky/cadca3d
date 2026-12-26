@@ -533,7 +533,46 @@ export function buildTrees(city, terrain, opts = {}) {
   const kinds = []; // 1=forest, 0=scrub, 2=urban green, 3=sparse yard / cemetery
   const meadowPolys = []; // open ground: never plant generated trees here
   const pitchPolys = []; // sports pitches: keep clear of trees
-  const church = (city.landmarks || []).find((l) => l.t === "church");
+  // main church (for the sparse churchyard planting below); landmarks live
+  // on buildings as b.lm in current data
+  const churchB = (city.buildings || []).find(
+    (b) => b.lm?.t === "church" && /Bartolome/.test(b.lm.n || ""),
+  );
+  const church = churchB
+    ? {
+        x: churchB.p.filter((_, i) => i % 2 === 0).reduce((a, v) => a + v, 0) /
+          (churchB.p.length / 2),
+        z: churchB.p.filter((_, i) => i % 2 === 1).reduce((a, v) => a + v, 0) /
+          (churchB.p.length / 2),
+      }
+    : null;
+  // Parks/gardens/cemeteries with individually mapped OSM trees get NO
+  // procedural planting: the mapped trees are the planting (buildPointTrees
+  // renders all of them there). Procedural scatter would double-plant.
+  const mappedTreePolys = new Set();
+  {
+    const parkLike = (city.greens || []).filter((g) =>
+      ["park", "garden", "cemetery"].includes(types[g.k]),
+    );
+    const counts = new Map();
+    for (const [x, z] of city.treePoints || []) {
+      for (const g of parkLike) {
+        // cheap bbox reject via polygon extent cache on the object
+        if (!g._bb) {
+          let minX = 1e9, minZ = 1e9, maxX = -1e9, maxZ = -1e9;
+          for (let i = 0; i + 1 < g.p.length; i += 2) {
+            minX = Math.min(minX, g.p[i]); maxX = Math.max(maxX, g.p[i]);
+            minZ = Math.min(minZ, g.p[i + 1]); maxZ = Math.max(maxZ, g.p[i + 1]);
+          }
+          g._bb = [minX, minZ, maxX, maxZ];
+        }
+        const [minX, minZ, maxX, maxZ] = g._bb;
+        if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+        if (pointInPoly(x, z, g.p)) counts.set(g, (counts.get(g) || 0) + 1);
+      }
+    }
+    for (const [g, n] of counts) if (n >= 3) mappedTreePolys.add(g);
+  }
   for (const g of city.greens) {
     const t = types[g.k];
     if (t === "forest") {
@@ -568,6 +607,7 @@ export function buildTrees(city, terrain, opts = {}) {
         )
           sparseYard = true;
       }
+      if (mappedTreePolys.has(g)) continue; // mapped trees only, no scatter
       const isCemetery = t === "cemetery";
       forests.push(g.p);
       kinds.push(sparseYard || isCemetery ? 3 : 2);
@@ -692,6 +732,8 @@ export function buildTrees(city, terrain, opts = {}) {
   };
 
   const exclPolys = [];
+  // mapped-tree parks: no procedural planting at all (incl. land-cover)
+  for (const g of mappedTreePolys) exclPolys.push(g.p);
   for (const w of city.waters) exclPolys.push(w);
   for (const p of city.parkings || []) exclPolys.push(p.p || p);
   for (const p of city.paved || []) exclPolys.push(p.p || p);
@@ -1263,6 +1305,26 @@ export function buildPointTrees(city, terrain, opts = {}) {
     return false;
   };
 
+  // Park/garden/cemetery trees are individually mapped landmarks (e.g.
+  // the park around Kostol sv. Bartolomeja) — never thin those out.
+  const parkPolys = [];
+  for (const g of city.greens || []) {
+    const t = types[g.k];
+    if (t === "park" || t === "garden" || t === "cemetery") parkPolys.push(g.p);
+  }
+  const parkIndex = parkPolys.length ? buildPolyIndex(parkPolys, 250) : null;
+  const inPark = (x, z) => {
+    const cand = parkIndex && parkIndex.candidates(x, z);
+    if (!cand) return false;
+    for (let q = 0; q < cand.length; q++) {
+      const qi = cand[q];
+      const bb = parkIndex.boxes[qi];
+      if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+      if (pointInPoly(x, z, parkPolys[qi])) return true;
+    }
+    return false;
+  };
+
   const pts = [];
   for (const p of city.treePoints || []) {
     if (!p || p.length < 2) continue;
@@ -1376,8 +1438,10 @@ export function buildPointTrees(city, terrain, opts = {}) {
     if (inClearing(clearings, x, z)) continue;
     if (blockedByBuilding(x, z)) continue;
     if (blockedByRoad(x, z)) continue;
-    // OSM point/row trees outside forest polygons render less frequently.
-    if (!inForest(x, z) && rng() >= NON_FOREST_POINT_TREE_KEEP) continue;
+    // OSM point/row trees outside forest polygons render less frequently,
+    // except in parks/gardens/cemeteries where every mapped tree counts.
+    if (!inForest(x, z) && !inPark(x, z) && rng() >= NON_FOREST_POINT_TREE_KEEP)
+      continue;
     const r = rng();
     const kind = r < 0.72 ? "deciduous" : r < 0.88 ? "pine" : "spruce";
     const chmH = chm ? chm.sample(x, z) : 0;

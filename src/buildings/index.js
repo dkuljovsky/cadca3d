@@ -8,7 +8,7 @@ import { FLOORS_PER_TILE, FLOOR, U_TILE, FASCIA_COLS } from "./shared.js";
 import { makeBuf, appendBuf } from "./geometry.js";
 import {
   roofMetrics, emitRoofSurfaces, addChimney, addSkylight, addFlatRoof, addParapet,
-  addRooftopClutter, pickRoofShape, roofHeightFor,
+  addRooftopClutter, pickRoofShape, roofHeightFor, roofRectFitsFootprint, emitFootprintRoof,
 } from "./roofs.js";
 import { addBalconies, addAwnings } from "./details.js";
 import { addLandmarkDeco } from "./landmarks.js";
@@ -295,8 +295,13 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
     let shape = pickRoofShape(b, m.rectangularity, fpArea);
     if (b.lm) shape = "flat";
     if (b.k === "shelter") shape = "flat";
-    // complex/non-rectangular footprints: pitched bbox roof would bleed past walls
-    if (shape !== "flat" && (n > 8 || m.rectangularity < 0.82)) shape = "flat";
+    // complex/non-rectangular footprints: pitched bbox roof would bleed
+    // past walls, so those get a footprint-following pitched roof instead
+    let footprintRoof = false;
+    if (shape !== "flat" && (n > 8 || m.rectangularity < 0.82)) footprintRoof = true;
+    // bbox-rectangle roof must actually sit on the walls (see roofs.js)
+    if (shape !== "flat" && !footprintRoof && !roofRectFitsFootprint(m, p, n))
+      footprintRoof = true;
     // very small or very large buildings: keep flat (avoids odd blobs)
     if (shape !== "flat" && (fpArea < 35 || fpArea > 450)) shape = "flat";
     // holed footprints need a proper flat cap with holes
@@ -360,11 +365,18 @@ export async function buildBuildings(city, terrain, anisotropy = 8) {
     const flatTopY = topY + roofLift;
     const kind = b.k || "default";
     let fr = null;
-    if (shape !== "flat" && roofH > 0.3) {
+    if (shape !== "flat" && roofH > 0.3 && footprintRoof) {
+      const uvScale = roofKind === "metal" ? 4.0 : 2.6;
+      const ok = emitFootprintRoof(roofOut, bDetail, p, n, topY + roofLift, roofH, roofColArr, fasciaCol, roofOverhang, uvScale);
+      if (!ok) addFlatRoof(roofOut, contour, flatTopY, roofColArr, holeContours.length ? holeContours : null);
+    } else if (shape !== "flat" && roofH > 0.3) {
       const dir = (hash01(bi * 9.7) < 0.5) ? 1 : -1;
       const effShape = ["gabled", "hipped", "pyramidal", "skillion"].includes(shape) ? shape : "gabled";
       const uvScale = roofKind === "metal" ? 4.0 : 2.6;
-      fr = emitRoofSurfaces(roofOut, bDetail, p, n, effShape, topY + roofLift, roofH, roofColArr, wallColArr, fasciaCol, roofOverhang, dir, uvScale, detail);
+      // gables render in the untextured detail mesh while walls are multiplied
+      // by the facade texture, so darken the wall colour to match visually
+      const gableCol = [cr * 0.90, cg * 0.86, cb * 0.78]; // x facade plaster tint
+      fr = emitRoofSurfaces(roofOut, bDetail, p, n, effShape, topY + roofLift, roofH, roofColArr, gableCol, fasciaCol, roofOverhang, dir, uvScale, detail);
       const pitched = fpArea >= 40 && fr.hw >= 1.9 && fr.hl >= 1.9;
       if (pitched && effShape !== "skillion" && kind !== "garage" && kind !== "shelter" &&
           kind !== "industrial" && kind !== "warehouse" && kind !== "retail" && kind !== "mall" &&

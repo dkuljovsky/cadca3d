@@ -94,8 +94,10 @@ export function emitRoofSurfaces(roofOut, detail, p, n, shape, eaveY, roofH, roo
     rQuad(roofOut, A, B, R1, R0, roofCol, [uA, 0, uB, 0, uR1, vR, uR0, vR]);
     rQuad(roofOut, C, D, R0, R1, roofCol, [uB, 0, uA, 0, uR0, vR, uR1, vR]);
     if (shape === "gabled") {
-      dTri(gableOut, B, C, R1, wallCol);
-      dTri(gableOut, D, A, R0, wallCol);
+      // explicit outward normals: dTri's winding-derived normal points
+      // into the building on one end, leaving that gable dark blue-grey
+      flatTri(gableOut, B, C, R1, wallCol, m.ax, 0, m.az);
+      flatTri(gableOut, D, A, R0, wallCol, -m.ax, 0, -m.az);
     } else {
       const vh = hipLen / uvScale;
       const uh = hw / uvScale;
@@ -150,9 +152,9 @@ export function emitRoofSurfaces(roofOut, detail, p, n, shape, eaveY, roofH, roo
     const slopeLen = Math.hypot(2 * hw, roofH) / uvScale;
     const ul = hl / uvScale;
     rQuad(roofOut, A, B, C, D, roofCol, [-ul, 0, ul, 0, ul, slopeLen, -ul, slopeLen]);
-    dTri(gableOut, B, C0, C, wallCol);
-    dTri(gableOut, A, D, D0, wallCol);
-    dQuad(gableOut, D0, C0, C, D, wallCol);
+    flatTri(gableOut, B, C0, C, wallCol, m.ax, 0, m.az);
+    flatTri(gableOut, A, D, D0, wallCol, -m.ax, 0, -m.az);
+    flatQuad(gableOut, D0, C0, C, D, wallCol, m.px * dir, 0, m.pz * dir);
     strip(A, B, 0.17);
     strip(B, C, 0.17);
     strip(C, D, 0.17);
@@ -306,4 +308,193 @@ export function roofHeightFor(shape, b, halfW) {
     case "gabled":
     default: return Math.max(1.4, Math.min(halfW * 0.75, b.h * 0.5));
   }
+}
+
+// A pitched roof is built on the oriented bounding rectangle of the
+// footprint. For non-rectangular footprints (notches, slanted walls,
+// L-shapes that still pass the rectangularity test) that rectangle can
+// extend metres past the walls — the floating pyramid look. Sample the
+// rectangle boundary: every point must lie inside the footprint or
+// within eave tolerance of its edge, otherwise the building gets a
+// footprint-following flat roof instead.
+export function roofRectFitsFootprint(m, p, n) {
+  const ca = (m.minA + m.maxA) / 2, cp = (m.minP + m.maxP) / 2;
+  const ox = m.cx + m.ax * ca + m.px * cp;
+  const oz = m.cz + m.az * ca + m.pz * cp;
+  const hl = m.halfL, hw = m.halfW;
+  const distToEdge = (x, z) => {
+    let d = Infinity;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const ax = p[j * 2], az = p[j * 2 + 1];
+      const dx = p[i * 2] - ax, dz = p[i * 2 + 1] - az;
+      const l2 = dx * dx + dz * dz;
+      let t = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
+      t = Math.max(0, Math.min(1, t));
+      d = Math.min(d, Math.hypot(x - ax - dx * t, z - az - dz * t));
+    }
+    return d;
+  };
+  let bad = 0, total = 0, worst = 0;
+  const SAMPLES = 14;
+  for (let s = 0; s <= SAMPLES; s++) {
+    const t = s / SAMPLES;
+    const pts = [
+      [-hl + 2 * hl * t, -hw], [-hl + 2 * hl * t, hw],
+      [-hl, -hw + 2 * hw * t], [hl, -hw + 2 * hw * t],
+    ];
+    for (const [da, dp] of pts) {
+      const x = ox + m.ax * da + m.px * dp;
+      const z = oz + m.az * da + m.pz * dp;
+      total++;
+      if (!pointInPoly(x, z, p)) {
+        const d = distToEdge(x, z);
+        worst = Math.max(worst, d);
+        if (d > 0.55) bad++;
+      }
+    }
+  }
+  return worst <= 1.0 && bad / total <= 0.08;
+}
+
+// ---- footprint-following pitched roof -------------------------------------
+// For footprints the bbox-rectangle roof doesn't fit (L/T shapes, notches,
+// slanted walls): offset the footprint inward to a smaller similar polygon
+// at ridge height and slope every eave edge up to it. The result is a hip
+// roof that follows the walls exactly, with a small flat cap where the
+// inset polygon remains. Inset distance is binary-searched to the largest
+// value whose offset polygon stays valid (same winding, inside footprint).
+function offsetPolygon(p, n, d) {
+  // strip closing duplicate
+  let pts = [];
+  for (let i = 0; i < n; i++) pts.push([p[i * 2], p[i * 2 + 1]]);
+  if (pts.length > 1) {
+    const a = pts[0], b = pts[pts.length - 1];
+    if (Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.01) pts.pop();
+  }
+  const m = pts.length;
+  let area2 = 0;
+  for (let i = 0, j = m - 1; i < m; j = i++)
+    area2 += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  const s = area2 > 0 ? 1 : -1;
+  const lines = [];
+  for (let i = 0; i < m; i++) {
+    const a = pts[i], b = pts[(i + 1) % m];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const l = Math.hypot(dx, dz) || 1;
+    // inward normal (d > 0 insets, d < 0 expands for eave overhang)
+    const nx = (-dz / l) * s, nz = (dx / l) * s;
+    lines.push([a[0] + nx * d, a[1] + nz * d, dx / l, dz / l]);
+  }
+  const out = [];
+  for (let i = 0; i < m; i++) {
+    const a = lines[(i + m - 1) % m], b = lines[i];
+    const den = a[2] * b[3] - a[3] * b[2];
+    if (Math.abs(den) < 1e-6) { out.push([b[0], b[1]]); continue; }
+    const t = ((b[0] - a[0]) * b[3] - (b[1] - a[1]) * b[2]) / den;
+    let ix = a[0] + a[2] * t, iz = a[1] + a[3] * t;
+    // clamp mitre spikes at acute corners: limit how far the offset
+    // vertex may travel from the original corner
+    const vx = ix - pts[i][0], vz = iz - pts[i][1];
+    const vd = Math.hypot(vx, vz);
+    const maxD = Math.abs(d) * 2.5 + 0.5;
+    if (vd > maxD) {
+      ix = pts[i][0] + (vx / vd) * maxD;
+      iz = pts[i][1] + (vz / vd) * maxD;
+    }
+    out.push([ix, iz]);
+  }
+  return out;
+}
+
+function polyArea2(pts) {
+  let a = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++)
+    a += pts[j][0] * pts[i][1] - pts[i][0] * pts[j][1];
+  return a;
+}
+
+function segCross(a, b, c, d) {
+  const r = [b[0] - a[0], b[1] - a[1]], s = [d[0] - c[0], d[1] - c[1]];
+  const den = r[0] * s[1] - r[1] * s[0];
+  if (Math.abs(den) < 1e-9) return false;
+  const t = ((c[0] - a[0]) * s[1] - (c[1] - a[1]) * s[0]) / den;
+  const u = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+  return t > 0.001 && t < 0.999 && u > 0.001 && u < 0.999;
+}
+
+export function emitFootprintRoof(roofOut, detail, pIn, nIn, eaveY, roofH, roofCol, fasciaCol, overhang, uvScale) {
+  // simplify: drop near-duplicate and near-collinear vertices (OSM noise
+  // folds the offset polygon into self-intersections)
+  let pts0 = [];
+  for (let i = 0; i < nIn; i++) pts0.push([pIn[i * 2], pIn[i * 2 + 1]]);
+  if (pts0.length > 1 && Math.hypot(pts0[0][0] - pts0.at(-1)[0], pts0[0][1] - pts0.at(-1)[1]) < 0.01) pts0.pop();
+  pts0 = pts0.filter((pt, i) => {
+    const prev = pts0[(i + pts0.length - 1) % pts0.length];
+    const next = pts0[(i + 1) % pts0.length];
+    const dPrev = Math.hypot(pt[0] - prev[0], pt[1] - prev[1]);
+    if (dPrev < 0.45) return false;
+    const a = [pt[0] - prev[0], pt[1] - prev[1]], b = [next[0] - pt[0], next[1] - pt[1]];
+    const la = Math.hypot(...a) || 1, lb = Math.hypot(...b) || 1;
+    const cross = Math.abs(a[0] * b[1] - a[1] * b[0]) / (la * lb);
+    return cross > 0.03; // keep real corners, drop straight-through points
+  });
+  if (pts0.length < 3) return false;
+  const p = pts0.flat();
+  const n = pts0.length;
+  const m = roofMetrics(p, n);
+  const base = offsetPolygon(p, n, 0);
+  const baseArea = polyArea2(base);
+  const valid = (pts) => {
+    const a = polyArea2(pts);
+    if (Math.sign(a) !== Math.sign(baseArea) || Math.abs(a) < 0.5) return false;
+    const k = pts.length;
+    for (let i = 0; i < k; i++) {
+      const j = (i + 1) % k;
+      if (!pointInPoly(pts[i][0], pts[i][1], p)) return false;
+      // inset edge must keep its direction (a reversed edge = folded roof)
+      const ex = pts[j][0] - pts[i][0], ez = pts[j][1] - pts[i][1];
+      const bx = base[j][0] - base[i][0], bz = base[j][1] - base[i][1];
+      const el = Math.hypot(ex, ez), bl = Math.hypot(bx, bz) || 1;
+      if (el < 0.05) return false;
+      if ((ex * bx + ez * bz) / (el * bl) < 0.55) return false;
+      // no self-intersection with non-adjacent edges
+      for (let q = i + 2; q < k; q++) {
+        if (i === 0 && q === k - 1) continue;
+        if (segCross(pts[i], pts[j], pts[q], pts[(q + 1) % k])) return false;
+      }
+    }
+    return true;
+  };
+  // largest valid inset, capped so the cap doesn't vanish entirely
+  let lo = 0, hi = Math.max(0.5, m.halfW);
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) / 2;
+    if (valid(offsetPolygon(p, n, mid))) lo = mid; else hi = mid;
+  }
+  const inset = Math.min(lo * 0.94, m.halfW * 0.92);
+  if (inset < 0.7) return false;
+  const eave = offsetPolygon(p, n, -overhang);
+  const ridge = offsetPolygon(p, n, inset);
+  if (eave.length !== ridge.length) return false;
+  const ridgeY = eaveY + roofH;
+  const slopeLen = Math.hypot(inset + overhang, roofH);
+  let u = 0;
+  for (let i = 0; i < eave.length; i++) {
+    const j = (i + 1) % eave.length;
+    const A = [eave[i][0], eaveY, eave[i][1]];
+    const B = [eave[j][0], eaveY, eave[j][1]];
+    const C = [ridge[j][0], ridgeY, ridge[j][1]];
+    const D = [ridge[i][0], ridgeY, ridge[i][1]];
+    const edgeLen = Math.hypot(B[0] - A[0], B[2] - A[2]);
+    const u0 = u / uvScale, u1 = (u + edgeLen) / uvScale;
+    const v = slopeLen / uvScale;
+    rQuad(roofOut, A, B, C, D, roofCol, [u0, 0, u1, 0, u1, v, u0, v]);
+    // fascia strip under the eave edge
+    dQuad(detail, A, B, [B[0], B[1] - 0.17, B[2]], [A[0], A[1] - 0.17, A[2]], fasciaCol);
+    u += edgeLen;
+  }
+  // cap the inset polygon at ridge height
+  const contour = ridge.map(([x, z]) => new THREE.Vector2(x, z));
+  addFlatRoof(roofOut, contour, ridgeY, roofCol);
+  return true;
 }
