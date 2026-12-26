@@ -10,7 +10,7 @@ import {
 } from "./config.mjs";
 import { pointInPolyFlat } from "./geo.mjs";
 
-const CACHE_V = 47; // bump when the parsed-extract shape changes
+const CACHE_V = 48; // way geometry now retains source OSM node ids
 
 export const LANDUSE_GREEN = {
   forest: "forest",
@@ -569,7 +569,7 @@ function parsePbf() {
         const geometry = [];
         for (const ref of refs) {
           const n = nodes.get(ref);
-          if (n) geometry.push({ lat: n[0], lon: n[1] });
+          if (n) geometry.push({ lat: n[0], lon: n[1], id: ref });
           else geometry.push(null);
         }
         return geometry;
