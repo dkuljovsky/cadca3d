@@ -296,6 +296,40 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         }
     }
   }
+  // Railways join the same index so bridge piers stay out of the track corridor
+  // too. `isRail` keeps the road-only queries (sidewalk offsets, skirt/end
+  // trimming, carriageway tests) from treating rails as carriageways.
+  for (let wi = 0; wi < railWays.length; wi++) {
+    if ((wi & 15) === 0) await slice();
+    const r = railWays[wi];
+    if (r.tu) continue;
+    const hw = 2.45;
+    const wiKey = nRoad + wi;
+    for (let i = 0; i + 3 < r.p.length; i += 2) {
+      const ax = r.p[i],
+        az = r.p[i + 1],
+        bx = r.p[i + 2],
+        bz = r.p[i + 3];
+      const pad = hw + 4;
+      const i0 = Math.floor((Math.min(ax, bx) - pad) / SEG_CELL),
+        i1 = Math.floor((Math.max(ax, bx) + pad) / SEG_CELL);
+      const j0 = Math.floor((Math.min(az, bz) - pad) / SEG_CELL),
+        j1 = Math.floor((Math.max(az, bz) + pad) / SEG_CELL);
+      const seg = {
+        ax, az, bx, bz, hw, wi: wiKey, isPath: false, isRail: true,
+        lv: r.b > 0 ? 1 : 0,
+        first: i === 0,
+        last: i + 4 >= r.p.length,
+      };
+      for (let j = j0; j <= j1; j++)
+        for (let i2 = i0; i2 <= i1; i2++) {
+          const key = i2 + "," + j;
+          let arr = segGrid.get(key);
+          if (!arr) segGrid.set(key, (arr = []));
+          arr.push(seg);
+        }
+    }
+  }
   // One-way carriageways that start/end on a two-way road (a dual carriageway splitting into two one-way
   // bridges, say): each one meets the two-way road in ITS lane (right-hand traffic), not on the centre line.
   // Only the drawn geometry moves; the vertex count and the shared node stay untouched.
@@ -346,7 +380,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     const arr = segGrid.get(Math.floor(x / SEG_CELL) + "," + Math.floor(z / SEG_CELL));
     if (!arr) return false;
     for (const s of arr) {
-      if (s.isPath) continue;
+      if (s.isPath || s.isRail) continue;
       const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
       const dist = (px, pz) => {
         let t = ((px - s.ax) * dx + (pz - s.az) * dz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
@@ -364,7 +398,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     if (!arr) return null;
     let best = null;
     for (const s of arr) {
-      if (s.isPath) continue; // only vehicle roads push sidewalks out
+      if (s.isPath || s.isRail) continue; // only vehicle roads push sidewalks out
       const dx = s.bx - s.ax,
         dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
@@ -406,7 +440,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
     );
     if (!arr) return true;
     for (const s of arr) {
-      if (s.isPath) continue;
+      if (s.isPath || s.isRail) continue;
       const dx = s.bx - s.ax,
         dz = s.bz - s.az;
       const l2 = dx * dx + dz * dz || 1e-9;
@@ -459,7 +493,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       if (!arr) return Infinity;
       let best = Infinity;
       for (const s of arr) {
-        if (s.isPath || s.wi === selfIdx || s.hw <= hwSelf + 0.4) continue;
+        if (s.isPath || s.isRail || s.wi === selfIdx || s.hw <= hwSelf + 0.4) continue;
         const dx = s.bx - s.ax, dz = s.bz - s.az, l2 = dx * dx + dz * dz || 1e-9;
         let t = ((x - s.ax) * dx + (z - s.az) * dz) / l2;
         // past the open end of a way there is no carriageway: a road continuing into another
@@ -656,9 +690,17 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         : r.p;
     if (bd) {
       const bp = laneAlignedP(r, width);
+      // Footway/path/cycleway bridges mapped inside a parallel road bridge's
+      // footprint are pushed out to its side, like ground footways above, so
+      // the sidewalk bridge renders beside the road bridge rather than on it.
+      const dp =
+        isPath &&
+        (cls.name === "footway" || cls.name === "path" || cls.name === "cycleway")
+          ? offsetFromRoad(bp, width / 2)
+          : bp;
       addRibbon(
         out,
-        bp,
+        dp,
         width,
         0,
         isPath ? 3 : 12,
@@ -670,7 +712,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
       if (bd.len >= 3.5)
         addBridgeStructure(
           concrete,
-          bp,
+          dp,
           bd.deck,
           width,
           roadKind(r),
@@ -685,7 +727,7 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
         );
       addDeckSegments(
         deckSegs,
-        bp,
+        dp,
         bd.deck,
         width / 2 + (isPath ? 0.05 : 0.35),
         r.b || 0,
@@ -903,18 +945,27 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
             capStart: bd.first,
             capEnd: bd.last,
             parapetClear: (x, z, y) => !bridgeInterior(x, z, y),
-            pierClear: (x, z, rad) => pierClear(x, z, -1, rad),
+            pierClear: (x, z, rad) => pierClear(x, z, nRoad + idx, rad),
           },
           terrain,
         );
       addDeckSegments(deckSegs, r.p, bd.deck, 2.45, r.b || 0);
     } else {
-      const drawRailGround = (pp) => {
-        addRibbon(ballast, pp, 2.8, 0.17, 3, terrain, 0, null, 4);
-        addRibbon(steel, pp, 0.14, 0.27, 8, terrain, 0.72, null, 4);
-        addRibbon(steel, pp, 0.14, 0.27, 8, terrain, -0.72, null, 4);
+      // settled ground rails draw on the exact profile graded by settleRailBeds();
+      // if the pass did not run, fall back to draping on the terrain as before.
+      const drawRailGround = (pp, ys = null) => {
+        if (ys) {
+          addRibbon(ballast, pp, 2.8, 0, 3, terrain, 0, (i) => ys[i]);
+          addRibbon(steel, pp, 0.14, 0, 8, terrain, 0.72, (i) => ys[i] + 0.1);
+          addRibbon(steel, pp, 0.14, 0, 8, terrain, -0.72, (i) => ys[i] + 0.1);
+        } else {
+          addRibbon(ballast, pp, 2.8, 0.17, 3, terrain, 0, null, 4);
+          addRibbon(steel, pp, 0.14, 0.27, 8, terrain, 0.72, null, 4);
+          addRibbon(steel, pp, 0.14, 0.27, 8, terrain, -0.72, null, 4);
+        }
       };
       const rp = decks.ramps.get(nRoad + idx);
+      const ry = pre?.railDesign?.get(idx) || null;
       if (rp) {
         // track climbing an embankment to a lifted bridge head
         const m = r.p.length / 2;
@@ -959,8 +1010,12 @@ export async function buildRoads(city, terrain, anisotropy = 8, pre = null) {
           );
         }
         const [g0, g1] = rp.from === 0 ? [b, m - 1] : [0, a];
-        if (g1 > g0) drawRailGround(r.p.slice(g0 * 2, g1 * 2 + 2));
-      } else drawRailGround(r.p);
+        if (g1 > g0)
+          drawRailGround(
+            r.p.slice(g0 * 2, g1 * 2 + 2),
+            ry ? ry.slice(g0, g1 + 1) : null,
+          );
+      } else drawRailGround(r.p, ry);
     }
   }
 
